@@ -1,0 +1,18 @@
+# Credenciales y runtime backend
+backend/db_config.json
+backend/*.db
+backend/audit_cache_*.json
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Frontend build/deps
+frontend/node_modules/
+frontend/dist/
+
+# Claude internal
+.agents/
+.claude/
+skills-lock.json

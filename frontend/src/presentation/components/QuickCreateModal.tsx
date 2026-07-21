@@ -1,0 +1,295 @@
+import { useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import { X, Layers, Cpu, Compass } from 'lucide-react';
+import { AssemblyDef } from '../../domain/entities';
+import { CustomDropdown } from './CustomDropdown';
+
+type Mode = 'cell' | 'component';
+
+interface Props {
+  initialMode: Mode;
+  assemblies: AssemblyDef[];
+  onClose: () => void;
+  onAddCell: (name: string) => Promise<number>;
+  onAddAssembly: (def: Omit<AssemblyDef, 'id'>) => Promise<string>;
+  onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
+}
+
+export default function QuickCreateModal({
+  initialMode,
+  assemblies,
+  onClose,
+  onAddCell,
+  onAddAssembly,
+  onToast,
+}: Props) {
+  const [mode, setMode] = useState<Mode>(initialMode);
+
+  // Cell form state
+  const [cellName, setCellName] = useState('');
+  const [cellLoading, setCellLoading] = useState(false);
+
+  // Assembly form state
+  const [asmName, setAsmName] = useState('');
+  const [asmDesc, setAsmDesc] = useState('');
+  const [asmParent, setAsmParent] = useState('');
+  const [asmLength, setAsmLength] = useState('12');
+  const [asmMainSerial, setAsmMainSerial] = useState(true);
+  const [asmLoading, setAsmLoading] = useState(false);
+
+  const handleCreateCell = async () => {
+    if (!cellName.trim()) {
+      onToast('Cell Name cannot be empty', 'error');
+      return;
+    }
+    setCellLoading(true);
+    try {
+      await onAddCell(cellName.trim());
+      onClose();
+    } catch {
+      // toast handled upstream
+    } finally {
+      setCellLoading(false);
+    }
+  };
+
+  const handleCreateAssembly = async () => {
+    if (!asmName.trim()) {
+      onToast('Assembly Name is required', 'error');
+      return;
+    }
+    setAsmLoading(true);
+    try {
+      await onAddAssembly({
+        Name: asmName.trim().toUpperCase().replace(/\s/g, '_'),
+        Description: asmDesc.trim() || 'No description',
+        Parent: asmParent.trim() || null,
+        MainSerial: asmMainSerial ? 1 : 0,
+        SerialLength: asmLength ? parseInt(asmLength) || null : null,
+      });
+      onClose();
+    } catch {
+      // toast handled upstream
+    } finally {
+      setAsmLoading(false);
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      <motion.div
+        key="quick-create-backdrop"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+        style={{ zIndex: 9100 }}
+        onClick={onClose}
+      >
+        <motion.div
+          initial={{ opacity: 0, y: 20, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 20, scale: 0.96 }}
+          transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+          className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200 dark:border-slate-700"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Header */}
+          <div className="flex items-center justify-between px-6 pt-6 pb-4">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 font-mono">Quick Register</p>
+              <h2 className="text-sm font-black tracking-tight text-slate-900 dark:text-slate-50 mt-0.5">
+                {mode === 'cell' ? 'New Production Cell' : 'New Assembly Component'}
+              </h2>
+            </div>
+            <button
+              onClick={onClose}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Mode tabs */}
+          <div className="px-6 pb-4">
+            <div className="p-1 bg-slate-100 dark:bg-slate-800 rounded-xl flex border border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => setMode('cell')}
+                className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                  mode === 'cell'
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm border border-slate-200/50 dark:border-slate-600'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" /> Cell
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('component')}
+                className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                  mode === 'component'
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm border border-slate-200/50 dark:border-slate-600'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Cpu className="w-3.5 h-3.5" /> Component
+              </button>
+            </div>
+          </div>
+
+          {/* Form body */}
+          <div className="px-6 pb-6">
+            <AnimatePresence mode="wait">
+              {mode === 'cell' ? (
+                <motion.div
+                  key="cell-form"
+                  initial={{ opacity: 0, x: -12 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 12 }}
+                  transition={{ duration: 0.15 }}
+                  className="space-y-4"
+                >
+                  <div className="bg-sky-50/60 dark:bg-sky-950/20 border border-sky-100 dark:border-sky-900/30 rounded-2xl p-4 space-y-4">
+                    <div className="flex items-center gap-2 mb-1">
+                      <div className="w-7 h-7 rounded-xl bg-sky-600 flex items-center justify-center shrink-0">
+                        <Layers className="w-3.5 h-3.5 text-white" />
+                      </div>
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Production Cell Parameters</span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
+                        Cell Name
+                      </label>
+                      <input
+                        type="text"
+                        value={cellName}
+                        onChange={(e) => setCellName(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handleCreateCell()}
+                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-sky-500 dark:text-slate-100 shadow-xs"
+                        placeholder="e.g. POWER 1, ROBOTIC CORE 3"
+                        autoFocus
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleCreateCell}
+                    disabled={cellLoading}
+                    className="w-full bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md disabled:opacity-50"
+                  >
+                    {cellLoading ? 'Registering…' : 'Register Cell in TA_LINE_CELL'}
+                  </button>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="component-form"
+                  initial={{ opacity: 0, x: 12 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -12 }}
+                  transition={{ duration: 0.15 }}
+                  className="space-y-4"
+                >
+                  <div className="bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/30 rounded-2xl p-4 space-y-4">
+                    <div className="flex items-center gap-2 mb-1">
+                      <div className="w-7 h-7 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0">
+                        <Cpu className="w-3.5 h-3.5 text-white" />
+                      </div>
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Assembly Component Record</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
+                          Component Name
+                        </label>
+                        <input
+                          type="text"
+                          value={asmName}
+                          onChange={(e) => setAsmName(e.target.value)}
+                          className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-3 py-2.5 text-xs font-medium focus:outline-none focus:border-indigo-500 dark:text-slate-100"
+                          placeholder="e.g. UJLBL"
+                          autoFocus
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
+                          Serial Length
+                        </label>
+                        <input
+                          type="number"
+                          value={asmLength}
+                          onChange={(e) => setAsmLength(e.target.value)}
+                          className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-3 py-2.5 text-xs font-medium focus:outline-none focus:border-indigo-500 dark:text-slate-100"
+                          placeholder="12"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
+                        Description
+                      </label>
+                      <input
+                        type="text"
+                        value={asmDesc}
+                        onChange={(e) => setAsmDesc(e.target.value)}
+                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-4 py-2.5 text-xs font-medium focus:outline-none focus:border-indigo-500 dark:text-slate-100"
+                        placeholder="e.g. Upper Jacket Label"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
+                        Parent Component
+                      </label>
+                      <CustomDropdown
+                        options={[
+                          { value: '', label: 'No Parent Component', sublabel: 'Root Assembly Component' },
+                          ...assemblies.map((a) => ({
+                            value: a.Name,
+                            label: a.Name,
+                            sublabel: a.Description,
+                          })),
+                        ]}
+                        selectedValue={asmParent}
+                        onSelect={(val) => setAsmParent(String(val))}
+                        placeholder="No Parent Component"
+                        searchPlaceholder="Search components..."
+                        icon={<Compass className="w-4 h-4 text-indigo-500" />}
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        id="qcMainSerial"
+                        checked={asmMainSerial}
+                        onChange={(e) => setAsmMainSerial(e.target.checked)}
+                        className="rounded border-slate-200 focus:ring-indigo-600 text-indigo-600"
+                      />
+                      <label htmlFor="qcMainSerial" className="font-semibold text-slate-600 dark:text-slate-400 text-xs">
+                        Is Main Serial? (MainSerial = 1)
+                      </label>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleCreateAssembly}
+                    disabled={asmLoading}
+                    className="w-full bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md disabled:opacity-50"
+                  >
+                    {asmLoading ? 'Registering…' : 'Register Component in TA_ASSEMBLY_DEF'}
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </motion.div>
+      </motion.div>
+    </AnimatePresence>
+  );
+}

@@ -1,0 +1,11 @@
+{
+  "host": "10.221.19.106",
+  "port": "1433",
+  "database": "NexTrace_CD6",
+  "user": "nexTrace_config",
+  "pass": "admin",
+  "driver": "ODBC Driver 17 for SQL Server",
+  "status": "connected",
+  "is_simulation": false,
+  "available_databases": "NexTrace_CD6, NexTrace_P702, NexTrace_P708"
+}

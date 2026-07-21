@@ -1,0 +1,6 @@
+{
+  "name": "NexTrace Hierarchy Configurator",
+  "description": "An interactive, multi-level hierarchy configurator and monitoring dashboard for the NexTrace CD6 industrial system, featuring a split-screen SQL script compiler, connection tests, and live PLC diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
