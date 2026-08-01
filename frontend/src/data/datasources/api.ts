@@ -1,4 +1,4 @@
-import { DbConfig, DashboardMetrics, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult } from '../../domain/entities';
+import { DbConfig, DashboardMetrics, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult } from '../../domain/entities';
 
 const API_BASE_URL = '/api/v1';
 
@@ -93,6 +93,14 @@ export class ApiService {
     return this.request<LineOperation[]>('/operations');
   }
 
+  static getMappedGroupIds(): Promise<number[]> {
+    return this.request<number[]>('/mapped-group-ids');
+  }
+
+  static getMappingHeadersForGroup(groupId: number): Promise<string[]> {
+    return this.request<string[]>(`/mapped-group-headers/${groupId}`);
+  }
+
   static createOperation(operation: Omit<LineOperation, 'ID'>): Promise<LineOperation> {
     return this.request<LineOperation>('/operations', {
       method: 'POST',
@@ -142,6 +150,32 @@ export class ApiService {
     });
   }
 
+  // Mapping
+  static deleteMappingGroup(groupId: number, targetDb: string): Promise<{ success: boolean; deleted: number }> {
+    const params = new URLSearchParams({ target_db: targetDb });
+    return this.request(`/mapping/delete-group/${groupId}?${params}`, { method: 'DELETE' });
+  }
+
+  static saveMappingRows(rows: object[], targetDb: string): Promise<{ success: boolean; inserted: number }> {
+    return this.request('/mapping/save-map', {
+      method: 'POST',
+      body: JSON.stringify({ rows, target_db: targetDb }),
+    });
+  }
+
+  static fetchLastStationRecord(db: string, stationId: string): Promise<{
+    success: boolean;
+    table_name?: string;
+    columns?: string[];
+    row?: Record<string, string | null> | null;
+    message?: string;
+    error?: string;
+    total_count?: number;
+  }> {
+    const params = new URLSearchParams({ db, station_id: stationId });
+    return this.request(`/mapping/last-record?${params.toString()}`);
+  }
+
   // Relations and Audit
   static getDbRelations(): Promise<Record<string, string>> {
     return this.request<Record<string, string>>('/config/relations');
@@ -166,6 +200,186 @@ export class ApiService {
         database_context: databaseContext,
         reason: reason
       })
+    });
+  }
+
+  // Workflow Projects
+  static getWorkflowProjects(): Promise<WorkflowProject[]> {
+    return this.request<WorkflowProject[]>('/workflow/projects');
+  }
+
+  static createWorkflowProject(data: { name: string; cell_id: number; cell_name: string }): Promise<WorkflowProject> {
+    return this.request<WorkflowProject>('/workflow/projects', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  static updateWorkflowProject(
+    id: string,
+    data: { nodes: WorkflowNode[]; edges: WorkflowEdge[]; name?: string }
+  ): Promise<WorkflowProject> {
+    return this.request<WorkflowProject>(`/workflow/projects/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  static deleteWorkflowProject(id: string): Promise<void> {
+    return this.request<void>(`/workflow/projects/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  // Record Pull Sources
+  static getRecordPullSources(): Promise<RecordPullSource[]> {
+    return this.request<{ sources: RecordPullSource[] }>('/config/record-pull-sources')
+      .then(r => r.sources);
+  }
+
+  static getRemoteDatabases(params: {
+    server: string; user: string; password: string; driver: string;
+  }): Promise<{ success: boolean; databases: string[]; message?: string }> {
+    return this.request('/config/remote-databases', {
+      method: 'POST', body: JSON.stringify(params),
+    });
+  }
+
+  static getRemoteTables(params: {
+    server: string; database: string; user: string; password: string; driver: string;
+  }): Promise<{ success: boolean; tables: { schema: string; table: string }[]; message?: string }> {
+    return this.request('/config/remote-tables', {
+      method: 'POST', body: JSON.stringify(params),
+    });
+  }
+
+  static getRemoteServerName(params: {
+    server: string; database: string; user: string; password: string; driver: string;
+  }): Promise<{ success: boolean; server_name: string; message?: string }> {
+    return this.request('/config/remote-server-name', {
+      method: 'POST', body: JSON.stringify(params),
+    });
+  }
+
+  static getRemoteNameColumns(params: {
+    server: string; database: string; schema_name: string; table: string;
+    user: string; password: string; driver: string;
+  }): Promise<{ success: boolean; count: number; message?: string }> {
+    return this.request('/config/remote-name-columns', {
+      method: 'POST', body: JSON.stringify(params),
+    });
+  }
+
+  static createRecordPullSource(params: {
+    server: string; database: string; schema_name: string; table: string;
+    num_name_cols: number; name_data_cols_string: string;
+    username?: string; password?: string;
+  }): Promise<{ id: number }> {
+    return this.request('/config/record-pull-sources', {
+      method: 'POST', body: JSON.stringify(params),
+    });
+  }
+
+  // Record Pull Groups
+  static getRecordPullGroups(): Promise<RecordPullGroup[]> {
+    return this.request<{ groups: RecordPullGroup[] }>('/config/record-pull-groups')
+      .then(r => r.groups);
+  }
+
+  static createRecordPullGroup(params: {
+    description: string;
+    data_functions: string;
+    num_recs_pull: string;
+    source_id: number;
+    freq_sec: number;
+  }): Promise<{ id: number }> {
+    return this.request('/config/record-pull-groups', {
+      method: 'POST', body: JSON.stringify(params),
+    });
+  }
+
+  // Record Pull Stations
+  static getRecordPullStations(): Promise<RecordPullStation[]> {
+    return this.request<{ stations: RecordPullStation[] }>('/config/record-pull-stations')
+      .then(r => r.stations);
+  }
+
+  static createRecordPullStation(params: {
+    group_id: number;
+    station_id: string;
+    enabled: boolean | null;
+  }): Promise<{ id: number }> {
+    return this.request('/config/record-pull-stations', {
+      method: 'POST', body: JSON.stringify(params),
+    });
+  }
+
+  // Record Pull Models
+  static testRecordPullGroup(groupId: number, signal?: AbortSignal, debug = 1): Promise<SpDebugResult> {
+    return this.request<SpDebugResult>(`/config/record-pull-groups/${groupId}/test?debug=${debug}`, {
+      method: 'POST',
+      signal,
+    });
+  }
+
+  static createAgentJob(params: {
+    job_name: string;
+    group_id: number;
+    freq_subday_type: number;
+    freq_subday_interval: number;
+    start_time_int: number;
+    enabled: boolean;
+  }): Promise<{ success: boolean; job_name: string }> {
+    return this.request('/config/agent-jobs', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  static getAgentJobs(): Promise<SqlAgentJob[]> {
+    return this.request<{ jobs: SqlAgentJob[] }>('/config/agent-jobs')
+      .then(r => r.jobs);
+  }
+
+  static toggleAgentJob(jobName: string, enabled: boolean): Promise<{ success: boolean }> {
+    return this.request<{ success: boolean }>(
+      `/config/agent-jobs/${encodeURIComponent(jobName)}/toggle`,
+      { method: 'PATCH', body: JSON.stringify({ enabled }) }
+    );
+  }
+
+  static getRecordPullModels(): Promise<RecordPullModel[]> {
+    return this.request<{ models: RecordPullModel[] }>('/config/record-pull-models')
+      .then(r => r.models);
+  }
+
+  static createRecordPullModel(params: {
+    model: string;
+    destination_id: number | null;
+  }): Promise<{ id: number }> {
+    return this.request('/config/record-pull-models', {
+      method: 'POST', body: JSON.stringify(params),
+    });
+  }
+
+  static executeQuickQuery(params: { station_ids: string[]; database: string }): Promise<SpDebugResult> {
+    return this.request<SpDebugResult>('/query/quick', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  static queryAssistant(payload: { text: string; lang: string; context: string }): Promise<AssistantResponse> {
+    return this.request<AssistantResponse>('/assistant/query', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static runParseResults(top: number, statOp: number | null, debug: boolean): Promise<RunParseResult> {
+    return this.request<RunParseResult>('/parse/run', {
+      method: 'POST',
+      body: JSON.stringify({ top, stat_op: statOp, debug }),
     });
   }
 }

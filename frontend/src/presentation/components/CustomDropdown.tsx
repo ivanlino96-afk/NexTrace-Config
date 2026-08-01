@@ -82,7 +82,7 @@ export function CustomDropdown({
       </button>
 
       {isOpen && (
-        <div className={`absolute z-55 mt-2 min-w-[260px] bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-xl max-h-72 flex flex-col overflow-hidden animate-slide-up ${
+        <div className={`absolute z-9200 mt-2 min-w-65 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-xl max-h-72 flex flex-col overflow-hidden animate-slide-up ${
           align === 'right' ? 'right-0' : 'left-0'
         }`}>
           {options.length > 3 && (

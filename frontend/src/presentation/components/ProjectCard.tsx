@@ -82,6 +82,15 @@ export default function ProjectCard({ project, onDelete, onOpenDetail }: Props) 
             {project.name}
           </p>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
+            {project.plant && (
+              <span style={{
+                fontSize: 9, fontWeight: 700, color: '#334155',
+                backgroundColor: '#F1F5F9', borderRadius: 20, padding: '1px 8px',
+                letterSpacing: '0.04em',
+              }}>
+                {project.plant}
+              </span>
+            )}
             {project.area && (
               <span style={{
                 fontSize: 9, fontWeight: 700, color: '#0090FF',

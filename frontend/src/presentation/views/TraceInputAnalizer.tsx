@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   FileSpreadsheet,
   UploadCloud,
@@ -22,14 +22,14 @@ import {
   Info,
   AlertTriangle,
   Cpu,
-  Activity,
   ArrowRight,
   Settings,
   FolderPlus,
   FileText,
   ChevronUp,
+  BarChart3,
 } from 'lucide-react';
-import { LineCell, LineGroup, AssemblyDef, LineOperation } from '../../domain/entities';
+import { LineCell, LineGroup, AssemblyDef, LineOperation, NHCPlant } from '../../domain/entities';
 import { useDatabase } from '../context/DatabaseContext';
 import { validateExcelSchema, validateCsvSchema, SchemaValidationResult } from '../../data/helpers/excelHelper';
 import SqlPreviewEditor from '../components/SqlPreviewEditor';
@@ -144,6 +144,50 @@ export default function TraceInputAnalizer({
     localStorage.setItem(PROJECTS_KEY, JSON.stringify(next));
   };
 
+  const PLANTS_KEY = 'nhc_roadmap_plants';
+  const [plants, setPlants] = useState<NHCPlant[]>(() => {
+    try {
+      const stored = localStorage.getItem(PLANTS_KEY);
+      if (!stored) {
+        // Migrate old area labels to empty plants (name only, no description/machines)
+        const oldLabels = localStorage.getItem('nhc_area_labels');
+        if (oldLabels) {
+          const labels: string[] = JSON.parse(oldLabels);
+          return labels.map(name => ({
+            id: crypto.randomUUID(),
+            name,
+            description: '',
+            totalMachines: 0,
+            createdAt: new Date().toISOString(),
+          }));
+        }
+        return [];
+      }
+      return JSON.parse(stored) as NHCPlant[];
+    } catch { return []; }
+  });
+  const [createPlantOpen, setCreatePlantOpen] = useState(false);
+  const [selectedPlantId, setSelectedPlantId] = useState<string | null>(null);
+
+  const handleCreatePlant = (plant: NHCPlant) => {
+    const next = [...plants, plant];
+    setPlants(next);
+    localStorage.setItem(PLANTS_KEY, JSON.stringify(next));
+  };
+
+  const handleDeletePlant = (id: string) => {
+    const next = plants.filter(p => p.id !== id);
+    setPlants(next);
+    localStorage.setItem(PLANTS_KEY, JSON.stringify(next));
+    if (selectedPlantId === id) setSelectedPlantId(null);
+  };
+
+  const handleUpdatePlant = (updated: NHCPlant) => {
+    const next = plants.map(p => p.id === updated.id ? updated : p);
+    setPlants(next);
+    localStorage.setItem(PLANTS_KEY, JSON.stringify(next));
+  };
+
   const LABELS_KEY = 'nhc_area_labels';
   const [areaLabels, setAreaLabels] = useState<string[]>(() => {
     try {
@@ -155,9 +199,9 @@ export default function TraceInputAnalizer({
   const [newLabelValue, setNewLabelValue] = useState('');
 
   const handleAddLabel = () => {
-    const trimmed = newLabelValue.trim();
-    if (!trimmed || areaLabels.includes(trimmed)) return;
-    const next = [...areaLabels, trimmed];
+    const v = newLabelValue.trim();
+    if (!v || areaLabels.includes(v)) return;
+    const next = [...areaLabels, v];
     setAreaLabels(next);
     localStorage.setItem(LABELS_KEY, JSON.stringify(next));
     setNewLabelValue('');
@@ -170,21 +214,19 @@ export default function TraceInputAnalizer({
     localStorage.setItem(LABELS_KEY, JSON.stringify(next));
   };
 
-  const areaStats = useMemo(() => {
-    const map: Record<string, { count: number; totalImpl: number; totalCoverage: number }> = {};
+  const plantStats = useMemo(() => {
+    const map: Record<string, { count: number; totalImpl: number; totalCoverage: number; roadmapMachines: number; configuredMachines: number }> = {};
     projects.forEach(p => {
-      const key = p.area?.trim() || 'Sin etiqueta';
-      if (!map[key]) map[key] = { count: 0, totalImpl: 0, totalCoverage: 0 };
+      const key = p.plant?.trim() || '';
+      if (!key) return;
+      if (!map[key]) map[key] = { count: 0, totalImpl: 0, totalCoverage: 0, roadmapMachines: 0, configuredMachines: 0 };
       map[key].count++;
       map[key].totalImpl += p.implementationPercent ?? 0;
       map[key].totalCoverage += p.coveragePercent;
+      map[key].roadmapMachines += p.totalMachines;
+      map[key].configuredMachines += Math.round((p.phases?.phase3 ?? 0) / 100 * p.totalMachines);
     });
-    return Object.entries(map).map(([area, { count, totalImpl, totalCoverage }]) => ({
-      area,
-      count,
-      avgImpl: Math.round(totalImpl / count),
-      avgCoverage: Math.round(totalCoverage / count),
-    }));
+    return map;
   }, [projects]);
 
   const [selectedStationIds, setSelectedStationIds] = useState<string[]>([]);
@@ -1539,7 +1581,7 @@ export default function TraceInputAnalizer({
 
   return (
     <div className="flex-1 flex flex-row overflow-hidden bg-[#F9FAFB] dark:bg-slate-950 w-full h-full transition-colors relative">
-      
+
       {/* Left panel: main column layout */}
       <div className="flex-1 p-6 md:p-8 overflow-y-auto space-y-6 flex flex-col custom-scrollbar">
         
@@ -1547,11 +1589,11 @@ export default function TraceInputAnalizer({
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div>
             <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-slate-50 flex items-center gap-2">
-              <FileSpreadsheet className="w-7 h-7 text-emerald-600 shrink-0" />
-              Excel / CSV Trace Input Analyzer
+              <BarChart3 className="w-7 h-7 text-sky-600 shrink-0" />
+              Report
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl">
-              Upload the technical roadmap spreadsheet in Excel or CSV format to automatically map the hierarchy of operations, stations, bar codes, and components assigned to the production layout.
+              Cobertura de genealogía por planta · casos levantados · análisis de roadmap.
             </p>
           </div>
           <button
@@ -1564,205 +1606,274 @@ export default function TraceInputAnalizer({
 
         {/* Project cards grid */}
         {projects.length > 0 && (
-          <div className="space-y-5">
-            {/* Area summary — dark KPI cards */}
-            {(areaLabels.length > 0 || areaStats.length > 0) && (
+          <div id="report-plants" className="space-y-5">
+            {/* Plant KPI cards — selectable to filter projects */}
+            {plants.length > 0 && (
               <div className="space-y-2">
-                {/* Header row with create button */}
                 <div className="flex items-center gap-3">
                   <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 flex-1">
-                    Avance por etiqueta
+                    Avance por planta
+                    {selectedPlantId && (
+                      <button
+                        onClick={() => setSelectedPlantId(null)}
+                        className="ml-3 text-sky-500 hover:text-sky-700 normal-case tracking-normal font-semibold"
+                      >
+                        (Ver todos)
+                      </button>
+                    )}
                   </p>
-                  {showLabelInput ? (
-                    <div className="flex items-center gap-2">
-                      <input
-                        autoFocus
-                        type="text"
-                        value={newLabelValue}
-                        onChange={e => setNewLabelValue(e.target.value)}
-                        onKeyDown={e => { if (e.key === 'Enter') handleAddLabel(); if (e.key === 'Escape') { setShowLabelInput(false); setNewLabelValue(''); } }}
-                        placeholder="Nombre de etiqueta"
-                        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 transition-all w-40"
-                      />
-                      <button
-                        onClick={handleAddLabel}
-                        className="bg-sky-600 hover:bg-sky-700 text-white rounded-lg px-3 py-1.5 text-xs font-bold transition-all active:scale-95"
-                      >
-                        Crear
-                      </button>
-                      <button
-                        onClick={() => { setShowLabelInput(false); setNewLabelValue(''); }}
-                        className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-xs font-bold px-2 py-1.5"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={() => setShowLabelInput(true)}
-                      className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-3 py-1 text-[10px] font-bold transition-all active:scale-95 shadow-sm"
-                    >
-                      <Plus className="w-3 h-3" /> Nueva etiqueta
-                    </button>
-                  )}
+                  <button
+                    onClick={() => setCreatePlantOpen(true)}
+                    className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-3 py-1 text-[10px] font-bold transition-all active:scale-95 shadow-sm"
+                  >
+                    <Plus className="w-3 h-3" /> Nueva planta
+                  </button>
                 </div>
                 <div className="flex flex-wrap gap-3">
-                  {(() => {
-                    const r       = 22;
+                  {plants.map(plant => {
+                    const r       = 30;
                     const circ    = 2 * Math.PI * r;
                     const arcFull = circ * 0.75;
+                    const stats      = plantStats[plant.name];
+                    const count      = stats?.count ?? 0;
+                    const avgImpl    = count > 0 ? Math.round(stats.totalImpl / count) : 0;
+                    const configured = stats?.configuredMachines ?? 0;
+                    const plantTarget = plant.totalMachines;
+                    const coveragePct = plantTarget > 0
+                      ? Math.min(100, Math.round((configured / plantTarget) * 100))
+                      : 0;
+                    const arcColor = coveragePct >= 80 ? '#0284C7' : coveragePct >= 50 ? '#64748B' : '#F87171';
+                    const arcFill  = arcFull * (coveragePct / 100);
+                    const isSelected = selectedPlantId === plant.id;
 
-                    // Registered labels (may or may not have projects)
-                    const labelCards = areaLabels.map(label => ({
-                      area: label,
-                      ...(areaStats.find(s => s.area === label) ?? { count: 0, avgImpl: 0, avgCoverage: 0 }),
-                      isDeletable: true,
-                    }));
-
-                    // Auto groups not covered by a label (e.g. "Sin etiqueta")
-                    const extraCards = areaStats
-                      .filter(s => !areaLabels.includes(s.area))
-                      .map(s => ({ ...s, isDeletable: false }));
-
-                    return [...labelCards, ...extraCards].map(({ area, count, avgImpl, avgCoverage, isDeletable }) => {
-                      const hasProjects = count > 0;
-                      const arcColor = avgImpl >= 80 ? '#34D399' : avgImpl >= 50 ? '#0090FF' : '#64748B';
-                      const arcFill  = arcFull * (avgImpl / 100);
-                      return (
-                        <div
-                          key={area}
-                          className="group/label"
-                          style={{
-                            position: 'relative',
-                            backgroundColor: '#0B192C',
-                            borderRadius: 16,
-                            padding: '16px 20px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 24,
-                            minWidth: 210,
-                            border: '1px solid rgba(255,255,255,0.06)',
-                            opacity: hasProjects ? 1 : 0.55,
-                          }}
+                    return (
+                      <div
+                        key={plant.id}
+                        className="group/plant cursor-pointer"
+                        onClick={() => setSelectedPlantId(isSelected ? null : plant.id)}
+                        style={{
+                          position: 'relative',
+                          backgroundColor: isSelected ? '#EFF6FF' : 'white',
+                          borderRadius: 16,
+                          padding: '18px 20px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 16,
+                          minWidth: 260,
+                          border: isSelected ? '1.5px solid #0284C7' : '1px solid #E2E8F0',
+                          boxShadow: isSelected
+                            ? '0 0 0 3px rgba(2,132,199,0.12), 0 2px 8px rgba(0,0,0,0.06)'
+                            : '0 1px 3px rgba(0,0,0,0.04)',
+                          opacity: count === 0 && plantTarget === 0 ? 0.6 : 1,
+                          transition: 'all 0.15s',
+                        }}
+                      >
+                        {/* Delete button */}
+                        <button
+                          onClick={e => { e.stopPropagation(); handleDeletePlant(plant.id); }}
+                          className="absolute top-2 right-2 w-5 h-5 rounded-full items-center justify-center opacity-0 group-hover/plant:opacity-100 hidden group-hover/plant:flex transition-all"
+                          style={{ color: '#94A3B8', backgroundColor: '#F1F5F9' }}
+                          onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; e.currentTarget.style.backgroundColor = '#FEF2F2'; }}
+                          onMouseLeave={e => { e.currentTarget.style.color = '#94A3B8'; e.currentTarget.style.backgroundColor = '#F1F5F9'; }}
+                          title="Eliminar planta"
                         >
-                          {/* Delete button */}
-                          {isDeletable && (
-                            <button
-                              onClick={() => handleDeleteLabel(area)}
-                              className="absolute top-2 right-2 w-5 h-5 rounded-full items-center justify-center opacity-0 group-hover/label:opacity-100 hidden group-hover/label:flex transition-all"
-                              style={{ color: '#475569', backgroundColor: 'rgba(255,255,255,0.06)' }}
-                              onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; e.currentTarget.style.backgroundColor = 'rgba(248,113,113,0.15)'; }}
-                              onMouseLeave={e => { e.currentTarget.style.color = '#475569'; e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.06)'; }}
-                              title="Eliminar etiqueta"
-                            >
-                              <X style={{ width: 10, height: 10 }} />
-                            </button>
-                          )}
+                          <X style={{ width: 10, height: 10 }} />
+                        </button>
 
-                          <div>
-                            <p style={{
-                              fontSize: 9, fontWeight: 700, color: '#475569',
-                              letterSpacing: '0.13em', textTransform: 'uppercase', margin: 0,
-                            }}>
-                              {area}
-                            </p>
-                            {hasProjects ? (
-                              <>
-                                <p style={{ fontSize: 30, fontWeight: 900, color: 'white', margin: '6px 0 4px', lineHeight: 1 }}>
-                                  {avgImpl}%
-                                </p>
-                                <p style={{ fontSize: 10, fontWeight: 600, color: arcColor, margin: 0 }}>
-                                  {count} proyecto{count !== 1 ? 's' : ''}
-                                </p>
-                              </>
-                            ) : (
-                              <p style={{ fontSize: 11, fontWeight: 600, color: '#334155', marginTop: 8 }}>
-                                Sin proyectos
-                              </p>
-                            )}
-                          </div>
-
-                          {/* Arc gauge */}
-                          <div style={{ position: 'relative', flexShrink: 0 }}>
-                            <svg width="58" height="58" viewBox="0 0 58 58">
-                              <circle
-                                cx="29" cy="29" r={r}
-                                fill="none"
-                                stroke="rgba(255,255,255,0.07)"
-                                strokeWidth={5}
-                                strokeLinecap="round"
-                                strokeDasharray={`${arcFull} ${circ - arcFull}`}
-                                transform="rotate(135 29 29)"
-                              />
-                              {hasProjects && (
-                                <circle
-                                  cx="29" cy="29" r={r}
-                                  fill="none"
-                                  stroke={arcColor}
-                                  strokeWidth={5}
-                                  strokeLinecap="round"
-                                  strokeDasharray={`${arcFill} ${circ - arcFill}`}
-                                  transform="rotate(135 29 29)"
-                                  style={{ transition: 'stroke-dasharray 0.6s ease-out' }}
-                                />
-                              )}
-                            </svg>
-                            <div style={{
-                              position: 'absolute', inset: 0,
-                              display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            }}>
-                              <Activity style={{ width: 13, height: 13, color: hasProjects ? arcColor : '#334155' }} />
-                            </div>
+                        {/* Arc gauge */}
+                        <div style={{ position: 'relative', flexShrink: 0 }}>
+                          <svg width="80" height="80" viewBox="0 0 80 80">
+                            <circle
+                              cx="40" cy="40" r={r}
+                              fill="none"
+                              stroke="#F1F5F9"
+                              strokeWidth={7}
+                              strokeLinecap="round"
+                              strokeDasharray={`${arcFull} ${circ - arcFull}`}
+                              transform="rotate(135 40 40)"
+                            />
+                            <circle
+                              cx="40" cy="40" r={r}
+                              fill="none"
+                              stroke={arcColor}
+                              strokeWidth={7}
+                              strokeLinecap="round"
+                              strokeDasharray={`${arcFill} ${circ - arcFill}`}
+                              transform="rotate(135 40 40)"
+                              style={{ transition: 'stroke-dasharray 0.6s ease-out' }}
+                            />
+                          </svg>
+                          <div style={{
+                            position: 'absolute', inset: 0,
+                            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                          }}>
+                            <span style={{ fontSize: 16, fontWeight: 900, color: arcColor, lineHeight: 1 }}>
+                              {coveragePct}%
+                            </span>
                           </div>
                         </div>
-                      );
-                    });
-                  })()}
+
+                        {/* Info */}
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <p style={{
+                            fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase',
+                            color: isSelected ? '#0284C7' : '#64748B', margin: 0,
+                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                          }}>
+                            {plant.name}
+                          </p>
+                          {plant.description && (
+                            <p style={{
+                              fontSize: 10, color: '#94A3B8', margin: '2px 0 0',
+                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                            }}>
+                              {plant.description}
+                            </p>
+                          )}
+
+                          {/* Machine count */}
+                          {plantTarget > 0 ? (
+                            <>
+                              <div style={{ display: 'flex', alignItems: 'baseline', gap: 3, margin: '8px 0 5px' }}>
+                                <span style={{ fontSize: 22, fontWeight: 900, color: '#0F172A', lineHeight: 1 }}>
+                                  {configured}
+                                </span>
+                                <span style={{ fontSize: 11, fontWeight: 600, color: '#94A3B8' }}>
+                                  / {plantTarget} máq.
+                                </span>
+                              </div>
+                              <div style={{ height: 4, backgroundColor: '#F1F5F9', borderRadius: 9999, overflow: 'hidden', marginBottom: 5 }}>
+                                <div style={{ width: `${coveragePct}%`, height: '100%', backgroundColor: arcColor, borderRadius: 9999, transition: 'width 0.6s ease-out' }} />
+                              </div>
+                            </>
+                          ) : (
+                            <p style={{ fontSize: 12, fontWeight: 600, color: '#CBD5E1', margin: '8px 0 5px' }}>
+                              Sin máquinas definidas
+                            </p>
+                          )}
+
+                          <p style={{ fontSize: 10, fontWeight: 600, color: '#CBD5E1', margin: 0 }}>
+                            {count > 0
+                              ? `${count} proy. · impl ${avgImpl}%`
+                              : 'Sin proyectos asignados'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
 
-            {/* ── Casos Levantados ── */}
-            <AllFindingsPanel projects={projects} onOpenProject={(id) => {
-              const p = projects.find(x => x.id === id);
-              if (p) setSelectedProject(p);
-            }} />
+            {/* Create plant button when no plants exist yet */}
+            {plants.length === 0 && (
+              <div className="flex items-center justify-between bg-slate-50 dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl px-5 py-4">
+                <div>
+                  <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Crea tu primera planta</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">Agrupa proyectos por planta para ver el avance por instalación</p>
+                </div>
+                <button
+                  onClick={() => setCreatePlantOpen(true)}
+                  className="shrink-0 flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-4 py-2 text-[10px] font-bold transition-all active:scale-95 shadow-sm"
+                >
+                  <Plus className="w-3 h-3" /> Nueva planta
+                </button>
+              </div>
+            )}
+
+            {/* ── Etiquetas de área ── */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+                Etiquetas
+              </span>
+              {areaLabels.map(label => (
+                <span
+                  key={label}
+                  className="group/label inline-flex items-center gap-1.5 bg-sky-50 dark:bg-sky-950/20 text-sky-700 dark:text-sky-400 border border-sky-100 dark:border-sky-900/30 rounded-full px-3 py-1 text-[10px] font-bold"
+                >
+                  {label}
+                  <button
+                    onClick={() => handleDeleteLabel(label)}
+                    className="opacity-0 group-hover/label:opacity-100 transition-opacity"
+                    style={{ color: '#94A3B8', background: 'none', border: 'none', cursor: 'pointer', display: 'flex', padding: 0 }}
+                    onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; }}
+                    onMouseLeave={e => { e.currentTarget.style.color = '#94A3B8'; }}
+                    title="Eliminar etiqueta"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+              {showLabelInput ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    autoFocus
+                    type="text"
+                    value={newLabelValue}
+                    onChange={e => setNewLabelValue(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') handleAddLabel();
+                      if (e.key === 'Escape') { setShowLabelInput(false); setNewLabelValue(''); }
+                    }}
+                    placeholder="Nueva etiqueta..."
+                    className="bg-slate-50 dark:bg-slate-950 border border-sky-300 dark:border-sky-700 rounded-full px-3 py-1 text-[10px] font-bold text-slate-800 dark:text-slate-200 focus:outline-none w-32"
+                  />
+                  <button onClick={handleAddLabel} className="text-[10px] font-bold text-sky-600 hover:text-sky-800 dark:hover:text-sky-400">Agregar</button>
+                  <button onClick={() => { setShowLabelInput(false); setNewLabelValue(''); }} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">Cancelar</button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setShowLabelInput(true)}
+                  className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
+                >
+                  <Plus className="w-3 h-3" /> Nueva etiqueta
+                </button>
+              )}
+            </div>
 
             {/* Project list */}
+            <div id="report-projects" />
             {(() => {
-              const avgImpl = projects.length
-                ? Math.round(projects.reduce((s, p) => s + (p.implementationPercent ?? 0), 0) / projects.length)
+              const selectedPlant = selectedPlantId ? plants.find(pl => pl.id === selectedPlantId) : null;
+              const visibleProjects = selectedPlant
+                ? projects.filter(p => p.plant?.trim() === selectedPlant.name)
+                : projects;
+              const avgImpl = visibleProjects.length
+                ? Math.round(visibleProjects.reduce((s, p) => s + (p.implementationPercent ?? 0), 0) / visibleProjects.length)
                 : 0;
-              const totalMachines = projects.reduce((s, p) => s + p.totalMachines, 0);
-              const totalConfig   = projects.reduce((s, p) => s + p.registeredMachines, 0);
-              const totalPend     = projects.reduce((s, p) => s + p.missingMachines, 0);
-              const completed     = projects.filter(p => (p.implementationPercent ?? 0) === 100).length;
-              const inProgress    = projects.filter(p => { const i = p.implementationPercent ?? 0; return i >= 25 && i < 100; }).length;
-              const notStarted    = projects.filter(p => (p.implementationPercent ?? 0) < 25).length;
+              const totalMachines = visibleProjects.reduce((s, p) => s + p.totalMachines, 0);
+              const totalConfig   = visibleProjects.reduce((s, p) => s + Math.round((p.phases?.phase3 ?? 0) / 100 * p.totalMachines), 0);
+              const totalPend     = totalMachines - totalConfig;
+              const completed     = visibleProjects.filter(p => (p.implementationPercent ?? 0) === 100).length;
+              const inProgress    = visibleProjects.filter(p => { const i = p.implementationPercent ?? 0; return i >= 25 && i < 100; }).length;
+              const notStarted    = visibleProjects.filter(p => (p.implementationPercent ?? 0) < 25).length;
+              const totalCases    = visibleProjects.reduce((s, p) => s + (p.findings ?? []).length, 0);
+              const openCases     = visibleProjects.reduce((s, p) => s + (p.findings ?? []).filter(f => f.status === 'open').length, 0);
               return (
                 <div className="space-y-3">
                   {/* Executive summary strip */}
-                  {projects.length > 0 && (
+                  <div id="report-summary" />
+                  {visibleProjects.length > 0 && (
                     <div style={{
                       display: 'grid',
-                      gridTemplateColumns: 'repeat(5, 1fr)',
+                      gridTemplateColumns: 'repeat(6, 1fr)',
                       gap: 10,
                     }}>
                       {[
-                        { label: 'Proyectos',       value: String(projects.length), color: '#0F172A',  sub: 'total registrados'    },
+                        { label: selectedPlant ? `Proyectos · ${selectedPlant.name}` : 'Proyectos', value: String(visibleProjects.length), color: '#0F172A', sub: 'total registrados' },
                         { label: 'Impl. promedio',  value: `${avgImpl}%`,           color: avgImpl >= 80 ? '#10B981' : avgImpl >= 25 ? '#0090FF' : '#94A3B8', sub: 'avance de implementación' },
                         { label: 'Completados',     value: String(completed),       color: '#10B981',  sub: 'implementación 100%'  },
                         { label: 'En progreso',     value: String(inProgress),      color: '#0090FF',  sub: '≥25% implementado'    },
                         { label: 'Sin iniciar',     value: String(notStarted),      color: '#94A3B8',  sub: 'menos de 25%'         },
+                        { label: 'Casos',           value: String(totalCases),      color: openCases > 0 ? '#F87171' : '#34D399', sub: openCases > 0 ? `${openCases} abierto${openCases !== 1 ? 's' : ''}` : 'sin abiertos' },
                       ].map(({ label, value, color, sub }) => (
                         <div key={label} style={{
                           background: 'white', border: '1px solid #E2E8F0',
-                          borderRadius: 12, padding: '12px 14px',
+                          borderRadius: 12, padding: '16px 18px',
                         }}>
-                          <p style={{ fontSize: 8, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.1em', margin: 0 }}>{label}</p>
-                          <p style={{ fontSize: 24, fontWeight: 900, color, margin: '4px 0 2px', lineHeight: 1 }}>{value}</p>
-                          <p style={{ fontSize: 9, color: '#CBD5E1', fontWeight: 600, margin: 0 }}>{sub}</p>
+                          <p style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.1em', margin: 0 }}>{label}</p>
+                          <p style={{ fontSize: 30, fontWeight: 900, color, margin: '6px 0 3px', lineHeight: 1 }}>{value}</p>
+                          <p style={{ fontSize: 10, color: '#CBD5E1', fontWeight: 600, margin: 0 }}>{sub}</p>
                         </div>
                       ))}
                     </div>
@@ -1790,7 +1901,7 @@ export default function TraceInputAnalizer({
                       </div>
                       {/* Rows */}
                       <AnimatePresence mode="popLayout">
-                        {projects.map(p => (
+                        {visibleProjects.map(p => (
                           <ProjectCard
                             key={p.id}
                             project={p}
@@ -1799,15 +1910,18 @@ export default function TraceInputAnalizer({
                           />
                         ))}
                       </AnimatePresence>
-                      {projects.length === 0 && (
+                      {visibleProjects.length === 0 && (
                         <div style={{ padding: '40px 16px', textAlign: 'center' }}>
                           <p style={{ fontSize: 12, color: '#CBD5E1', fontWeight: 600 }}>
-                            No hay proyectos guardados
+                            {selectedPlant
+                              ? `No hay proyectos en la planta "${selectedPlant.name}"`
+                              : 'No hay proyectos guardados'
+                            }
                           </p>
                         </div>
                       )}
                       {/* Summary footer */}
-                      {projects.length > 1 && (
+                      {visibleProjects.length > 1 && (
                         <div style={{
                           display: 'grid',
                           gridTemplateColumns: PROJECT_GRID_COLS,
@@ -1817,11 +1931,11 @@ export default function TraceInputAnalizer({
                           padding: '10px 16px 10px 19px',
                         }}>
                           <span style={{ fontSize: 9, fontWeight: 800, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                            Resumen · {projects.length} proyectos
+                            Resumen · {visibleProjects.length} proyectos{selectedPlant ? ` · ${selectedPlant.name}` : ''}
                           </span>
                           <div>
-                            <p style={{ fontSize: 16, fontWeight: 900, color: avgImpl >= 25 ? '#0090FF' : '#94A3B8', margin: 0, lineHeight: 1 }}>{avgImpl}%</p>
-                            <p style={{ fontSize: 8, color: '#CBD5E1', margin: '3px 0 0', fontWeight: 700, textTransform: 'uppercase' }}>promedio</p>
+                            <p style={{ fontSize: 20, fontWeight: 900, color: avgImpl >= 25 ? '#0090FF' : '#94A3B8', margin: 0, lineHeight: 1 }}>{avgImpl}%</p>
+                            <p style={{ fontSize: 9, color: '#CBD5E1', margin: '3px 0 0', fontWeight: 700, textTransform: 'uppercase' }}>promedio</p>
                           </div>
                           <div style={{ display: 'flex', gap: 5 }}>
                             {[
@@ -1829,25 +1943,25 @@ export default function TraceInputAnalizer({
                               { label: 'Config.', value: totalConfig,   color: '#0090FF' },
                               { label: 'Pend.',   value: totalPend,     color: '#94A3B8' },
                             ].map(({ label, value, color }) => (
-                              <div key={label} style={{ flex: 1, textAlign: 'center', backgroundColor: '#F1F5F9', borderRadius: 6, padding: '4px 2px' }}>
-                                <p style={{ fontSize: 13, fontWeight: 800, color, margin: 0, lineHeight: 1 }}>{value}</p>
-                                <p style={{ fontSize: 7, color: '#CBD5E1', margin: '2px 0 0', fontWeight: 700, textTransform: 'uppercase' }}>{label}</p>
+                              <div key={label} style={{ flex: 1, textAlign: 'center', backgroundColor: '#F1F5F9', borderRadius: 6, padding: '5px 3px' }}>
+                                <p style={{ fontSize: 16, fontWeight: 800, color, margin: 0, lineHeight: 1 }}>{value}</p>
+                                <p style={{ fontSize: 8, color: '#CBD5E1', margin: '2px 0 0', fontWeight: 700, textTransform: 'uppercase' }}>{label}</p>
                               </div>
                             ))}
                           </div>
                           <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                             {completed > 0 && (
-                              <span style={{ fontSize: 8, fontWeight: 700, color: '#10B981', backgroundColor: '#ECFDF5', borderRadius: 9999, padding: '2px 7px' }}>
+                              <span style={{ fontSize: 9, fontWeight: 700, color: '#10B981', backgroundColor: '#ECFDF5', borderRadius: 9999, padding: '3px 9px' }}>
                                 {completed} ✓
                               </span>
                             )}
                             {inProgress > 0 && (
-                              <span style={{ fontSize: 8, fontWeight: 700, color: '#0090FF', backgroundColor: '#EFF6FF', borderRadius: 9999, padding: '2px 7px' }}>
+                              <span style={{ fontSize: 9, fontWeight: 700, color: '#0090FF', backgroundColor: '#EFF6FF', borderRadius: 9999, padding: '3px 9px' }}>
                                 {inProgress} en progreso
                               </span>
                             )}
                             {notStarted > 0 && (
-                              <span style={{ fontSize: 8, fontWeight: 700, color: '#94A3B8', backgroundColor: '#F8FAFC', borderRadius: 9999, padding: '2px 7px' }}>
+                              <span style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', backgroundColor: '#F8FAFC', borderRadius: 9999, padding: '3px 9px' }}>
                                 {notStarted} sin iniciar
                               </span>
                             )}
@@ -1860,10 +1974,24 @@ export default function TraceInputAnalizer({
                 </div>
               );
             })()}
+
+            {/* ── Casos Levantados ── */}
+            <div id="report-cases" />
+            <AllFindingsPanel
+              projects={selectedPlantId
+                ? projects.filter(p => p.plant?.trim() === plants.find(pl => pl.id === selectedPlantId)?.name)
+                : projects}
+              selectedPlantName={selectedPlantId ? plants.find(pl => pl.id === selectedPlantId)?.name : undefined}
+              onOpenProject={(id) => {
+                const p = projects.find(x => x.id === id);
+                if (p) setSelectedProject(p);
+              }}
+            />
           </div>
         )}
 
         {/* Drag and Drop Uploader Area */}
+        <div id="report-upload" />
         <div
           className={`relative border-2 border-dashed rounded-3xl p-8 transition-all flex flex-col items-center justify-center text-center cursor-pointer ${
             dragActive
@@ -1973,7 +2101,7 @@ export default function TraceInputAnalizer({
 
         {/* Parsed records grid table */}
         {parsedStations.length > 0 && !loading && (
-          <div className="space-y-4 animate-fade-in">
+          <div id="report-stations" className="space-y-4 animate-fade-in">
             
             {/* Bento Metric Stats Overview */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -3510,12 +3638,23 @@ export default function TraceInputAnalizer({
         </div>
       )}
 
+      {/* Create Plant Modal */}
+      <AnimatePresence>
+        {createPlantOpen && (
+          <CreatePlantModal
+            onSave={handleCreatePlant}
+            onClose={() => setCreatePlantOpen(false)}
+          />
+        )}
+      </AnimatePresence>
+
       {/* Create Project Modal */}
       <AnimatePresence>
         {createProjectOpen && (
           <CreateProjectModal
             operations={operations}
             targetDb={targetDb}
+            plants={plants}
             labels={areaLabels}
             onSave={handleSaveProject}
             onClose={() => setCreateProjectOpen(false)}
@@ -3528,6 +3667,8 @@ export default function TraceInputAnalizer({
         {selectedProject && (
           <ProjectDetailModal
             project={selectedProject}
+            plants={plants}
+            areaLabels={areaLabels}
             onClose={() => setSelectedProject(null)}
             onUpdate={updated => {
               handleUpdateProject(updated);
@@ -3541,6 +3682,127 @@ export default function TraceInputAnalizer({
   );
 }
 
+
+// ── Create Plant Modal ─────────────────────────────────────────────────────────
+
+interface CreatePlantModalProps {
+  onSave: (plant: NHCPlant) => void;
+  onClose: () => void;
+}
+
+function CreatePlantModal({ onSave, onClose }: CreatePlantModalProps) {
+  const [name, setName]           = useState('');
+  const [description, setDesc]    = useState('');
+  const [totalMachines, setTotal] = useState('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    onSave({
+      id: crypto.randomUUID(),
+      name: name.trim(),
+      description: description.trim(),
+      totalMachines: parseInt(totalMachines) || 0,
+      createdAt: new Date().toISOString(),
+    });
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4 animate-fade-in">
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 8 }}
+        transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+        className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-md overflow-hidden"
+      >
+        <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-900/50">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-2xl bg-sky-50 dark:bg-sky-950/30 flex items-center justify-center">
+              <FolderPlus className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+            </div>
+            <div>
+              <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 tracking-tight">Nueva planta</h3>
+              <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-widest mt-0.5">
+                Configurar instalación de producción
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
+              Nombre de la planta *
+            </label>
+            <input
+              autoFocus
+              type="text"
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder="Ej. Planta Querétaro"
+              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all placeholder:text-slate-300 dark:placeholder:text-slate-700"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
+              Descripción
+            </label>
+            <input
+              type="text"
+              value={description}
+              onChange={e => setDesc(e.target.value)}
+              placeholder="Ej. Línea de ensamble de dirección"
+              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all placeholder:text-slate-300 dark:placeholder:text-slate-700"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
+              Máquinas totales (target)
+            </label>
+            <input
+              type="number"
+              min="0"
+              value={totalMachines}
+              onChange={e => setTotal(e.target.value)}
+              placeholder="Ej. 48"
+              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all placeholder:text-slate-300 dark:placeholder:text-slate-700"
+            />
+            <p className="text-[9px] text-slate-400 dark:text-slate-600 leading-snug">
+              Número esperado de máquinas configuradas en NexTrace para esta planta.
+            </p>
+          </div>
+
+          <div className="pt-2 flex items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-800 dark:hover:border-slate-500 text-slate-600 dark:text-slate-300 px-4 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={!name.trim()}
+              className="bg-sky-600 hover:bg-sky-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-5 py-2.5 text-xs font-bold rounded-full transition-all active:scale-95 shadow-md flex items-center gap-1.5"
+            >
+              <FolderPlus className="w-3.5 h-3.5" /> Crear planta
+            </button>
+          </div>
+        </form>
+      </motion.div>
+    </div>
+  );
+}
 
 // ── Metadatos de findings (replicados desde ProjectDetailModal para uso local) ──
 const _SEV: Record<string, { label: string; color: string; bg: string }> = {
@@ -3603,9 +3865,10 @@ interface FlatFinding extends Finding {
 interface AllFindingsPanelProps {
   projects: NHCProject[];
   onOpenProject: (id: string) => void;
+  selectedPlantName?: string;
 }
 
-function AllFindingsPanel({ projects, onOpenProject }: AllFindingsPanelProps) {
+function AllFindingsPanel({ projects, onOpenProject, selectedPlantName }: AllFindingsPanelProps) {
   const [collapsed, setCollapsed] = React.useState(false);
   const [filterStatus, setFilterStatus] = React.useState<FindingStatus | 'all'>('all');
   const [filterSeverity, setFilterSeverity] = React.useState<FindingSeverity | 'all'>('all');
@@ -3654,7 +3917,7 @@ function AllFindingsPanel({ projects, onOpenProject }: AllFindingsPanelProps) {
             <p className="text-[10px] text-slate-400 font-medium mt-0.5">
               {allFindings.length === 0
                 ? 'Sin casos registrados aún'
-                : `${allFindings.length} ${allFindings.length === 1 ? 'caso' : 'casos'} en ${projects.filter(p => (p.findings ?? []).length > 0).length} proyectos`}
+                : `${allFindings.length} ${allFindings.length === 1 ? 'caso' : 'casos'} en ${projects.filter(p => (p.findings ?? []).length > 0).length} proyectos${selectedPlantName ? ` · ${selectedPlantName}` : ''}`}
             </p>
           </div>
         </div>
@@ -3805,3 +4068,4 @@ function AllFindingsPanel({ projects, onOpenProject }: AllFindingsPanelProps) {
     </div>
   );
 }
+

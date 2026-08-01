@@ -1,0 +1,1831 @@
+[
+  {
+    "id": "1d7c72b1-22fe-430a-b614-d4c043c76585",
+    "name": "POWER L1",
+    "cell_id": 6,
+    "cell_name": "POWER L1",
+    "nodes": [
+      {
+        "id": "noteNode-1785185358085",
+        "type": "noteNode",
+        "position": {
+          "x": -673.3235315632858,
+          "y": 45.73732329556424
+        },
+        "data": {
+          "text": "Ensamble de Upper Jacket",
+          "color": "yellow"
+        },
+        "measured": {
+          "width": 176,
+          "height": 63
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "noteNode-1785186906009",
+        "type": "noteNode",
+        "position": {
+          "x": 936.1819680502676,
+          "y": -97.04376504042474
+        },
+        "data": {
+          "text": "Ensamble de Shaft",
+          "color": "yellow"
+        },
+        "measured": {
+          "width": 176,
+          "height": 63
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785188516179",
+        "type": "operationNode",
+        "position": {
+          "x": -987.9382594600033,
+          "y": 140.30875330303698
+        },
+        "data": {
+          "opNumber": 1600,
+          "opDescription": "Jacket Greaser",
+          "stationName": "OP53: Jacket Greaser",
+          "assemblyName": "LBL",
+          "groupId": 68,
+          "stationCount": 1,
+          "stationId": 68,
+          "stationIdCode": "SD803604X01"
+        },
+        "measured": {
+          "width": 210,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785212185346",
+        "type": "operationNode",
+        "position": {
+          "x": -718.914946101439,
+          "y": 140.8398689466164
+        },
+        "data": {
+          "opNumber": 1605,
+          "opDescription": "TELE-DRIVE BRACKET ASSEMBLY",
+          "stationName": "OP63: TELE-DRIVE BRACKET ASSEMBLY",
+          "assemblyName": "LJCKT",
+          "groupId": 71,
+          "stationCount": 1,
+          "stationId": 71,
+          "stationIdCode": "SD802522X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785244535546",
+        "type": "operationNode",
+        "position": {
+          "x": -397.98432356504236,
+          "y": 141.56784744623698
+        },
+        "data": {
+          "opNumber": 1610,
+          "opDescription": "EA Strap Assembly",
+          "stationName": "OP73B: EA Strap Assembly",
+          "assemblyName": "LJCKT",
+          "groupId": 72,
+          "stationCount": 1,
+          "stationId": 72,
+          "stationIdCode": "SD803541X01"
+        },
+        "measured": {
+          "width": 226,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785244559784",
+        "type": "operationNode",
+        "position": {
+          "x": -49.79528364684454,
+          "y": 27.50592057648251
+        },
+        "data": {
+          "opNumber": 1615,
+          "opDescription": "Assemble Tele Bushing - Station1",
+          "stationName": "OP83A: Assemble Tele Bushing - Station1",
+          "assemblyName": "LJCKT",
+          "groupId": 73,
+          "stationCount": 1,
+          "stationId": 73,
+          "stationIdCode": "SD802524X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785244562602",
+        "type": "operationNode",
+        "position": {
+          "x": -50.99593550863143,
+          "y": 268.83694479564724
+        },
+        "data": {
+          "opNumber": 1616,
+          "opDescription": "Assemble Tele Bushing - Station2",
+          "stationName": "OP83A: Assemble Tele Bushing - Station2",
+          "assemblyName": "LJCKT",
+          "groupId": 74,
+          "stationCount": 1,
+          "stationId": 74,
+          "stationIdCode": "SD802524X02"
+        },
+        "measured": {
+          "width": 270,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785244585552",
+        "type": "operationNode",
+        "position": {
+          "x": 317.60418605994346,
+          "y": 140.36719558445012
+        },
+        "data": {
+          "opNumber": 1620,
+          "opDescription": "Assemble mnt bracket to lower jacket",
+          "stationName": "Op103: Assemble mnt bracket to lower jacket",
+          "assemblyName": "LJCKT",
+          "groupId": 77,
+          "stationCount": 1,
+          "stationId": 75,
+          "stationIdCode": "SD802551X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785244600064",
+        "type": "operationNode",
+        "position": {
+          "x": 640.5795368806166,
+          "y": 141.567847446237
+        },
+        "data": {
+          "opNumber": 1625,
+          "opDescription": "Lever Assembly",
+          "stationName": "OP113: Lever Assembly",
+          "assemblyName": "LJCKT",
+          "groupId": 78,
+          "stationCount": 1,
+          "stationId": 76,
+          "stationIdCode": "SD802552X01"
+        },
+        "measured": {
+          "width": 210,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785244953918",
+        "type": "operationNode",
+        "position": {
+          "x": 916.7294650916011,
+          "y": 142.76849930802388
+        },
+        "data": {
+          "opNumber": 1630,
+          "opDescription": "Housing",
+          "stationName": "OP115: Housing",
+          "assemblyName": "LJCKT",
+          "groupId": 79,
+          "stationCount": 1,
+          "stationId": 77,
+          "stationIdCode": "SD804136X01"
+        },
+        "measured": {
+          "width": 210,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785244961466",
+        "type": "operationNode",
+        "position": {
+          "x": 919.1307688151747,
+          "y": -3.7110278299765866
+        },
+        "data": {
+          "opNumber": 1631,
+          "opDescription": "Shaft",
+          "stationName": "OP115: Shaft",
+          "assemblyName": "LJCKT",
+          "groupId": 86,
+          "stationCount": 1,
+          "stationId": 78,
+          "stationIdCode": "SD804136X02"
+        },
+        "measured": {
+          "width": 210,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785244974980",
+        "type": "operationNode",
+        "position": {
+          "x": 1182.073526546504,
+          "y": 142.76849930802388
+        },
+        "data": {
+          "opNumber": 1635,
+          "opDescription": "Shaft Pull and  Retaining Ring Assembly - Sta2",
+          "stationName": "OP120: Shaft Pull and  Retaining Ring Assembly - Sta2",
+          "assemblyName": "LJCKT",
+          "groupId": 87,
+          "stationCount": 1,
+          "stationId": 79,
+          "stationIdCode": "SD802445X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785244991842",
+        "type": "operationNode",
+        "position": {
+          "x": 1184.4748302700775,
+          "y": -1.3097241064028076
+        },
+        "data": {
+          "opNumber": 1636,
+          "opDescription": "Shaft Pull and  Retaining Ring Assembly - Sta3",
+          "stationName": "OP120: Shaft Pull and  Retaining Ring Assembly - Sta3",
+          "assemblyName": "LJCKT",
+          "groupId": 88,
+          "stationCount": 1,
+          "stationId": 80,
+          "stationIdCode": "SD802445X02"
+        },
+        "measured": {
+          "width": 270,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785245002614",
+        "type": "operationNode",
+        "position": {
+          "x": 1505.048877367177,
+          "y": 142.76849930802388
+        },
+        "data": {
+          "opNumber": 1640,
+          "opDescription": "Cancel Cam Assebly AFS Only",
+          "stationName": "OP125: Cancel Cam Assebly AFS Only",
+          "assemblyName": "LJCKT",
+          "groupId": 89,
+          "stationCount": 1,
+          "stationId": 81,
+          "stationIdCode": "SD802498X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785245012715",
+        "type": "operationNode",
+        "position": {
+          "x": 1967.2998441551292,
+          "y": 67.12743201544987
+        },
+        "data": {
+          "opNumber": 1645,
+          "opDescription": "ASM Rake and Tele Actuators to Column",
+          "stationName": "OP133A: ASM Rake and Tele Actuators to Column",
+          "assemblyName": "LJCKT",
+          "groupId": 90,
+          "stationCount": 1,
+          "stationId": 82,
+          "stationIdCode": "SD802553X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 121
+        }
+      },
+      {
+        "id": "operationNode-1785245014357",
+        "type": "operationNode",
+        "position": {
+          "x": 1964.8985404315558,
+          "y": 226.81412963310612
+        },
+        "data": {
+          "opNumber": 1645,
+          "opDescription": "ASM Rake and Tele Actuators to Column",
+          "stationName": "OP133B: ASM Rake and Tele Actuators to Column",
+          "assemblyName": "LJCKT",
+          "groupId": 90,
+          "stationCount": 1,
+          "stationId": 83,
+          "stationIdCode": "SD802554X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785245027198",
+        "type": "operationNode",
+        "position": {
+          "x": 2386.3273439187537,
+          "y": 134.36393627551567
+        },
+        "data": {
+          "opNumber": 1650,
+          "opDescription": "Break in Sta 2",
+          "stationName": "OP140: Break in Sta 2",
+          "assemblyName": "LJCKT",
+          "groupId": 92,
+          "stationCount": 1,
+          "stationId": 84,
+          "stationIdCode": "SD804187X02"
+        },
+        "measured": {
+          "width": 210,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785245037525",
+        "type": "operationNode",
+        "position": {
+          "x": 2805.354843682378,
+          "y": 15.499401958613632
+        },
+        "data": {
+          "opNumber": 1655,
+          "opDescription": "NVH TEST",
+          "stationName": "OP145: NVH TEST",
+          "assemblyName": "LJCKT",
+          "groupId": 93,
+          "stationCount": 1,
+          "stationId": 85,
+          "stationIdCode": "SD803428X01"
+        },
+        "measured": {
+          "width": 210,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785245039970",
+        "type": "operationNode",
+        "position": {
+          "x": 2802.953539958804,
+          "y": 247.2252112834832
+        },
+        "data": {
+          "opNumber": 1655,
+          "opDescription": "NVH TEST",
+          "stationName": "OP145B: NVH TEST B",
+          "assemblyName": "LJCKT",
+          "groupId": 93,
+          "stationCount": 1,
+          "stationId": 86,
+          "stationIdCode": "SD803572X01"
+        },
+        "measured": {
+          "width": 210,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785245053929",
+        "type": "operationNode",
+        "position": {
+          "x": 3146.3399724298547,
+          "y": 129.5613288283681
+        },
+        "data": {
+          "opNumber": 1660,
+          "opDescription": "Electric Test of Actuator",
+          "stationName": "OP153A: Electric Test of Actuator",
+          "assemblyName": "LBL",
+          "groupId": 95,
+          "stationCount": 1,
+          "stationId": 87,
+          "stationIdCode": "SD802555X01"
+        },
+        "measured": {
+          "width": 265,
+          "height": 121
+        },
+        "selected": false,
+        "dragging": false
+      }
+    ],
+    "edges": [
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785188516179",
+        "target": "operationNode-1785212185346",
+        "id": "e-operationNode-1785188516179-operationNode-1785212185346-1785212191490"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785212185346",
+        "target": "operationNode-1785244535546",
+        "id": "e-operationNode-1785212185346-operationNode-1785244535546-1785244537736"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785244535546",
+        "target": "operationNode-1785244562602",
+        "id": "e-operationNode-1785244535546-operationNode-1785244562602-1785244564922"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785244535546",
+        "target": "operationNode-1785244559784",
+        "id": "e-operationNode-1785244535546-operationNode-1785244559784-1785244568101"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785244559784",
+        "target": "operationNode-1785244585552",
+        "id": "e-operationNode-1785244559784-operationNode-1785244585552-1785244588077"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785244562602",
+        "target": "operationNode-1785244585552",
+        "id": "e-operationNode-1785244562602-operationNode-1785244585552-1785244589966"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785244585552",
+        "target": "operationNode-1785244600064",
+        "id": "e-operationNode-1785244585552-operationNode-1785244600064-1785244601462"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785244600064",
+        "target": "operationNode-1785244953918",
+        "id": "e-operationNode-1785244600064-operationNode-1785244953918-1785244955980"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785244953918",
+        "target": "operationNode-1785244974980",
+        "id": "e-operationNode-1785244953918-operationNode-1785244974980-1785244977003"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785244974980",
+        "target": "operationNode-1785245002614",
+        "id": "e-operationNode-1785244974980-operationNode-1785245002614-1785245004978"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785245002614",
+        "target": "operationNode-1785245012715",
+        "id": "e-operationNode-1785245002614-operationNode-1785245012715-1785245016475"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785245002614",
+        "target": "operationNode-1785245014357",
+        "id": "e-operationNode-1785245002614-operationNode-1785245014357-1785245018553"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785245012715",
+        "target": "operationNode-1785245027198",
+        "id": "e-operationNode-1785245012715-operationNode-1785245027198-1785245029353"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785245014357",
+        "target": "operationNode-1785245027198",
+        "id": "e-operationNode-1785245014357-operationNode-1785245027198-1785245031108"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785245027198",
+        "target": "operationNode-1785245037525",
+        "id": "e-operationNode-1785245027198-operationNode-1785245037525-1785245042666"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785245027198",
+        "target": "operationNode-1785245039970",
+        "id": "e-operationNode-1785245027198-operationNode-1785245039970-1785245046769"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785245037525",
+        "target": "operationNode-1785245053929",
+        "id": "e-operationNode-1785245037525-operationNode-1785245053929-1785245055918"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785245039970",
+        "target": "operationNode-1785245053929",
+        "id": "e-operationNode-1785245039970-operationNode-1785245053929-1785245058461"
+      }
+    ],
+    "created_at": "2026-07-23T21:59:47.033487+00:00",
+    "updated_at": "2026-07-28T13:24:47.063070+00:00"
+  },
+  {
+    "id": "3dcc6510-4ec0-4875-baf3-3354b2c4af0a",
+    "name": "Power L2",
+    "cell_id": 8,
+    "cell_name": "POWER L2",
+    "nodes": [
+      {
+        "id": "operationNode-1785245107914",
+        "type": "operationNode",
+        "position": {
+          "x": -40.501874911032026,
+          "y": 166.4513397729534
+        },
+        "data": {
+          "opNumber": 1665,
+          "opDescription": "Grease/ASM Jacket",
+          "stationName": "OP10: Grease/ASM Jacket",
+          "assemblyName": "UJCKT",
+          "groupId": 97,
+          "stationCount": 1,
+          "stationId": 88,
+          "stationIdCode": "SD803923X01",
+          "assemblyWorkflowId": "9ae1ea0e-1ca4-4652-a721-f8a8b36f125b",
+          "assemblyWorkflowName": "Rolling Assembly"
+        },
+        "measured": {
+          "width": 222,
+          "height": 216
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785249291884",
+        "type": "operationNode",
+        "position": {
+          "x": 275.15467488922184,
+          "y": 179.32849984451587
+        },
+        "data": {
+          "opNumber": 1670,
+          "opDescription": "ASM Tele Bracket - Screwing",
+          "stationName": "OP15: ASM Tele Bracket",
+          "assemblyName": "UJCKT",
+          "groupId": 101,
+          "stationCount": 1,
+          "stationId": 89,
+          "stationIdCode": "SD803923X02"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785249318977",
+        "type": "operationNode",
+        "position": {
+          "x": 526.0602748892218,
+          "y": 179.32849984451587
+        },
+        "data": {
+          "opNumber": 1675,
+          "opDescription": "ASM Tele Bracket - Pressing",
+          "stationName": "OP20: ASM Tele Bracket",
+          "assemblyName": "UJCKT",
+          "groupId": 102,
+          "stationCount": 1,
+          "stationId": 90,
+          "stationIdCode": "SD803924X01"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785249331775",
+        "type": "operationNode",
+        "position": {
+          "x": 780.0762748892217,
+          "y": 180.36529984451587
+        },
+        "data": {
+          "opNumber": 1680,
+          "opDescription": "Tele Bushing ASM",
+          "stationName": "OP30: Tele Bushing ASM",
+          "assemblyName": "UJCKT",
+          "groupId": 103,
+          "stationCount": 1,
+          "stationId": 91,
+          "stationIdCode": "SD803925X01"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349565476",
+        "type": "operationNode",
+        "position": {
+          "x": 1113.1899610331586,
+          "y": 13.61205670330586
+        },
+        "data": {
+          "opNumber": 1685,
+          "opDescription": "Tele Bushing ASM - Screwing",
+          "stationName": "OP40: Tele Bushing ASM",
+          "assemblyName": "UJCKT",
+          "groupId": 104,
+          "stationCount": 1,
+          "stationId": 93,
+          "stationIdCode": "SD803925X03"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349567657",
+        "type": "operationNode",
+        "position": {
+          "x": 1113.7789373056007,
+          "y": 309.68691163028103
+        },
+        "data": {
+          "opNumber": 1685,
+          "opDescription": "Tele Bushing ASM - Screwing",
+          "stationName": "OP40: Tele Bushing ASM",
+          "assemblyName": "UJCKT",
+          "groupId": 104,
+          "stationCount": 1,
+          "stationId": 92,
+          "stationIdCode": "SD803925X02"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349581784",
+        "type": "operationNode",
+        "position": {
+          "x": 1463.8764104803265,
+          "y": 155.85902294017697
+        },
+        "data": {
+          "opNumber": 1690,
+          "opDescription": "Jacket Asm Rake Nut to jkt",
+          "stationName": "OP50: Jacket Asm Rake Nut to jkt",
+          "assemblyName": "UJCKT",
+          "groupId": 105,
+          "stationCount": 1,
+          "stationId": 94,
+          "stationIdCode": "SD803926X04"
+        },
+        "measured": {
+          "width": 267,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349595227",
+        "type": "operationNode",
+        "position": {
+          "x": 1871.8225779346024,
+          "y": 156.82352911301646
+        },
+        "data": {
+          "opNumber": 1695,
+          "opDescription": "Press Bearing to Lower Jacket",
+          "stationName": "OP60: Press Bearing to Lower Jacket",
+          "assemblyName": "UJCKT",
+          "groupId": 106,
+          "stationCount": 1,
+          "stationId": 95,
+          "stationIdCode": "SD803927X02"
+        },
+        "measured": {
+          "width": 270,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349613188",
+        "type": "operationNode",
+        "position": {
+          "x": 2254.3320293244315,
+          "y": 80.81017012452497
+        },
+        "data": {
+          "opNumber": 1700,
+          "opDescription": "Pull Shaft Through Upper Bearing",
+          "stationName": "OP65: Pull Shaft Through Upper Bearing",
+          "assemblyName": "UJCKT",
+          "groupId": 107,
+          "stationCount": 1,
+          "stationId": 96,
+          "stationIdCode": "SD803927X06"
+        },
+        "measured": {
+          "width": 270,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349620018",
+        "type": "operationNode",
+        "position": {
+          "x": 2635.3119675960365,
+          "y": 82.73918247020396
+        },
+        "data": {
+          "opNumber": 1705,
+          "opDescription": "OP65 Dial Sta 3",
+          "stationName": "OP65: Dial Sta 3",
+          "assemblyName": "UJCKT",
+          "groupId": 108,
+          "stationCount": 1,
+          "stationId": 97,
+          "stationIdCode": "SD803927X05"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349625690",
+        "type": "operationNode",
+        "position": {
+          "x": 2997.2255478429497,
+          "y": 84.81325654427803
+        },
+        "data": {
+          "opNumber": 1710,
+          "opDescription": "OP65 Dial Sta 2",
+          "stationName": "OP65: Dial Sta 2",
+          "assemblyName": "UJCKT",
+          "groupId": 109,
+          "stationCount": 1,
+          "stationId": 98,
+          "stationIdCode": "SD803927X04"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349645153",
+        "type": "operationNode",
+        "position": {
+          "x": 3332.1807947565308,
+          "y": 85.77776271711758
+        },
+        "data": {
+          "opNumber": 1715,
+          "opDescription": "OP 70 Grease & ASM Actuator to Column",
+          "stationName": "OP70: Grease & ASM Actuator to Column",
+          "assemblyName": "UJCKT",
+          "groupId": 110,
+          "stationCount": 1,
+          "stationId": 99,
+          "stationIdCode": "SD803913X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349651106",
+        "type": "operationNode",
+        "position": {
+          "x": 3721.615979941716,
+          "y": 86.74226888995707
+        },
+        "data": {
+          "opNumber": 1720,
+          "opDescription": "OP 80 ASM Tele Actuator Assy",
+          "stationName": "OP80: ASM Tele Actuator Assy",
+          "assemblyName": "UJCKT",
+          "groupId": 111,
+          "stationCount": 1,
+          "stationId": 100,
+          "stationIdCode": "SD803914X01"
+        },
+        "measured": {
+          "width": 249,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349669614",
+        "type": "operationNode",
+        "position": {
+          "x": 2237.93542438616,
+          "y": 663.3718985195867
+        },
+        "data": {
+          "opNumber": 1725,
+          "opDescription": "OP 90 Shifter Bench",
+          "stationName": "OP90: Shifter Bench",
+          "assemblyName": "UJCKT",
+          "groupId": 112,
+          "stationCount": 1,
+          "stationId": 101,
+          "stationIdCode": "SD803931X01"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349679377",
+        "type": "operationNode",
+        "position": {
+          "x": 2516.6777083367774,
+          "y": 664.3364046924263
+        },
+        "data": {
+          "opNumber": 1730,
+          "opDescription": "OP 90 Shifter Assembly",
+          "stationName": "OP90: Shifter Assembly",
+          "assemblyName": "AEA",
+          "groupId": 113,
+          "stationCount": 1,
+          "stationId": 102,
+          "stationIdCode": "SD803931X02"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349685705",
+        "type": "operationNode",
+        "position": {
+          "x": 2822.4261651269007,
+          "y": 664.3364046924263
+        },
+        "data": {
+          "opNumber": 1735,
+          "opDescription": "OP 95 Actuator Wear In Bench",
+          "stationName": "OP95: Actuator Wear In Bench",
+          "assemblyName": "UJCKT",
+          "groupId": 114,
+          "stationCount": 1,
+          "stationId": 103,
+          "stationIdCode": "SD803919X02"
+        },
+        "measured": {
+          "width": 248,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349696813",
+        "type": "operationNode",
+        "position": {
+          "x": 3136.8551774725793,
+          "y": 665.3009108652657
+        },
+        "data": {
+          "opNumber": 1740,
+          "opDescription": "OP100 NVH / Final Test",
+          "stationName": "OP100: NVH / Final Test",
+          "assemblyName": "UJCKT",
+          "groupId": 115,
+          "stationCount": 1,
+          "stationId": 104,
+          "stationIdCode": "SD803899X01"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349705520",
+        "type": "operationNode",
+        "position": {
+          "x": 3483.1128935219626,
+          "y": 666.2654170381053
+        },
+        "data": {
+          "opNumber": 1745,
+          "opDescription": "OP 110 Label Packout",
+          "stationName": "OP110: Label Packout",
+          "assemblyName": "LBL",
+          "groupId": 116,
+          "stationCount": 1,
+          "stationId": 105,
+          "stationIdCode": "SD803916X02"
+        },
+        "measured": {
+          "width": 221,
+          "height": 188
+        },
+        "selected": false,
+        "dragging": false
+      }
+    ],
+    "edges": [
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785245107914",
+        "target": "operationNode-1785249291884",
+        "id": "e-operationNode-1785245107914-operationNode-1785249291884-1785249293967"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785249291884",
+        "target": "operationNode-1785249318977",
+        "id": "e-operationNode-1785249291884-operationNode-1785249318977-1785249320562"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785249318977",
+        "target": "operationNode-1785249331775",
+        "id": "e-operationNode-1785249318977-operationNode-1785249331775-1785249333833"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785249331775",
+        "target": "operationNode-1785349565476",
+        "id": "e-operationNode-1785249331775-operationNode-1785349565476-1785349569385"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785249331775",
+        "target": "operationNode-1785349567657",
+        "id": "e-operationNode-1785249331775-operationNode-1785349567657-1785349572051"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349565476",
+        "target": "operationNode-1785349581784",
+        "id": "e-operationNode-1785349565476-operationNode-1785349581784-1785349584105"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349567657",
+        "target": "operationNode-1785349581784",
+        "id": "e-operationNode-1785349567657-operationNode-1785349581784-1785349586300"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349581784",
+        "target": "operationNode-1785349595227",
+        "id": "e-operationNode-1785349581784-operationNode-1785349595227-1785349597178"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349595227",
+        "target": "operationNode-1785349613188",
+        "id": "e-operationNode-1785349595227-operationNode-1785349613188-1785349631328"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349613188",
+        "target": "operationNode-1785349620018",
+        "id": "e-operationNode-1785349613188-operationNode-1785349620018-1785349633285"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349620018",
+        "target": "operationNode-1785349625690",
+        "id": "e-operationNode-1785349620018-operationNode-1785349625690-1785349636811"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349625690",
+        "target": "operationNode-1785349645153",
+        "id": "e-operationNode-1785349625690-operationNode-1785349645153-1785349647252"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349645153",
+        "target": "operationNode-1785349651106",
+        "id": "e-operationNode-1785349645153-operationNode-1785349651106-1785349653268"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349651106",
+        "target": "operationNode-1785349669614",
+        "id": "e-operationNode-1785349651106-operationNode-1785349669614-1785349671663"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349669614",
+        "target": "operationNode-1785349679377",
+        "id": "e-operationNode-1785349669614-operationNode-1785349679377-1785349681677"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349679377",
+        "target": "operationNode-1785349685705",
+        "id": "e-operationNode-1785349679377-operationNode-1785349685705-1785349687322"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349685705",
+        "target": "operationNode-1785349696813",
+        "id": "e-operationNode-1785349685705-operationNode-1785349696813-1785349698814"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349696813",
+        "target": "operationNode-1785349705520",
+        "id": "e-operationNode-1785349696813-operationNode-1785349705520-1785349707505"
+      }
+    ],
+    "created_at": "2026-07-28T13:25:01.732314+00:00",
+    "updated_at": "2026-08-01T13:12:32.384105+00:00"
+  },
+  {
+    "id": "9ae1ea0e-1ca4-4652-a721-f8a8b36f125b",
+    "name": "Rolling Assembly",
+    "cell_id": 11,
+    "cell_name": "ROLLING ASSEMBLY",
+    "nodes": [
+      {
+        "id": "operationNode-1785349879499",
+        "type": "operationNode",
+        "position": {
+          "x": -105.30245829048907,
+          "y": 150.35205974830532
+        },
+        "data": {
+          "opNumber": 1855,
+          "opDescription": "Press and Roll Upper Bearing",
+          "stationName": "OP27A: Press and Roll Upper Bearing - Sta2",
+          "assemblyName": "UJCK2",
+          "groupId": 138,
+          "stationCount": 1,
+          "stationId": 136,
+          "stationIdCode": "SD802515X02"
+        },
+        "measured": {
+          "width": 270,
+          "height": 189
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349882426",
+        "type": "operationNode",
+        "position": {
+          "x": -105.7480185058859,
+          "y": 415.9399847677791
+        },
+        "data": {
+          "opNumber": 1855,
+          "opDescription": "Press and Roll Upper Bearing",
+          "stationName": "OP27B: Press and Roll Upper Bearing - Sta2",
+          "assemblyName": "UJCK2",
+          "groupId": 138,
+          "stationCount": 1,
+          "stationId": 138,
+          "stationIdCode": "SD801200X02"
+        },
+        "measured": {
+          "width": 270,
+          "height": 189
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349889774",
+        "type": "operationNode",
+        "position": {
+          "x": 325.318188196622,
+          "y": 283.4539116001572
+        },
+        "data": {
+          "opNumber": 1860,
+          "opDescription": "Roller Form",
+          "stationName": "OP27A: Roller Form-Sta2",
+          "assemblyName": "UJCK2",
+          "groupId": 139,
+          "stationCount": 1,
+          "stationId": 137,
+          "stationIdCode": "SD802515X03"
+        },
+        "measured": {
+          "width": 222,
+          "height": 189
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785349897528",
+        "type": "operationNode",
+        "position": {
+          "x": 657.9413520514681,
+          "y": 270.29955266901374
+        },
+        "data": {
+          "opNumber": 1860,
+          "opDescription": "Roller Form",
+          "stationName": "OP27B:  Roller Form-Sta2",
+          "assemblyName": "UJCK2",
+          "groupId": 139,
+          "stationCount": 1,
+          "stationId": 139,
+          "stationIdCode": "SD801200X03",
+          "assemblyWorkflowId": "3dcc6510-4ec0-4875-baf3-3354b2c4af0a",
+          "assemblyWorkflowName": "Power L2"
+        },
+        "measured": {
+          "width": 222,
+          "height": 216
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "noteNode-1785349947123",
+        "type": "noteNode",
+        "position": {
+          "x": 335.45096622774156,
+          "y": 161.22238950055458
+        },
+        "data": {
+          "text": "Rolling Assmebly:\n\nUpper Jacket as a main component",
+          "color": "blue"
+        },
+        "measured": {
+          "width": 218,
+          "height": 93
+        },
+        "selected": false,
+        "dragging": false
+      }
+    ],
+    "edges": [
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349879499",
+        "target": "operationNode-1785349889774",
+        "id": "e-operationNode-1785349879499-operationNode-1785349889774-1785352412424"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349882426",
+        "target": "operationNode-1785349889774",
+        "id": "e-operationNode-1785349882426-operationNode-1785349889774-1785352415653"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785349889774",
+        "target": "operationNode-1785349897528",
+        "id": "e-operationNode-1785349889774-operationNode-1785349897528-1785352417266"
+      }
+    ],
+    "created_at": "2026-07-29T18:31:11.959810+00:00",
+    "updated_at": "2026-07-30T15:37:16.880089+00:00"
+  },
+  {
+    "id": "2eb4c410-b402-4938-af74-60562ece961f",
+    "name": "Welding",
+    "cell_id": 12,
+    "cell_name": "WELDING",
+    "nodes": [
+      {
+        "id": "operationNode-1785350758003",
+        "type": "operationNode",
+        "position": {
+          "x": 100,
+          "y": 385.5
+        },
+        "data": {
+          "opNumber": 1800,
+          "opDescription": "Weld Switch Mounting Bracket",
+          "stationName": "OP07A: Weld Switch Mounting Bracket",
+          "assemblyName": "USFT",
+          "groupId": 127,
+          "stationCount": 1,
+          "stationId": 125,
+          "stationIdCode": "SD802482X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 213
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785350772395",
+        "type": "operationNode",
+        "position": {
+          "x": 413.4533199324413,
+          "y": 385.31621730856176
+        },
+        "data": {
+          "opNumber": 1805,
+          "opDescription": "SMB Welder",
+          "stationName": "OP07B: SMB Welder",
+          "assemblyName": "USFT",
+          "groupId": 128,
+          "stationCount": 1,
+          "stationId": 126,
+          "stationIdCode": "SD802590X01"
+        },
+        "measured": {
+          "width": 217,
+          "height": 213
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785350789020",
+        "type": "operationNode",
+        "position": {
+          "x": 716.220064939904,
+          "y": 386.02165684873836
+        },
+        "data": {
+          "opNumber": 1810,
+          "opDescription": "MIG Weld LT Bracket",
+          "stationName": "OP07C: MIG Weld LT Bracket",
+          "assemblyName": "UJCKT",
+          "groupId": 129,
+          "stationCount": 1,
+          "stationId": 127,
+          "stationIdCode": "SD803034X02"
+        },
+        "measured": {
+          "width": 269,
+          "height": 213
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785350801471",
+        "type": "operationNode",
+        "position": {
+          "x": 1055.8883294866105,
+          "y": 386.91787918263475
+        },
+        "data": {
+          "opNumber": 1815,
+          "opDescription": "Shift Bracket",
+          "stationName": "OP07D: Station2 ShiftBracket",
+          "assemblyName": "UJCKT",
+          "groupId": 130,
+          "stationCount": 1,
+          "stationId": 128,
+          "stationIdCode": "SD802126X02"
+        },
+        "measured": {
+          "width": 270,
+          "height": 213
+        },
+        "selected": false,
+        "dragging": false
+      },
+      {
+        "id": "operationNode-1785350817041",
+        "type": "operationNode",
+        "position": {
+          "x": 1405.4150397061767,
+          "y": 387.8141015165311
+        },
+        "data": {
+          "opNumber": 1820,
+          "opDescription": "Laser Weld Power Plate",
+          "stationName": "OP17: Laser Weld Power Plate",
+          "assemblyName": "UJCKT",
+          "groupId": 131,
+          "stationCount": 1,
+          "stationId": 129,
+          "stationIdCode": "SD802331X01"
+        },
+        "measured": {
+          "width": 270,
+          "height": 213
+        },
+        "selected": false,
+        "dragging": false
+      }
+    ],
+    "edges": [
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785350758003",
+        "target": "operationNode-1785350772395",
+        "id": "e-operationNode-1785350758003-operationNode-1785350772395-1785350782927"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785350772395",
+        "target": "operationNode-1785350789020",
+        "id": "e-operationNode-1785350772395-operationNode-1785350789020-1785350791089"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785350789020",
+        "target": "operationNode-1785350801471",
+        "id": "e-operationNode-1785350789020-operationNode-1785350801471-1785350811527"
+      },
+      {
+        "type": "smoothstep",
+        "animated": true,
+        "markerEnd": {
+          "type": "arrowclosed",
+          "color": "#0284C7"
+        },
+        "style": {
+          "stroke": "#0284C7",
+          "strokeWidth": 2
+        },
+        "source": "operationNode-1785350801471",
+        "target": "operationNode-1785350817041",
+        "id": "e-operationNode-1785350801471-operationNode-1785350817041-1785350822385"
+      }
+    ],
+    "created_at": "2026-07-29T18:45:53.453663+00:00",
+    "updated_at": "2026-07-29T18:47:07.961243+00:00"
+  }
+]

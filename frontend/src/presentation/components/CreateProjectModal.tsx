@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   X, FolderPlus, UploadCloud, Check, Loader2, FileSpreadsheet, BarChart3,
 } from 'lucide-react';
-import { LineOperation } from '../../domain/entities';
+import { LineOperation, NHCPlant } from '../../domain/entities';
 
 export interface PhaseProgress {
   phase1: number;
@@ -32,6 +32,7 @@ export interface NHCProject {
   id: string;
   name: string;
   area: string;
+  plant?: string;
   createdAt: string;
   targetDb: string;
   totalMachines: number;
@@ -53,6 +54,7 @@ interface ProjectStats {
 interface Props {
   operations: LineOperation[];
   targetDb: string;
+  plants: NHCPlant[];
   labels: string[];
   onSave: (project: NHCProject) => void;
   onClose: () => void;
@@ -73,7 +75,7 @@ async function extractStationIds(file: File): Promise<string[]> {
     if (idx === -1) return [];
     return lines.slice(1)
       .map(l => l.split(sep)[idx]?.trim().toUpperCase())
-      .filter((id): id is string => !!id && id.startsWith('SD') && id.length === 11);
+      .filter((id): id is string => !!id && id.startsWith('SD'));
   }
 
   const buffer = await file.arrayBuffer();
@@ -87,7 +89,7 @@ async function extractStationIds(file: File): Promise<string[]> {
       const cell = ws[`G${row}`];
       if (!cell) continue;
       const val = String(cell.w ?? cell.v ?? '').trim().toUpperCase();
-      if (val.startsWith('SD') && val.length === 11) ids.push(val);
+      if (val.startsWith('SD')) ids.push(val);
     }
   }
 
@@ -96,9 +98,10 @@ async function extractStationIds(file: File): Promise<string[]> {
 
 const CIRC = 2 * Math.PI * 20;
 
-export default function CreateProjectModal({ operations, targetDb, labels, onSave, onClose }: Props) {
+export default function CreateProjectModal({ operations, targetDb, plants, labels, onSave, onClose }: Props) {
   const [projectName, setProjectName] = useState('');
   const [area, setArea] = useState('');
+  const [plantName, setPlantName] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [parsing, setParsing] = useState(false);
@@ -164,6 +167,7 @@ export default function CreateProjectModal({ operations, targetDb, labels, onSav
       id: crypto.randomUUID(),
       name: projectName.trim(),
       area: area.trim(),
+      plant: plantName.trim(),
       createdAt: new Date().toISOString(),
       targetDb,
       totalMachines: stats.total,
@@ -229,23 +233,50 @@ export default function CreateProjectModal({ operations, targetDb, labels, onSav
             </div>
             <div className="space-y-1.5">
               <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
-                Etiqueta de área
+                Planta
               </label>
-              {labels.length > 0 ? (
+              {plants.length > 0 ? (
                 <select
-                  value={area}
-                  onChange={e => setArea(e.target.value)}
+                  value={plantName}
+                  onChange={e => setPlantName(e.target.value)}
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all appearance-none cursor-pointer"
                 >
-                  <option value="">Sin etiqueta</option>
-                  {labels.map(l => <option key={l} value={l}>{l}</option>)}
+                  <option value="">Sin planta</option>
+                  {plants.map(p => (
+                    <option key={p.id} value={p.name}>
+                      {p.name}{p.description ? ` — ${p.description}` : ''}
+                    </option>
+                  ))}
                 </select>
               ) : (
                 <div className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-400 dark:text-slate-600 font-semibold">
-                  Sin etiquetas — créalas en el panel principal
+                  Sin plantas — créalas en el panel principal
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Etiqueta / Área */}
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
+              Etiqueta / Área
+            </label>
+            {labels.length > 0 ? (
+              <select
+                value={area}
+                onChange={e => setArea(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all appearance-none cursor-pointer"
+              >
+                <option value="">Sin etiqueta</option>
+                {labels.map(label => (
+                  <option key={label} value={label}>{label}</option>
+                ))}
+              </select>
+            ) : (
+              <div className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-400 dark:text-slate-600 font-semibold">
+                Sin etiquetas — créalas en el panel principal
+              </div>
+            )}
           </div>
 
           {/* File drop zone */}

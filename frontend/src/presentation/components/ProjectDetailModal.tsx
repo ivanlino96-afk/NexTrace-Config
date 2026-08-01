@@ -5,10 +5,13 @@ import {
   Database, Settings, FileText, HelpCircle, Circle,
 } from 'lucide-react';
 import { NHCProject, PhaseProgress, Finding, FindingCategory, FindingSeverity, FindingStatus } from './CreateProjectModal';
+import { NHCPlant } from '../../domain/entities';
 import ConfettiOverlay from './ConfettiOverlay';
 
 interface Props {
   project: NHCProject;
+  plants: NHCPlant[];
+  areaLabels: string[];
   onClose: () => void;
   onUpdate: (updated: NHCProject) => void;
 }
@@ -70,10 +73,10 @@ function uid() {
 const EMPTY_FORM = { title: '', description: '', category: 'trace_input' as FindingCategory, severity: 'medium' as FindingSeverity };
 
 // ── Component ──────────────────────────────────────────────────────────────────
-export default function ProjectDetailModal({ project, onClose, onUpdate }: Props) {
-  const [activeTab, setActiveTab]   = useState<'impl' | 'findings'>('impl');
+export default function ProjectDetailModal({ project, plants, areaLabels, onClose, onUpdate }: Props) {
+  const [activeTab, setActiveTab]   = useState<'impl' | 'meta' | 'findings'>('impl');
   const [tabDir, setTabDir]         = useState<1 | -1>(1);
-  const TAB_ORDER = ['impl', 'findings'] as const;
+  const TAB_ORDER = ['impl', 'meta', 'findings'] as const;
   const switchTab = (next: typeof activeTab) => {
     const from = TAB_ORDER.indexOf(activeTab);
     const to   = TAB_ORDER.indexOf(next);
@@ -93,6 +96,8 @@ export default function ProjectDetailModal({ project, onClose, onUpdate }: Props
   });
   const [saved, setSaved]           = useState(false);
   const [showConfetti, setShowConfetti] = useState(false);
+  const [localPlant, setLocalPlant] = useState(project.plant ?? '');
+  const [localArea, setLocalArea]   = useState(project.area ?? '');
   const celebrated = useRef(new Set(
     PHASES.filter(p => initial[p.key] === 100).map(p => p.key)
   ));
@@ -124,14 +129,14 @@ export default function ProjectDetailModal({ project, onClose, onUpdate }: Props
     if (num === 100 && !celebrated.current.has(key)) {
       celebrated.current.add(key);
       const newPhases: PhaseProgress = { ...localPhases, [key]: 100 };
-      onUpdate({ ...project, phases: newPhases, implementationPercent: calcImpl(newPhases) });
+      onUpdate({ ...project, phases: newPhases, implementationPercent: calcImpl(newPhases), plant: localPlant, area: localArea });
       setSaved(true);
       setShowConfetti(true);
     }
   };
 
   const handleSave = () => {
-    onUpdate({ ...project, phases: localPhases, implementationPercent: impl });
+    onUpdate({ ...project, phases: localPhases, implementationPercent: impl, plant: localPlant, area: localArea });
     setSaved(true);
     setTimeout(() => setSaved(false), 2200);
   };
@@ -144,7 +149,7 @@ export default function ProjectDetailModal({ project, onClose, onUpdate }: Props
 
   const saveFindings = (next: Finding[]) => {
     setFindings(next);
-    onUpdate({ ...project, phases: localPhases, implementationPercent: impl, findings: next });
+    onUpdate({ ...project, phases: localPhases, implementationPercent: impl, findings: next, plant: localPlant, area: localArea });
   };
 
   const handleAddFinding = () => {
@@ -186,9 +191,10 @@ export default function ProjectDetailModal({ project, onClose, onUpdate }: Props
   const criticalCount = findings.filter(f => f.severity === 'critical').length;
 
   const TABS = [
-    { key: 'impl',     label: 'Implementación' },
-    { key: 'findings', label: 'Levantamiento de casos', badge: openCount > 0 ? String(openCount) : undefined },
-  ] as const;
+    { key: 'impl'     as const, label: 'Implementación' },
+    { key: 'meta'     as const, label: 'Proyecto' },
+    { key: 'findings' as const, label: 'Levantamiento de casos', badge: openCount > 0 ? String(openCount) : undefined },
+  ];
 
   return (
     <div
@@ -213,9 +219,14 @@ export default function ProjectDetailModal({ project, onClose, onUpdate }: Props
                 {project.name}
               </h2>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
-                {project.area && (
+                {localPlant && (
+                  <span style={{ fontSize: 10, fontWeight: 700, color: '#334155', backgroundColor: '#F1F5F9', borderRadius: 20, padding: '2px 10px', letterSpacing: '0.03em' }}>
+                    {localPlant}
+                  </span>
+                )}
+                {localArea && (
                   <span style={{ fontSize: 10, fontWeight: 700, color: '#0090FF', backgroundColor: '#EFF6FF', borderRadius: 20, padding: '2px 10px', letterSpacing: '0.03em' }}>
-                    {project.area}
+                    {localArea}
                   </span>
                 )}
                 <span style={{ fontSize: 10, color: '#94A3B8', fontFamily: 'monospace' }}>{project.targetDb}</span>
@@ -262,7 +273,7 @@ export default function ProjectDetailModal({ project, onClose, onUpdate }: Props
 
         {/* ── Tab content ─────────────────────────────────────────────────────── */}
         <AnimatePresence mode="wait" custom={tabDir}>
-          {activeTab === 'impl' ? (
+          {activeTab === 'impl' && (
             <motion.div
               key="impl"
               custom={tabDir}
@@ -376,11 +387,84 @@ export default function ProjectDetailModal({ project, onClose, onUpdate }: Props
                       </button>
                     </div>
                   </div>
+
                 </div>
               </div>
             </motion.div>
+          )}
 
-          ) : (
+          {/* ── Meta tab ──────────────────────────────────────────────────────── */}
+          {activeTab === 'meta' && (
+            <motion.div
+              key="meta"
+              custom={tabDir}
+              initial={{ opacity: 0, x: -32 * tabDir }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 32 * tabDir }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              style={{ flex: 1, overflowY: 'auto', padding: '32px 40px' }}
+            >
+              <p style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.12em', textTransform: 'uppercase', margin: '0 0 28px' }}>
+                Información del proyecto
+              </p>
+              <div style={{ maxWidth: 480, display: 'flex', flexDirection: 'column', gap: 22 }}>
+                {/* Plant */}
+                <div>
+                  <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>
+                    Planta
+                  </label>
+                  <select
+                    value={localPlant}
+                    onChange={e => { setLocalPlant(e.target.value); setSaved(false); }}
+                    style={{ width: '100%', fontSize: 13, fontWeight: 600, color: '#0F172A', backgroundColor: 'white', border: '1.5px solid #E2E8F0', borderRadius: 12, padding: '10px 14px', outline: 'none', cursor: 'pointer', transition: 'border-color 0.15s' }}
+                    onFocus={e => { e.currentTarget.style.borderColor = '#0090FF'; }}
+                    onBlur={e => { e.currentTarget.style.borderColor = '#E2E8F0'; }}
+                  >
+                    <option value="">Sin planta</option>
+                    {plants.map(p => (
+                      <option key={p.id} value={p.name}>
+                        {p.name}{p.description ? ` — ${p.description}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <p style={{ fontSize: 10, color: '#94A3B8', margin: '6px 0 0', lineHeight: 1.4 }}>
+                    Planta a la que pertenece este proyecto en la jerarquía.
+                  </p>
+                </div>
+
+                {/* Area */}
+                <div>
+                  <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>
+                    Etiqueta / Área
+                  </label>
+                  <select
+                    value={localArea}
+                    onChange={e => { setLocalArea(e.target.value); setSaved(false); }}
+                    style={{ width: '100%', fontSize: 13, fontWeight: 600, color: '#0F172A', backgroundColor: 'white', border: '1.5px solid #E2E8F0', borderRadius: 12, padding: '10px 14px', outline: 'none', cursor: 'pointer', transition: 'border-color 0.15s' }}
+                    onFocus={e => { e.currentTarget.style.borderColor = '#0090FF'; }}
+                    onBlur={e => { e.currentTarget.style.borderColor = '#E2E8F0'; }}
+                  >
+                    <option value="">Sin etiqueta</option>
+                    {areaLabels.map(l => <option key={l} value={l}>{l}</option>)}
+                  </select>
+                  <p style={{ fontSize: 10, color: '#94A3B8', margin: '6px 0 0', lineHeight: 1.4 }}>
+                    Categoría de área para clasificar el proyecto dentro de la planta.
+                  </p>
+                </div>
+
+                <button
+                  onClick={handleSave}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: saved ? '#16A34A' : '#0B192C', color: 'white', border: 'none', borderRadius: 12, padding: '11px 20px', cursor: 'pointer', fontSize: 12, fontWeight: 700, transition: 'background-color 0.3s ease', width: 'fit-content' }}
+                >
+                  <Save style={{ width: 13, height: 13 }} />
+                  {saved ? 'Guardado ✓' : 'Guardar cambios'}
+                </button>
+              </div>
+            </motion.div>
+          )}
+
+          {/* ── Findings tab ──────────────────────────────────────────────────── */}
+          {activeTab === 'findings' && (
             <motion.div
               key="findings"
               custom={tabDir}

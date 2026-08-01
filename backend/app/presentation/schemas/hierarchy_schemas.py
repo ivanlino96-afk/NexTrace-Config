@@ -18,7 +18,7 @@ class CellResponse(BaseModel):
 
 
 class AssemblyCreate(BaseModel):
-    name: str = Field(..., max_length=50)
+    name: str = Field(..., max_length=5)
     description: str = Field("", max_length=150)
     parent: Optional[str] = Field(None, max_length=50)
     main_serial: int = Field(1, ge=0, le=1)
@@ -131,3 +131,38 @@ class DashboardMetricsResponse(BaseModel):
     totalCells: int
     totalGroups: int
     totalOperations: int
+
+
+class AssistantQueryRequest(BaseModel):
+    text: str
+    lang: str = 'es'
+    context: str = ''
+
+
+class AssistantQueryResponse(BaseModel):
+    response_text: str
+    action: Optional[str] = None
+    data: Optional[dict] = None
+    lang: str
+
+
+class RunParseRequest(BaseModel):
+    top: int = Field(10, ge=1, le=500, description="Número máximo de registros del buffer a procesar")
+    stat_op: Optional[int] = Field(None, description="Filtrar por StationOP específico. NULL = todas las estaciones")
+    debug: bool = Field(False, description="True = modo diagnóstico (ROLLBACK al final, no escribe datos)")
+
+
+class RunParseRecord(BaseModel):
+    idx: int
+    id: int
+    duration_ms: int
+    station_id: Optional[str]
+    serial: Optional[str]
+
+
+class RunParseResponse(BaseModel):
+    processed: int
+    avg_ms: float
+    total_ms: int
+    records: list[RunParseRecord]
+    debug_mode: bool

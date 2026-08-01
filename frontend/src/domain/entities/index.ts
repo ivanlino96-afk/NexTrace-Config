@@ -49,6 +49,71 @@ export interface DbConfig {
   availableDatabases: string;
 }
 
+export interface RunParseRecord {
+  idx: number;
+  id: number;
+  duration_ms: number;
+  station_id: string | null;
+  serial: string | null;
+}
+
+export interface RunParseResult {
+  processed: number;
+  avg_ms: number;
+  total_ms: number;
+  records: RunParseRecord[];
+  debug_mode: boolean;
+}
+
+export interface RecordPullSource {
+  ID: number;
+  Server: string;
+  Database: string;
+  Schema: string;
+  Table: string;
+  IsStatus: boolean;
+  IsNameData: boolean;
+  NumNameDataColumns: number | null;
+  Username: string | null;
+  External: boolean | null;
+}
+
+export interface RecordPullGroup {
+  ID: number;
+  Description: string;
+  DataFunctions: string;
+  NumRecsPull: string;
+  SourceID: number;
+  DestinationID: number;
+  Enabled: boolean;
+  FreqSec: number;
+  useModel: boolean;
+  LastRecID: number | null;
+  LastRunTime: string | null;
+}
+
+export interface RecordPullStation {
+  ID: number;
+  RecordPullGroupsID: number;
+  StationID: string;
+  Enabled: boolean | null;
+}
+
+export interface RecordPullModel {
+  ID: number;
+  Model: string;
+  DestinationID: number | null;
+}
+
+export interface SpResultSet {
+  columns: string[];
+  rows: Record<string, string | null>[];
+}
+
+export interface SpDebugResult {
+  result_sets: SpResultSet[];
+}
+
 export interface WizardState {
   currentStep: number; // 1 | 2 | 3 | 4
   
@@ -102,6 +167,61 @@ export interface AuditComparisonResult {
   global_sql: string;
   percent?: number;
   blacklist_count?: number;
+}
+
+// ─── Import Roadmap — Plant Entity ────────────────────────────────────────────
+
+export interface NHCPlant {
+  id: string;
+  name: string;
+  description: string;
+  totalMachines: number;
+  createdAt: string;
+}
+
+// ─── Workflow Editor Entities ─────────────────────────────────────────────────
+
+export interface WorkflowNodeData {
+  // Operation nodes
+  opNumber?: number;
+  opDescription?: string;
+  assemblyName?: string;
+  groupId?: number;
+  stationCount?: number;
+  // Label nodes
+  text?: string;
+  // Assembly workflow link
+  assemblyWorkflowId?: string;
+  assemblyWorkflowName?: string;
+}
+
+export interface WorkflowNode {
+  id: string;
+  type: 'operationNode' | 'labelNode';
+  position: { x: number; y: number };
+  data: WorkflowNodeData;
+}
+
+export interface WorkflowEdge {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  label?: string;
+  type?: string;
+  animated?: boolean;
+}
+
+export interface WorkflowProject {
+  id: string;
+  name: string;
+  cell_id: number;
+  cell_name: string;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  created_at: string;
+  updated_at: string;
 }
 
 // ─── TraceInput Wizard Entities ─────────────────────────────────────────────
@@ -203,4 +323,21 @@ export interface TraceInputWizardState {
 
   // Step 5 — File Storage
   fileStorageRows: FileStorageRow[];
+}
+
+export interface SqlAgentJob {
+  job_id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  date_modified: string;
+}
+
+// ─── Voice Assistant ──────────────────────────────────────────────────────────
+
+export interface AssistantResponse {
+  response_text: string;
+  action?: string;
+  data?: Record<string, unknown>;
+  lang: 'es' | 'en';
 }

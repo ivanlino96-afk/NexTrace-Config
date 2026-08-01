@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, OperationalError
-from typing import List
+from sqlalchemy import text
+from typing import List, Optional
 
 from ....data.database import get_db_session, db_manager
 from ....data.repositories.sql_repositories import (
@@ -23,7 +24,9 @@ from ...schemas.hierarchy_schemas import (
     AssemblyCreate, AssemblyResponse,
     GroupCreate, GroupResponse,
     OperationCreate, OperationResponse,
-    DbConfigSchema, DashboardMetricsResponse
+    DbConfigSchema, DashboardMetricsResponse,
+    AssistantQueryRequest, AssistantQueryResponse,
+    RunParseRequest, RunParseResponse, RunParseRecord
 )
 from ....domain.entities import AssemblyDef, LineGroup, LineOperation, DbConfig
 
@@ -197,6 +200,20 @@ def delete_operation(id: int):
         detail="Operaciones de eliminación desactivadas. Esta aplicación unicamente permite consultas (SELECT) e inserciones (INSERT)."
     )
 
+@router.get("/mapped-group-ids", response_model=List[int])
+def get_mapped_group_ids():
+    try:
+        return db_manager.get_mapped_group_ids()
+    except Exception as e:
+        handle_exception(e)
+
+@router.get("/mapped-group-headers/{group_id}", response_model=List[str])
+def get_mapping_headers_for_group(group_id: int):
+    try:
+        return db_manager.get_mapping_headers_for_group(group_id)
+    except Exception as e:
+        handle_exception(e)
+
 # Config
 @router.get("/config", response_model=DbConfigSchema)
 def get_db_config(config_uc: DbConfigUseCase = Depends(get_config_usecase)):
@@ -285,8 +302,214 @@ def discover_databases(config: DbConfigSchema, config_uc: DbConfigUseCase = Depe
 
 import os
 import json
+from pydantic import BaseModel
+from typing import Optional as Opt
 
 RELATIONS_FILE = "db_relations.json"
+
+# ── Record Pull Sources schemas ──────────────────────────────────────────────
+
+class RemoteServerReq(BaseModel):
+    server: str
+    user: str = ""
+    password: str = ""
+    driver: str = "ODBC Driver 17 for SQL Server"
+
+class RemoteTablesReq(RemoteServerReq):
+    database: str
+
+class RemoteNameColsReq(RemoteTablesReq):
+    schema_name: str
+    table: str
+
+class RecordPullSourceCreate(BaseModel):
+    server: str
+    database: str
+    schema_name: str
+    table: str
+    num_name_cols: int
+    name_data_cols_string: str
+    username: Opt[str] = None
+    password: Opt[str] = None
+
+@router.post("/config/remote-databases")
+def get_remote_databases(req: RemoteServerReq):
+    try:
+        dbs = db_manager.discover_remote_databases(req.server, req.user, req.password, req.driver)
+        return {"success": True, "databases": dbs}
+    except Exception as e:
+        return {"success": False, "message": str(e), "databases": []}
+
+@router.post("/config/remote-tables")
+def get_remote_tables(req: RemoteTablesReq):
+    try:
+        tables = db_manager.discover_remote_tables(req.server, req.database, req.user, req.password, req.driver)
+        return {"success": True, "tables": tables}
+    except Exception as e:
+        return {"success": False, "message": str(e), "tables": []}
+
+@router.post("/config/remote-server-name")
+def get_remote_server_name(req: RemoteTablesReq):
+    try:
+        name = db_manager.get_remote_server_name(req.server, req.database, req.user, req.password, req.driver)
+        return {"success": True, "server_name": name}
+    except Exception as e:
+        return {"success": False, "message": str(e), "server_name": req.server}
+
+@router.post("/config/remote-name-columns")
+def get_remote_name_columns(req: RemoteNameColsReq):
+    try:
+        count = db_manager.discover_name_columns(
+            req.server, req.database, req.schema_name, req.table,
+            req.user, req.password, req.driver
+        )
+        return {"success": True, "count": count}
+    except Exception as e:
+        return {"success": False, "message": str(e), "count": 0}
+
+@router.get("/config/record-pull-sources")
+def get_record_pull_sources():
+    try:
+        return {"sources": db_manager.get_record_pull_sources()}
+    except Exception as e:
+        handle_exception(e)
+
+@router.post("/config/record-pull-sources", status_code=status.HTTP_201_CREATED)
+def create_record_pull_source(req: RecordPullSourceCreate):
+    try:
+        inserted_id = db_manager.insert_record_pull_source(
+            server=req.server, database=req.database,
+            schema=req.schema_name, table=req.table,
+            num_name_cols=req.num_name_cols,
+            name_data_cols_string=req.name_data_cols_string,
+            username=req.username, password=req.password,
+        )
+        return {"id": inserted_id}
+    except Exception as e:
+        handle_exception(e)
+
+class RecordPullGroupCreate(BaseModel):
+    description: str
+    data_functions: str
+    num_recs_pull: str
+    source_id: int
+    freq_sec: int
+
+@router.get("/config/record-pull-groups")
+def get_record_pull_groups():
+    try:
+        return {"groups": db_manager.get_record_pull_groups()}
+    except Exception as e:
+        handle_exception(e)
+
+@router.post("/config/record-pull-groups", status_code=status.HTTP_201_CREATED)
+def create_record_pull_group(req: RecordPullGroupCreate):
+    try:
+        inserted_id = db_manager.insert_record_pull_group(
+            description=req.description,
+            data_functions=req.data_functions,
+            num_recs_pull=req.num_recs_pull,
+            source_id=req.source_id,
+            freq_sec=req.freq_sec,
+        )
+        return {"id": inserted_id}
+    except Exception as e:
+        handle_exception(e)
+
+class RecordPullStationCreate(BaseModel):
+    group_id: int
+    station_id: str
+    enabled: Opt[bool] = None
+
+@router.get("/config/record-pull-stations")
+def get_record_pull_stations():
+    try:
+        return {"stations": db_manager.get_record_pull_stations()}
+    except Exception as e:
+        handle_exception(e)
+
+@router.post("/config/record-pull-stations", status_code=status.HTTP_201_CREATED)
+def create_record_pull_station(req: RecordPullStationCreate):
+    try:
+        inserted_id = db_manager.insert_record_pull_station(
+            group_id=req.group_id,
+            station_id=req.station_id,
+            enabled=req.enabled,
+        )
+        return {"id": inserted_id}
+    except Exception as e:
+        handle_exception(e)
+
+class RecordPullModelCreate(BaseModel):
+    model: str
+    destination_id: Opt[int] = None
+
+class AgentJobCreate(BaseModel):
+    job_name: str
+    group_id: int
+    freq_subday_type: int
+    freq_subday_interval: int
+    start_time_int: int
+    enabled: bool = True
+
+@router.post("/config/agent-jobs")
+def create_agent_job(payload: AgentJobCreate):
+    try:
+        return db_manager.create_sql_agent_job(
+            job_name=payload.job_name,
+            group_id=payload.group_id,
+            freq_subday_type=payload.freq_subday_type,
+            freq_subday_interval=payload.freq_subday_interval,
+            start_time_int=payload.start_time_int,
+            enabled=payload.enabled,
+        )
+    except Exception as e:
+        handle_exception(e)
+
+@router.get("/config/agent-jobs")
+def list_agent_jobs():
+    try:
+        jobs = db_manager.get_sql_agent_jobs()
+        return {"jobs": jobs}
+    except Exception as e:
+        handle_exception(e)
+
+
+class AgentJobToggle(BaseModel):
+    enabled: bool
+
+@router.patch("/config/agent-jobs/{job_name}/toggle")
+def toggle_agent_job(job_name: str, payload: AgentJobToggle):
+    try:
+        return db_manager.toggle_sql_agent_job(job_name, payload.enabled)
+    except Exception as e:
+        handle_exception(e)
+
+
+@router.post("/config/record-pull-groups/{group_id}/test")
+def test_record_pull_sp(group_id: int, debug: int = 1):
+    try:
+        return db_manager.execute_sp_record_pull_debug(group_id, debug)
+    except Exception as e:
+        handle_exception(e)
+
+@router.get("/config/record-pull-models")
+def get_record_pull_models():
+    try:
+        return {"models": db_manager.get_record_pull_models()}
+    except Exception as e:
+        handle_exception(e)
+
+@router.post("/config/record-pull-models", status_code=status.HTTP_201_CREATED)
+def create_record_pull_model(req: RecordPullModelCreate):
+    try:
+        inserted_id = db_manager.insert_record_pull_model(
+            model=req.model,
+            destination_id=req.destination_id,
+        )
+        return {"id": inserted_id}
+    except Exception as e:
+        handle_exception(e)
 
 @router.get("/config/relations")
 def get_db_relations():
@@ -320,6 +543,36 @@ class BlacklistRequest(BaseModel):
     database_context: str
     reason: str
 
+class SaveMapRequest(BaseModel):
+    rows: list[dict]
+    target_db: str
+
+@router.post("/mapping/save-map")
+def mapping_save_map(req: SaveMapRequest):
+    try:
+        result = db_manager.save_mapping_rows(req.rows, req.target_db)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/mapping/last-record")
+def mapping_last_record(db: str, station_id: str):
+    try:
+        result = db_manager.fetch_last_station_record(db, station_id)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete("/mapping/delete-group/{group_id}")
+def delete_mapping_group(group_id: int, target_db: str):
+    try:
+        return db_manager.delete_mapping_for_group(group_id, target_db)
+    except Exception as e:
+        handle_exception(e)
+
+
 @router.post("/audit/blacklist")
 def add_stations_to_blacklist(req: BlacklistRequest):
     try:
@@ -334,3 +587,281 @@ def add_stations_to_blacklist(req: BlacklistRequest):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+
+# ─── Workflow Projects ────────────────────────────────────────────────────────
+
+import uuid
+from datetime import datetime, timezone
+from typing import Optional, List as TypingList
+
+WORKFLOW_FILE = "workflow_projects.json"
+
+
+class WorkflowProjectCreate(BaseModel):
+    name: str
+    cell_id: int
+    cell_name: str
+
+
+class WorkflowProjectUpdate(BaseModel):
+    name: Optional[str] = None
+    nodes: TypingList[dict] = []
+    edges: TypingList[dict] = []
+
+
+def _load_workflows() -> list:
+    if not os.path.exists(WORKFLOW_FILE):
+        return []
+    try:
+        with open(WORKFLOW_FILE, "r") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def _save_workflows(projects: list) -> None:
+    with open(WORKFLOW_FILE, "w") as f:
+        json.dump(projects, f, indent=2)
+
+
+@router.get("/workflow/projects")
+def get_workflow_projects():
+    return _load_workflows()
+
+
+@router.post("/workflow/projects", status_code=201)
+def create_workflow_project(body: WorkflowProjectCreate):
+    projects = _load_workflows()
+    now = datetime.now(timezone.utc).isoformat()
+    project = {
+        "id": str(uuid.uuid4()),
+        "name": body.name,
+        "cell_id": body.cell_id,
+        "cell_name": body.cell_name,
+        "nodes": [],
+        "edges": [],
+        "created_at": now,
+        "updated_at": now,
+    }
+    projects.append(project)
+    _save_workflows(projects)
+    return project
+
+
+@router.put("/workflow/projects/{project_id}")
+def update_workflow_project(project_id: str, body: WorkflowProjectUpdate):
+    projects = _load_workflows()
+    for proj in projects:
+        if proj["id"] == project_id:
+            if body.name is not None:
+                proj["name"] = body.name
+            proj["nodes"] = body.nodes
+            proj["edges"] = body.edges
+            proj["updated_at"] = datetime.now(timezone.utc).isoformat()
+            _save_workflows(projects)
+            return proj
+    raise HTTPException(status_code=404, detail="Workflow project not found")
+
+
+@router.delete("/workflow/projects/{project_id}", status_code=204)
+def delete_workflow_project(project_id: str):
+    projects = _load_workflows()
+    filtered = [p for p in projects if p["id"] != project_id]
+    if len(filtered) == len(projects):
+        raise HTTPException(status_code=404, detail="Workflow project not found")
+    _save_workflows(filtered)
+
+
+# ─── Quick Query ──────────────────────────────────────────────────────────────
+
+class QuickQueryRequest(BaseModel):
+    station_ids: List[str]
+    database: str
+
+@router.post("/query/quick")
+def quick_query(req: QuickQueryRequest):
+    try:
+        return db_manager.execute_quick_query(req.station_ids, req.database)
+    except Exception as e:
+        handle_exception(e)
+
+
+# ─── Voice Assistant (JARVIS) ─────────────────────────────────────────────────
+
+JARVIS_SYSTEM_PROMPT = """You are JARVIS, an internal voice assistant for the NexTrace Hierarchy Configurator at Nexteer Automotive.
+You help manufacturing engineers query and navigate NexTrace production station data.
+
+IMPORTANT RULES:
+- Respond ONLY about NexTrace data and app navigation. Never answer off-topic questions.
+- Always respond in the SAME language as the user's input (Spanish or English).
+- Keep responses SHORT (1-2 sentences max) — they will be read aloud.
+- If you run a SQL query, summarize the result conversationally, not as raw data.
+
+DATABASE SCHEMA (SQL Server, always use WITH (NOLOCK)):
+- TA_LINE_CELL: ID, NAME — production cells
+- TA_ASSEMBLY_DEF: id, Name, Description, Parent, MainSerial, SerialLength — assembly definitions
+- TA_LINE_GROUP: id, id_CELL, OP, Description, AssemblyName, isAsmOP_or_FTC, Force_UTT_Check, Force_EmptySerials, PLC_PassValue — operation groups
+- TA_LINE_OPERATION: ID, id_GROUP, StationOP, StationID, StationName, Deleted, Complex_FTQ, FTQ_DATA_Result, FTQ_DATA_UTT, DoNotMove — stations
+
+AVAILABLE APP ACTIONS (return one of these in the "action" field if navigation is needed):
+navigate_dashboard, navigate_audit, navigate_settings, navigate_workflow, navigate_trace, navigate_trace_input,
+open_wizard, open_quick_create_cell, open_quick_create_component, open_quick_query, refresh
+
+OUTPUT FORMAT — respond with valid JSON only:
+{
+  "response_text": "short spoken response here",
+  "action": null or one of the action ids above,
+  "sql": null or "SELECT ... WITH (NOLOCK)"
+}"""
+
+def _run_assistant_sql(sql: str) -> list:
+    try:
+        from sqlalchemy import text
+        with db_manager.engine.connect() as conn:
+            result = conn.execute(text(sql))
+            rows = [dict(row._mapping) for row in result.fetchmany(20)]
+        return rows
+    except Exception as e:
+        return [{"error": str(e)}]
+
+@router.post("/assistant/query", response_model=AssistantQueryResponse)
+def assistant_query(req: AssistantQueryRequest):
+    import os, json as json_mod
+    try:
+        import anthropic
+    except ImportError:
+        raise HTTPException(status_code=503, detail="anthropic package not installed. Run: pip install anthropic")
+
+    api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not api_key:
+        raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not set in environment.")
+
+    client = anthropic.Anthropic(api_key=api_key)
+    user_msg = f"App context: {req.context}\n\nUser said: {req.text}"
+
+    try:
+        message = client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=512,
+            system=JARVIS_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_msg}],
+        )
+        raw = message.content[0].text.strip()
+
+        # Strip markdown code fences if present
+        if raw.startswith("```"):
+            raw = raw.split("```")[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+
+        parsed = json_mod.loads(raw)
+        response_text: str = parsed.get("response_text", "")
+        action = parsed.get("action") or None
+        sql = parsed.get("sql") or None
+
+        data = None
+        if sql:
+            rows = _run_assistant_sql(sql)
+            data = {"rows": rows}
+            # Let the model enrich the response with actual row count if needed
+            if not response_text:
+                response_text = f"Query returned {len(rows)} results." if req.lang == 'en' else f"La consulta devolvió {len(rows)} resultados."
+
+        return AssistantQueryResponse(
+            response_text=response_text,
+            action=action,
+            data=data,
+            lang=req.lang,
+        )
+
+    except Exception as e:
+        err = str(e)
+        fallback = "Sorry, I couldn't process that." if req.lang == 'en' else "Lo siento, no pude procesar eso."
+        raise HTTPException(status_code=500, detail=err)
+
+
+# ─── Parse Results Executor ────────────────────────────────────────────────────
+
+@router.post("/parse/run", response_model=RunParseResponse)
+def run_parse_results(req: RunParseRequest):
+    """
+    Ejecuta _TA_PARSE_RESULTS_NHC con los parámetros indicados.
+    En modo debug (req.debug=True) el SP hace ROLLBACK al final — no escribe datos.
+    """
+    if db_manager.is_simulation:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sin conexión a SQL Server. Configure la base de datos primero."
+        )
+
+    try:
+        engine = db_manager.engine
+        stat_op_sql = str(req.stat_op) if req.stat_op is not None else "NULL"
+        debug_val   = 1 if req.debug else 0
+
+        sql = (
+            f"EXEC dbo._TA_PARSE_RESULTS_NHC "
+            f"@TOP = {req.top}, "
+            f"@StatOP = {stat_op_sql}, "
+            f"@Debug = {debug_val};"
+        )
+
+        records: list[RunParseRecord] = []
+        total_ms = 0
+
+        with engine.raw_connection() as raw_conn:
+            cursor = raw_conn.cursor()
+            cursor.execute(sql)
+
+            # Navegar hasta el último result set (timing por registro)
+            # En debug=1 hay result sets extra de los SELECT internos del SP hijo
+            last_rows = None
+            last_desc = None
+            try:
+                last_rows = cursor.fetchall()
+                last_desc = [d[0] for d in cursor.description] if cursor.description else []
+                while cursor.nextset():
+                    try:
+                        fetched = cursor.fetchall()
+                        desc    = [d[0] for d in cursor.description] if cursor.description else []
+                        if fetched and desc:
+                            last_rows = fetched
+                            last_desc = desc
+                    except Exception:
+                        break
+            except Exception:
+                pass
+
+            # Parsear result set de timing: idX, ID, DurationMs, Timestamp, PLCID, StationID, DataFunction, Serial
+            if last_rows and last_desc and "DurationMs" in last_desc:
+                dur_idx    = last_desc.index("DurationMs")
+                id_idx     = last_desc.index("ID")
+                idx_idx    = last_desc.index("idX")
+                sid_idx    = last_desc.index("StationID") if "StationID" in last_desc else None
+                serial_idx = last_desc.index("Serial")    if "Serial"    in last_desc else None
+
+                for row in last_rows:
+                    records.append(RunParseRecord(
+                        idx         = row[idx_idx],
+                        id          = row[id_idx],
+                        duration_ms = row[dur_idx] if row[dur_idx] is not None else 0,
+                        station_id  = str(row[sid_idx])    if sid_idx    is not None and row[sid_idx]    is not None else None,
+                        serial      = str(row[serial_idx]) if serial_idx is not None and row[serial_idx] is not None else None,
+                    ))
+                    total_ms += row[dur_idx] if row[dur_idx] is not None else 0
+
+            raw_conn.commit()
+
+        processed = len(records)
+        avg_ms    = round(total_ms / processed, 2) if processed > 0 else 0.0
+
+        return RunParseResponse(
+            processed  = processed,
+            avg_ms     = avg_ms,
+            total_ms   = total_ms,
+            records    = records,
+            debug_mode = req.debug,
+        )
+
+    except Exception as e:
+        handle_exception(e)

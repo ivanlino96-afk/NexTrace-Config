@@ -54,14 +54,19 @@ export default function QuickCreateModal({
   };
 
   const handleCreateAssembly = async () => {
-    if (!asmName.trim()) {
+    const processedName = asmName.trim().toUpperCase().replace(/\s/g, '_');
+    if (!processedName) {
       onToast('Assembly Name is required', 'error');
+      return;
+    }
+    if (processedName.length > 5) {
+      onToast('Component Name must be 5 characters or fewer', 'error');
       return;
     }
     setAsmLoading(true);
     try {
       await onAddAssembly({
-        Name: asmName.trim().toUpperCase().replace(/\s/g, '_'),
+        Name: processedName,
         Description: asmDesc.trim() || 'No description',
         Parent: asmParent.trim() || null,
         MainSerial: asmMainSerial ? 1 : 0,
@@ -91,7 +96,7 @@ export default function QuickCreateModal({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 20, scale: 0.96 }}
           transition={{ type: 'spring', stiffness: 400, damping: 28 }}
-          className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-200 dark:border-slate-700"
+          className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full max-w-md border border-slate-200 dark:border-slate-700"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}
@@ -202,11 +207,15 @@ export default function QuickCreateModal({
 
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
+                        <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase flex items-center justify-between">
                           Component Name
+                          <span className={`font-mono normal-case tracking-normal ${asmName.length >= 5 ? 'text-rose-400' : 'text-slate-400'}`}>
+                            {asmName.length}/5
+                          </span>
                         </label>
                         <input
                           type="text"
+                          maxLength={5}
                           value={asmName}
                           onChange={(e) => setAsmName(e.target.value)}
                           className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-3 py-2.5 text-xs font-medium focus:outline-none focus:border-indigo-500 dark:text-slate-100"
