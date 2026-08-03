@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowLeft, Sparkles, Database, Loader2, PartyPopper, Layers, Cpu, Terminal, FileSpreadsheet, ClipboardCheck, FilePen, GitBranch, SlidersHorizontal, HelpCircle } from 'lucide-react';
+import { ArrowLeft, Sparkles, Database, Loader2, PartyPopper, Layers, Cpu, Terminal, FileSpreadsheet, ClipboardCheck, FilePen, GitBranch, SlidersHorizontal, HelpCircle, Eye, EyeOff } from 'lucide-react';
 
 import Header from './presentation/components/Header';
 import CodePreview from './presentation/components/CodePreview';
@@ -20,11 +20,9 @@ import RunParseModal from './presentation/components/RunParseModal';
 import MappingWizardView from './presentation/views/MappingWizardView';
 import IntroLoginView from './presentation/views/IntroLoginView';
 import WorkflowView from './presentation/views/WorkflowView';
-import VoiceAssistantWidget from './presentation/components/VoiceAssistantWidget';
 import { useAppViewModel } from './presentation/viewmodels/useAppViewModel';
 import { useWizardViewModel } from './presentation/viewmodels/useWizardViewModel';
 import { useMappingWizardViewModel, computeMappingRows, generateInsertSQL } from './presentation/viewmodels/useMappingWizardViewModel';
-import { useVoiceAssistantViewModel } from './presentation/viewmodels/useVoiceAssistantViewModel';
 import { ApiService } from './data/datasources/api';
 import { useDatabase } from './presentation/context/DatabaseContext';
 import { AuditComparisonResult, LineOperation, RunParseResult } from './domain/entities';
@@ -94,23 +92,7 @@ export default function App() {
   });
 
   const mappingVm = useMappingWizardViewModel();
-
-  const [quickCreateModeForVoice, setQuickCreateModeForVoice] = React.useState<'cell' | 'component' | null>(null);
-  const [quickQueryOpenForVoice, setQuickQueryOpenForVoice] = React.useState(false);
-
-  const voiceAssistant = useVoiceAssistantViewModel({
-    appActions: {
-      navigate: (view) => appVm.setActiveView(view),
-      openWizard: () => {
-        appVm.setCurrentStep(1);
-        appVm.showToast('Iniciando wizard de jerarquía...', 'info');
-      },
-      openQuickCreate: (mode) => setQuickCreateModeForVoice(mode),
-      openQuickQuery: () => setQuickQueryOpenForVoice(true),
-      refreshData: combinedRefreshData,
-    },
-    context: `activeView=${appVm.activeView}, cells=${appVm.cells.length}, groups=${appVm.groups.length}, operations=${appVm.operations.length}`,
-  });
+  const [isQuerySidebarOpen, setIsQuerySidebarOpen] = React.useState(false);
 
   const mappingRows = (appVm.mappingOp && mappingVm.lastRecord)
     ? computeMappingRows(mappingVm.lastRecord, appVm.mappingOp)
@@ -156,6 +138,7 @@ export default function App() {
   const [quickCreateMode, setQuickCreateMode] = useState<'cell' | 'component' | null>(null);
   const [quickQueryOpen, setQuickQueryOpen] = useState(false);
   const [runParseModalOp, setRunParseModalOp] = useState<LineOperation | null>(null);
+  const [showCodePreview, setShowCodePreview] = useState(true);
 
   const handleRunParse = async (top: number, statOp: number | null, debug: boolean): Promise<RunParseResult> => {
     if (debug) {
@@ -374,6 +357,18 @@ export default function App() {
                       </p>
                     </div>
                   </div>
+
+                  {/* Toggle Sidebar Button */}
+                  <button
+                    onClick={() => setIsQuerySidebarOpen(!isQuerySidebarOpen)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border cursor-pointer active:scale-95 shadow-xs ${
+                      isQuerySidebarOpen
+                        ? 'bg-sky-500 hover:bg-sky-600 text-white border-transparent'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {isQuerySidebarOpen ? 'Hide query' : 'View query'}
+                  </button>
                 </header>
 
                 <div className="flex-1 overflow-y-auto p-6 md:p-10">
@@ -538,64 +533,66 @@ export default function App() {
 
               </div>
 
-              {/* Right panel: station context preview */}
-              <div className="hidden lg:flex w-105 shrink-0 bg-[#0B1329] flex-col p-8 gap-6 border-l border-slate-800 overflow-y-auto">
-                <div>
-                  <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">Estación seleccionada</p>
-                  <h3 className="text-base font-black text-white mt-1">{appVm.mappingOp.StationName}</h3>
-                  <span className="font-mono font-bold text-sky-400 text-xs">{appVm.mappingOp.StationID}</span>
+              {/* Right panel: station context preview (hidden by default) */}
+              {isQuerySidebarOpen && (
+                <div className="w-full lg:w-105 shrink-0 bg-[#0B1329] flex flex-col p-8 gap-6 border-l border-slate-800 overflow-y-auto">
+                  <div>
+                    <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">Estación seleccionada</p>
+                    <h3 className="text-base font-black text-white mt-1">{appVm.mappingOp.StationName}</h3>
+                    <span className="font-mono font-bold text-sky-400 text-xs">{appVm.mappingOp.StationID}</span>
+                  </div>
+
+                  <div className="h-px bg-slate-800" />
+
+                  {appVm.mappingStep !== 3 && (
+                    <div className="bg-[#0f172a] text-white rounded-3xl p-4 font-mono text-[10px] leading-relaxed shadow-md border border-slate-800">
+                      <span className="text-sky-400 font-bold block border-b border-slate-800 pb-1.5 mb-2 uppercase text-[9px] tracking-widest">
+                        SQL Query Ejecutado
+                      </span>
+                      <div className="overflow-x-auto text-slate-300 whitespace-pre-wrap break-all custom-scrollbar">
+                        {renderModalHighlightedSql(
+                          appVm.mappingStep === 2
+                            ? `SELECT TOP 1 *\nFROM [${mappingVm.mappingDb}].[dbo]\n     .[${mappingVm.lastRecord?.table_name ?? '_status_backup'}]\nWITH (NOLOCK)\nWHERE [StationID] = '${appVm.mappingOp.StationID}'\n  AND [Status] = '9999'\nORDER BY [ID] DESC;`
+                            : `SELECT * FROM [${activeDb}].[dbo]\n             .[TA_LINE_OPERATION]\nWHERE [StationID] = '${appVm.mappingOp.StationID}';`
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {mappingVm.mappingDb && (
+                    <div className="bg-emerald-950/30 border border-emerald-900/40 rounded-2xl p-4 text-xs">
+                      <p className="text-[9px] font-extrabold uppercase tracking-widest text-emerald-600 mb-1">Base de datos de extracción</p>
+                      <p className="font-mono font-bold text-emerald-400">{mappingVm.mappingDb}</p>
+                    </div>
+                  )}
+
+                  {appVm.mappingStep === 2 && mappingVm.lastRecord && (
+                    <div className="bg-indigo-950/30 border border-indigo-900/40 rounded-2xl p-4 text-xs">
+                      <p className="text-[9px] font-extrabold uppercase tracking-widest text-indigo-500 mb-1">Tabla origen</p>
+                      <p className="font-mono font-bold text-indigo-300">[{mappingVm.lastRecord.table_name}]</p>
+                      <p className="text-[9px] text-slate-500 mt-1">{mappingVm.lastRecord.columns.length} columnas encontradas</p>
+                    </div>
+                  )}
+
+                  {appVm.mappingStep === 3 && (
+                    <div className="bg-sky-950/30 border border-sky-900/40 rounded-2xl p-4 text-xs space-y-3">
+                      <div>
+                        <p className="text-[9px] font-extrabold uppercase tracking-widest text-sky-500 mb-1">Tabla destino</p>
+                        <p className="font-mono font-bold text-sky-300">[TA_LINE_OPERATION_MAP]</p>
+                      </div>
+                      <div className="h-px bg-sky-900/40" />
+                      <div className="flex items-center justify-between">
+                        <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">Filas a insertar</p>
+                        <span className="font-mono font-black text-sky-400 text-sm">{mappingRows.length}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">id_GROUP</p>
+                        <span className="font-mono font-bold text-slate-300">{appVm.mappingOp.StationOP}</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
-
-                <div className="h-px bg-slate-800" />
-
-                {appVm.mappingStep !== 3 && (
-                  <div className="bg-[#0f172a] text-white rounded-3xl p-4 font-mono text-[10px] leading-relaxed shadow-md border border-slate-800">
-                    <span className="text-sky-400 font-bold block border-b border-slate-800 pb-1.5 mb-2 uppercase text-[9px] tracking-widest">
-                      SQL Query Ejecutado
-                    </span>
-                    <div className="overflow-x-auto text-slate-300 whitespace-pre-wrap break-all custom-scrollbar">
-                      {renderModalHighlightedSql(
-                        appVm.mappingStep === 2
-                          ? `SELECT TOP 1 *\nFROM [${mappingVm.mappingDb}].[dbo]\n     .[${mappingVm.lastRecord?.table_name ?? '_status_backup'}]\nWITH (NOLOCK)\nWHERE [StationID] = '${appVm.mappingOp.StationID}'\n  AND [Status] = '9999'\nORDER BY [ID] DESC;`
-                          : `SELECT * FROM [${activeDb}].[dbo]\n             .[TA_LINE_OPERATION]\nWHERE [StationID] = '${appVm.mappingOp.StationID}';`
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {mappingVm.mappingDb && (
-                  <div className="bg-emerald-950/30 border border-emerald-900/40 rounded-2xl p-4 text-xs">
-                    <p className="text-[9px] font-extrabold uppercase tracking-widest text-emerald-600 mb-1">Base de datos de extracción</p>
-                    <p className="font-mono font-bold text-emerald-400">{mappingVm.mappingDb}</p>
-                  </div>
-                )}
-
-                {appVm.mappingStep === 2 && mappingVm.lastRecord && (
-                  <div className="bg-indigo-950/30 border border-indigo-900/40 rounded-2xl p-4 text-xs">
-                    <p className="text-[9px] font-extrabold uppercase tracking-widest text-indigo-500 mb-1">Tabla origen</p>
-                    <p className="font-mono font-bold text-indigo-300">[{mappingVm.lastRecord.table_name}]</p>
-                    <p className="text-[9px] text-slate-500 mt-1">{mappingVm.lastRecord.columns.length} columnas encontradas</p>
-                  </div>
-                )}
-
-                {appVm.mappingStep === 3 && (
-                  <div className="bg-sky-950/30 border border-sky-900/40 rounded-2xl p-4 text-xs space-y-3">
-                    <div>
-                      <p className="text-[9px] font-extrabold uppercase tracking-widest text-sky-500 mb-1">Tabla destino</p>
-                      <p className="font-mono font-bold text-sky-300">[TA_LINE_OPERATION_MAP]</p>
-                    </div>
-                    <div className="h-px bg-sky-900/40" />
-                    <div className="flex items-center justify-between">
-                      <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">Filas a insertar</p>
-                      <span className="font-mono font-black text-sky-400 text-sm">{mappingRows.length}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">id_GROUP</p>
-                      <span className="font-mono font-bold text-slate-300">{appVm.mappingOp.StationOP}</span>
-                    </div>
-                  </div>
-                )}
-              </div>
+              )}
 
             </motion.div>
 
@@ -773,7 +770,7 @@ export default function App() {
               {/* Left Side: Wizard Stepper & Dynamic forms (Section 3.1 compliance) */}
               <div className="flex-1 flex flex-col min-w-0 bg-white border-r border-slate-200 overflow-hidden shadow-xs">
                 
-                <header className="px-6 md:px-10 py-5 border-b border-slate-100 flex items-center justify-between shrink-0 bg-slate-50/50">
+                <header className="px-6 md:px-10 py-5 border-b border-slate-100 flex items-center justify-between shrink-0 bg-slate-5/50">
                   <div className="flex items-center gap-2">
                     <Database className="w-5 h-5 text-sky-600 animate-pulse" />
                     <div>
@@ -781,6 +778,22 @@ export default function App() {
                       <p className="text-[9px] text-slate-400 font-extrabold uppercase mt-0.5 tracking-wider">Step {wizardState.currentStep} of 4: Hierarchy Provisioning</p>
                     </div>
                   </div>
+                  <button
+                    onClick={() => setShowCodePreview(!showCodePreview)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:border-slate-350 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-755 text-[10px] font-extrabold text-slate-655 dark:text-slate-200 transition-all active:scale-95 shadow-xs cursor-pointer"
+                  >
+                    {showCodePreview ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5" />
+                        <span>Hide SQL Preview</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Show SQL Preview</span>
+                      </>
+                    )}
+                  </button>
                 </header>
 
                 <div className="flex-1 overflow-y-auto p-6 md:p-10 space-y-6">
@@ -948,12 +961,14 @@ export default function App() {
               </div>
 
               {/* Right Side: Live SQL / JSON Compiled code visualizer (Section 3.2 compliance) */}
-              <CodePreview
-                state={wizardState}
-                showFlash={showCodeFlash}
-                cmdLogs={cmdLogs}
-                dbName={appVm.dbConfig?.database || 'NexTrace_CD6'}
-              />
+              {showCodePreview && (
+                <CodePreview
+                  state={wizardState}
+                  showFlash={showCodeFlash}
+                  cmdLogs={cmdLogs}
+                  dbName={appVm.dbConfig?.database || 'NexTrace_CD6'}
+                />
+              )}
             </motion.div>
 
           ) : null}
@@ -1204,79 +1219,7 @@ export default function App() {
         />
       )}
 
-      {/* Voice-triggered Quick Create */}
-      {quickCreateModeForVoice && (
-        <QuickCreateModal
-          initialMode={quickCreateModeForVoice}
-          assemblies={appVm.assemblies}
-          onClose={() => setQuickCreateModeForVoice(null)}
-          onAddCell={async (name) => {
-            return new Promise((resolve, reject) => {
-              const sql = `INSERT INTO [${activeDb}].[dbo].[TA_LINE_CELL]\n(\n       [NAME]\n)\nVALUES\n(\n       '${name.replace(/'/g, "''")}'\n);`;
-              setQuickCreateModeForVoice(null);
-              setConfirmModal({
-                isOpen: true,
-                query: sql,
-                onConfirm: async () => {
-                  try {
-                    const res = await handleAddCellInlineRef.current(name);
-                    resolve(res);
-                  } catch (e) {
-                    reject(e);
-                    throw e;
-                  }
-                },
-                onCancel: () => reject(new Error('Transaction aborted by user.')),
-              });
-            });
-          }}
-          onAddAssembly={async (def) => {
-            return new Promise((resolve, reject) => {
-              const parentStr = def.Parent ? `'${def.Parent.replace(/'/g, "''")}'` : 'NULL';
-              const sql = `INSERT INTO [${activeDb}].[dbo].[TA_ASSEMBLY_DEF]\n(\n       [Name]\n      ,[Description]\n      ,[Parent]\n      ,[MainSerial]\n      ,[SerialLength]\n)\nVALUES\n(\n       '${def.Name.replace(/'/g, "''")}'\n      ,'${def.Description.replace(/'/g, "''")}'\n      ,${parentStr}\n      ,${def.MainSerial}\n      ,${def.SerialLength !== null ? def.SerialLength : 'NULL'}\n);`;
-              setQuickCreateModeForVoice(null);
-              setConfirmModal({
-                isOpen: true,
-                query: sql,
-                onConfirm: async () => {
-                  try {
-                    const res = await handleAddAssemblyInlineRef.current(def);
-                    resolve(res);
-                  } catch (e) {
-                    reject(e);
-                    throw e;
-                  }
-                },
-                onCancel: () => reject(new Error('Transaction aborted by user.')),
-              });
-            });
-          }}
-          onToast={appVm.showToast}
-        />
-      )}
 
-      {/* Voice-triggered Quick Query */}
-      {quickQueryOpenForVoice && (
-        <QuickQueryModal
-          cells={appVm.cells}
-          groups={appVm.groups}
-          operations={appVm.operations}
-          dbConfig={appVm.dbConfig}
-          onClose={() => setQuickQueryOpenForVoice(false)}
-          onToast={appVm.showToast}
-        />
-      )}
-
-      {/* JARVIS — Voice Assistant Widget */}
-      {voiceAssistant.isSupported && (
-        <VoiceAssistantWidget
-          voiceState={voiceAssistant.voiceState}
-          transcript={voiceAssistant.transcript}
-          response={voiceAssistant.response}
-          isSessionActive={voiceAssistant.isSessionActive}
-          onToggle={voiceAssistant.toggle}
-        />
-      )}
 
       {/* Full-screen Loading Overlay to block user interaction */}
       <AnimatePresence>

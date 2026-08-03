@@ -142,8 +142,6 @@ Toda operación de escritura en base de datos debe pasar por el modal de confirm
 
 Estas reglas están definidas en `REQUIREMENTS_SPECIFICATION.md` y no deben modificarse sin discusión explícita:
 
-- `StationID`: debe empezar con `SD` y tener exactamente 11 caracteres.
-- `OP number`: debe ser múltiplo de 5.
 - **DELETE está bloqueado permanentemente** en la API (HTTP 403). No implementar flujos de eliminación de `TA_LINE_OPERATION` sin autorización explícita.
 - Todas las queries SQL Server usan `WITH (NOLOCK)`.
 - Palabras clave que excluyen estaciones de auditoría automáticamente: `RECOVERY`, `RECUPERACION`, `PRUEBA`, `PRUEBAS`, `TEST`, `CALIDAD`, `LANZAMIENTO`, `ANALISIS`, `ANÁLISIS`.

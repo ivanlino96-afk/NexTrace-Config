@@ -278,6 +278,17 @@ NEXTRACE_PLC_PASS_VAL="${state.newGroupPlcPass || '9999'}"
   const renderHighlightedSql = (text: string) => {
     const lines = text.split('\n');
     return lines.map((line, lineIndex) => {
+      const trimmed = line.trim();
+      const isCommentLine = trimmed.startsWith('--') || trimmed.startsWith('/*') || trimmed.startsWith('*/') || trimmed.startsWith('*') || trimmed.endsWith('*/');
+      
+      if (isCommentLine) {
+        return (
+          <div key={lineIndex} className="min-h-[1.2rem] text-emerald-600 dark:text-emerald-500/80 italic font-medium">
+            {line}
+          </div>
+        );
+      }
+
       let codePart = line;
       let commentPart = '';
       const commentIndex = line.indexOf('--');
@@ -286,58 +297,115 @@ NEXTRACE_PLC_PASS_VAL="${state.newGroupPlcPass || '9999'}"
         commentPart = line.substring(commentIndex);
       }
 
-      const tokenRegex = /(\'\'|\'[^\']*\'|@[a-zA-Z0-9_]+|\b(?:SELECT|INSERT|INTO|VALUES|DECLARE|INT|SCOPE_IDENTITY|TOP|FROM|WHERE|NULL)\b)/gi;
+      const tokenRegex = /(\'\'|\'[^\']*\'|@[a-zA-Z0-9_]+|\b(?:SELECT|INSERT|INTO|VALUES|DECLARE|INT|SCOPE_IDENTITY|TOP|FROM|WHERE|NULL|WITH|NOLOCK|ORDER|BY|DESC|CREATE|UPDATE|SET|TABLE|EXEC|AS|SCOPE_IDENTITY)\b|\[[a-zA-Z0-9_]+\]|\b\d+\b)/gi;
       const parts = codePart.split(tokenRegex);
 
       return (
-        <div key={lineIndex} className="min-h-[1.2rem] text-slate-200">
+        <div key={lineIndex} className="min-h-[1.2rem] text-slate-800 dark:text-slate-350">
           {parts.map((part, partIndex) => {
             if (!part) return null;
             const lowerPart = part.toLowerCase();
 
             if (part.startsWith("'") && part.endsWith("'")) {
-              return <span key={partIndex} style={{ color: '#F97316' }}>{part}</span>;
+              return <span key={partIndex} className="text-emerald-600 dark:text-emerald-400 font-medium">{part}</span>;
             }
             if (part.startsWith("@")) {
-              return <span key={partIndex} style={{ color: '#E2E8F0' }}>{part}</span>;
+              return <span key={partIndex} className="text-orange-500 dark:text-orange-400 font-semibold">{part}</span>;
             }
-            if (['select', 'insert', 'into', 'values', 'declare', 'int', 'top', 'from', 'where'].includes(lowerPart)) {
-              return <span key={partIndex} style={{ color: '#38BDF8' }}>{part}</span>;
+            if (part.startsWith("[") && part.endsWith("]")) {
+              return <span key={partIndex} className="text-slate-800 dark:text-slate-200 font-semibold">{part}</span>;
             }
-            if (lowerPart === 'scope_identity') {
-              return <span key={partIndex} style={{ color: '#F472B6' }}>{part}</span>;
+            if (['select', 'insert', 'into', 'values', 'declare', 'int', 'top', 'from', 'where', 'with', 'nolock', 'order', 'by', 'desc', 'create', 'update', 'set', 'table', 'exec', 'as'].includes(lowerPart)) {
+              return <span key={partIndex} className="text-blue-600 dark:text-sky-400 font-bold">{part}</span>;
             }
-            if (lowerPart === 'null') {
-              return <span key={partIndex} style={{ color: '#38BDF8' }}>{part}</span>;
+            if (lowerPart === 'scope_identity' || lowerPart === 'null') {
+              return <span key={partIndex} className="text-blue-600 dark:text-sky-400 font-bold">{part}</span>;
+            }
+            if (/^\d+$/.test(part)) {
+              return <span key={partIndex} className="text-orange-500 dark:text-orange-400 font-semibold">{part}</span>;
             }
             return <span key={partIndex}>{part}</span>;
           })}
-          {commentPart && <span style={{ color: '#64748B', fontStyle: 'italic' }}>{commentPart}</span>}
+          {commentPart && <span className="text-emerald-600 dark:text-slate-500 italic font-medium">{commentPart}</span>}
         </div>
       );
     });
   };
 
-  return (    <aside className="w-full lg:w-1/2 bg-[#0B1329] border-t lg:border-t-0 lg:border-l border-slate-800 flex flex-col relative overflow-hidden shrink-0">
+  const renderHighlightedJson = (text: string) => {
+    const lines = text.split('\n');
+    return lines.map((line, idx) => {
+      const regex = /(\"[^\"]*\"\s*:|true|false|null|\b\d+\b|\"[^\"]*\")/g;
+      const parts = line.split(regex);
+      return (
+        <div key={idx} className="min-h-[1.2rem] text-slate-800 dark:text-slate-350">
+          {parts.map((part, pIdx) => {
+            if (!part) return null;
+            if (part.endsWith(':')) {
+              return <span key={pIdx} className="text-slate-800 dark:text-slate-200 font-bold">{part}</span>;
+            }
+            if (part.startsWith('"') && part.endsWith('"')) {
+              return <span key={pIdx} className="text-green-600 dark:text-green-400 font-medium">{part}</span>;
+            }
+            if (['true', 'false'].includes(part)) {
+              return <span key={pIdx} className="text-orange-600 dark:text-orange-400 font-bold">{part}</span>;
+            }
+            if (part === 'null') {
+              return <span key={pIdx} className="text-slate-400 dark:text-slate-500 italic">{part}</span>;
+            }
+            if (/^\d+$/.test(part)) {
+              return <span key={pIdx} className="text-orange-600 dark:text-orange-400 font-mono">{part}</span>;
+            }
+            return <span key={pIdx}>{part}</span>;
+          })}
+        </div>
+      );
+    });
+  };
+
+  const renderHighlightedEnv = (text: string) => {
+    const lines = text.split('\n');
+    return lines.map((line, idx) => {
+      if (line.startsWith('#')) {
+        return <div key={idx} className="text-emerald-600 dark:text-slate-500 italic font-medium min-h-[1.2rem]">{line}</div>;
+      }
+      const eqIdx = line.indexOf('=');
+      if (eqIdx !== -1) {
+        const key = line.substring(0, eqIdx);
+        const val = line.substring(eqIdx);
+        return (
+          <div key={idx} className="min-h-[1.2rem] text-slate-800 dark:text-slate-350">
+            <span className="text-blue-600 dark:text-sky-400 font-bold">{key}</span>
+            <span className="text-slate-600 dark:text-slate-400">=</span>
+            <span className="text-orange-600 dark:text-orange-400 font-medium">{val.substring(1)}</span>
+          </div>
+        );
+      }
+      return <div key={idx} className="min-h-[1.2rem] text-slate-800 dark:text-slate-350">{line}</div>;
+    });
+  };
+
+  return (
+    <aside className="w-full lg:w-1/2 bg-[#F8FAFC] dark:bg-[#0B1329] border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-800 flex flex-col relative overflow-hidden shrink-0">
       
       {/* Sidebar Header */}
-      <div className="p-4 border-b border-slate-800 bg-[#080E1E] flex items-center justify-between">
+      <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#080E1E] flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <Database className="w-4 h-4 text-sky-500" />
-          <span className="text-xs font-bold tracking-wider uppercase text-slate-200">
+          <Database className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+          <span className="text-xs font-bold tracking-wider uppercase text-slate-700 dark:text-slate-200">
             {activeTab === 'sql' ? 'SQL Query Preview' : activeTab === 'json' ? 'JSON Payload Schema' : 'Node .env Manifest'}
           </span>
         </div>
 
         <div className="flex items-center gap-4">
           {/* Format Tabs formatted elegantly in Bento rounded pill design */}
-          <div className="flex bg-[#0c1222]/85 p-1 rounded-xl text-[11px] border border-slate-800">
+          <div className="flex bg-slate-100 dark:bg-[#0c1222]/85 p-1 rounded-xl text-[11px] border border-slate-200/60 dark:border-slate-800">
             <button
               onClick={() => setActiveTab('sql')}
               className={`px-3 py-1 rounded-lg font-bold transition-all ${
                 activeTab === 'sql'
-                  ? 'bg-[#1E293B] text-white shadow-sm border border-slate-700/50'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white shadow-xs border border-slate-200 dark:border-slate-700/50'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'
               }`}
             >
               SQL
@@ -346,8 +414,8 @@ NEXTRACE_PLC_PASS_VAL="${state.newGroupPlcPass || '9999'}"
               onClick={() => setActiveTab('json')}
               className={`px-3 py-1 rounded-lg font-bold transition-all ${
                 activeTab === 'json'
-                  ? 'bg-[#1E293B] text-white shadow-sm border border-slate-700/50'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white shadow-xs border border-slate-200 dark:border-slate-700/50'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'
               }`}
             >
               JSON
@@ -356,8 +424,8 @@ NEXTRACE_PLC_PASS_VAL="${state.newGroupPlcPass || '9999'}"
               onClick={() => setActiveTab('env')}
               className={`px-3 py-1 rounded-lg font-bold transition-all ${
                 activeTab === 'env'
-                  ? 'bg-[#1E293B] text-white shadow-sm border border-slate-700/50'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-white shadow-xs border border-slate-200 dark:border-slate-700/50'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white'
               }`}
             >
               ENV
@@ -366,36 +434,40 @@ NEXTRACE_PLC_PASS_VAL="${state.newGroupPlcPass || '9999'}"
 
           <div className="flex items-center gap-1.5 shrink-0">
             <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
-            <span className="text-[10px] font-extrabold text-emerald-400 tracking-wider">LIVE</span>
+            <span className="text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400 tracking-wider">LIVE</span>
           </div>
         </div>
       </div>
 
       {/* Code Text Area Wrapper */}
-      <div className="flex-1 flex flex-col relative overflow-hidden">
+      <div className="flex-1 flex flex-col relative overflow-hidden bg-[#F8FAFC] dark:bg-[#080E1E] p-5">
         
-        {/* Code Text Area */}
+        {/* Code Text Area Card */}
         <div 
-          className={`flex-1 p-6 font-mono text-[13.5px] overflow-y-auto leading-relaxed relative z-10 transition-colors duration-300 ${
-            showFlash ? 'bg-[#1E293B]/40' : 'bg-[#0B1329]'
+          className={`flex-1 p-6 font-mono text-[13px] overflow-y-auto leading-relaxed relative z-10 transition-all duration-300 bg-white dark:bg-[#0D1527] border border-slate-200/80 dark:border-slate-800 rounded-3xl shadow-xs select-all ${
+            showFlash ? 'ring-2 ring-indigo-500/20' : ''
           }`}
         >
           {activeTab === 'sql' ? (
-            <pre className="whitespace-pre-wrap font-mono text-[13.5px] break-all select-all">
+            <pre className="whitespace-pre-wrap font-mono text-[13px] break-all">
               {renderHighlightedSql(getSqlText())}
             </pre>
+          ) : activeTab === 'json' ? (
+            <pre className="whitespace-pre-wrap font-mono text-[13px] break-all">
+              {renderHighlightedJson(getJsonText())}
+            </pre>
           ) : (
-            <pre className="whitespace-pre-wrap text-slate-200 text-[13.5px] break-all select-all">
-              {getCurrentText()}
+            <pre className="whitespace-pre-wrap font-mono text-[13px] break-all">
+              {renderHighlightedEnv(getEnvText())}
             </pre>
           )}
         </div>
 
         {/* Floating Buttons */}
-        <div className="absolute right-6 bottom-6 z-20 flex gap-2">
+        <div className="absolute right-9 bottom-9 z-20 flex gap-2">
           <button
             onClick={handleDownload}
-            className="flex items-center gap-1.5 bg-[#1E293B] border border-slate-700 hover:border-slate-500 text-slate-300 hover:text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-md transition-all active:scale-95"
+            className="flex items-center gap-1.5 bg-slate-50 hover:bg-slate-100 dark:bg-[#1E293B] border border-slate-200 dark:border-slate-700 hover:border-slate-350 dark:hover:border-slate-500 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs font-bold px-4 py-2.5 rounded-2xl shadow-md transition-all active:scale-95 cursor-pointer"
             title="Download script file"
           >
             <Download className="w-3.5 h-3.5" />
@@ -404,7 +476,7 @@ NEXTRACE_PLC_PASS_VAL="${state.newGroupPlcPass || '9999'}"
 
           <button
             onClick={handleCopy}
-            className="flex items-center gap-1.5 bg-sky-600 text-white hover:bg-sky-700 text-xs font-bold px-4 py-2.5 rounded-2xl shadow-lg shadow-sky-950/40 transition-all active:scale-95"
+            className="flex items-center gap-1.5 bg-[#0B192C] text-white hover:bg-slate-800 text-xs font-bold px-4 py-2.5 rounded-2xl shadow-md transition-all active:scale-95 cursor-pointer"
             title="Copy payload to clipboard"
           >
             {copied ? (

@@ -17,6 +17,7 @@ interface CustomDropdownProps {
   align?: 'left' | 'right';
   className?: string;
   triggerClassName?: string;
+  boldLabel?: boolean;
 }
 
 export function CustomDropdown({
@@ -28,7 +29,8 @@ export function CustomDropdown({
   icon,
   align = 'left',
   className = '',
-  triggerClassName = ''
+  triggerClassName = '',
+  boldLabel = true
 }: CustomDropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -59,8 +61,8 @@ export function CustomDropdown({
           setIsOpen(!isOpen);
           setSearch('');
         }}
-        className={`w-full flex items-center justify-between bg-white dark:bg-slate-900 border rounded-2xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 transition-all duration-200 shadow-xs hover:bg-slate-50/50 dark:hover:bg-slate-850/50 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 ${
-          isOpen ? 'border-indigo-600 ring-2 ring-indigo-500/10' : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+        className={`w-full flex items-center justify-between bg-white dark:bg-slate-900 border rounded-2xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 transition-all duration-200 shadow-xs hover:bg-slate-50/50 dark:hover:bg-slate-850/50 focus:outline-none focus:ring-2 focus:ring-sky-500/20 ${
+          isOpen ? 'border-sky-600 ring-2 ring-sky-500/10' : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
         } ${triggerClassName}`}
       >
         <div className="flex items-center gap-2.5 truncate">
@@ -68,7 +70,7 @@ export function CustomDropdown({
           <div className="flex flex-col text-left truncate">
             {selectedOption ? (
               <>
-                <span className="font-bold text-slate-900 dark:text-slate-100 truncate leading-none">{selectedOption.label}</span>
+                <span className={`${boldLabel ? 'font-bold' : 'font-normal'} text-slate-900 dark:text-slate-100 truncate leading-none`}>{selectedOption.label}</span>
                 {selectedOption.sublabel && (
                   <span className="text-[9px] text-slate-455 dark:text-slate-500 font-medium truncate mt-1 leading-none">{selectedOption.sublabel}</span>
                 )}
@@ -78,7 +80,7 @@ export function CustomDropdown({
             )}
           </div>
         </div>
-        <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-200 ml-2 ${isOpen ? 'rotate-180 text-indigo-600' : ''}`} />
+        <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform duration-200 ml-2 ${isOpen ? 'rotate-180 text-sky-600' : ''}`} />
       </button>
 
       {isOpen && (
@@ -115,14 +117,14 @@ export function CustomDropdown({
                     }}
                     className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs transition-colors duration-150 cursor-pointer ${
                       isSelected
-                        ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-bold'
+                        ? `bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 ${boldLabel ? 'font-bold' : 'font-medium'}`
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-805 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     <div className="flex flex-col truncate">
                       <span className="truncate">{opt.label}</span>
                       {opt.sublabel && (
-                        <span className={`text-[9px] truncate mt-0.5 ${isSelected ? 'text-indigo-400' : 'text-slate-450 dark:text-slate-500'}`}>
+                        <span className={`text-[9px] truncate mt-0.5 ${isSelected ? 'text-sky-400' : 'text-slate-450 dark:text-slate-500'}`}>
                           {opt.sublabel}
                         </span>
                       )}

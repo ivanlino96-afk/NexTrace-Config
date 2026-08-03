@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, type KeyboardEvent } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowRight, User, Shield, Layers, MapPin, Wrench, Database } from 'lucide-react';
+import { ArrowRight, User, Shield, Layers, MapPin, Wrench, Database, Sun, Moon } from 'lucide-react';
 import { AUTH_USER, AUTH_PASS, SESSION_KEY } from '../../config/auth';
+import { useDatabase } from '../context/DatabaseContext';
 
 const INTRO_DOTS = Array.from({ length: 1320 }, (_, i) => ({
   id: i,
@@ -46,6 +47,14 @@ interface Props {
 }
 
 export default function IntroLoginView({ onLogin }: Props) {
+  // ── theme support ──
+  const { theme, toggleTheme } = useDatabase();
+  const themeRef = useRef(theme);
+
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
+
   // ── phase ──
   const [phase, setPhase] = useState<'intro' | 'login'>('intro');
 
@@ -67,6 +76,310 @@ export default function IntroLoginView({ onLogin }: Props) {
   const mousePos = useRef({ x: -400, y: -400 });
   const glowPos  = useRef({ x: -400, y: -400 });
   const rafRef   = useRef<number>(0);
+
+  // ── canvas interactive animation (Google Antigravity-style) ──
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const mouse = useRef<{ x: number | null; y: number | null }>({ x: null, y: null });
+  const lastMouseActive = useRef<number>(0);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let animationFrameId: number;
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    canvas.width = width;
+    canvas.height = height;
+
+    let centerX = width / 2;
+    let centerY = height / 2;
+
+    const handleResize = () => {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      canvas.width = width;
+      canvas.height = height;
+      centerX = width / 2;
+      centerY = height / 2;
+    };
+    window.addEventListener('resize', handleResize);
+
+    const handleMouseMove = (e: MouseEvent) => {
+      mouse.current = { x: e.clientX, y: e.clientY };
+      lastMouseActive.current = Date.now();
+    };
+    window.addEventListener('mousemove', handleMouseMove);
+
+    // Initialize particles (arranged uniformly on a 3D sphere surface as tiny points)
+    const numParticles = 2500;
+    const particles: Array<{
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      px: number; // 3D coordinates on unit sphere
+      py: number;
+      pz: number;
+      rand: number;
+      baseRadius: number; // width/thickness of point
+      length: number; // base size
+    }> = [];
+
+    for (let i = 0; i < numParticles; i++) {
+      // Uniform random distribution on a 3D sphere surface (no discrete concentric latitude rings!)
+      const phi = Math.acos(Math.random() * 2 - 1); 
+      const theta = Math.random() * Math.PI * 2;
+
+      // Calculate unit spherical coordinates
+      const px = Math.sin(phi) * Math.cos(theta);
+      const py = Math.cos(phi);
+      const pz = Math.sin(phi) * Math.sin(theta);
+      
+      const rand = Math.random();
+      const baseRadius = 0.5 + Math.random() * 0.7; // Slightly larger points (0.5px to 1.2px base radius)
+      const length = 5 + Math.random() * 6;
+
+      particles.push({
+        x: centerX + px * 200,
+        y: centerY + py * 200,
+        vx: 0,
+        vy: 0,
+        px,
+        py,
+        pz,
+        rand,
+        baseRadius,
+        length,
+      });
+    }
+
+    let lastMx: number | null = null;
+    let lastMy: number | null = null;
+    let t = 0;
+    
+    // Periodical gathering nebula transition state machine variables
+    // Initialize at 440 to trigger a beautiful gathering transition immediately on load!
+    let cycleTimer = 440;
+    let gatherPoint = { x: centerX, y: centerY };
+    let gatherProgress = 0;
+    let explodeForce = 0;
+
+    const loop = () => {
+      t += 0.004;
+      cycleTimer = (cycleTimer + 1) % 650; // 10.8s cycle at 60fps
+      ctx.clearRect(0, 0, width, height);
+
+      let mx = mouse.current.x;
+      let my = mouse.current.y;
+
+      // Handle idle rotation drift to look alive on idle/mobile
+      const idleTime = Date.now() - lastMouseActive.current;
+      if (idleTime > 2500) {
+        const orbitRadius = Math.min(width, height) * 0.2;
+        mx = centerX + Math.cos(t * 1.6) * orbitRadius;
+        my = centerY + Math.sin(t * 1.3) * orbitRadius;
+      }
+
+      // Calculate mouse velocity for fluid dragging
+      let velX = 0;
+      let velY = 0;
+      if (mx !== null && my !== null && lastMx !== null && lastMy !== null) {
+        velX = mx - lastMx;
+        velY = my - lastMy;
+        // Cap speed to avoid huge jumps
+        const speed = Math.sqrt(velX * velX + velY * velY);
+        if (speed > 15) {
+          velX = (velX / speed) * 15;
+          velY = (velY / speed) * 15;
+        }
+      }
+      lastMx = mx;
+      lastMy = my;
+
+      // Position sphere on right half of screen on desktop, center on mobile
+      const sphereCenterX = width > 768 ? width * 0.68 : width * 0.5;
+      const sphereCenterY = height * 0.5;
+      const sphereRadius = Math.min(width, height) * 0.36;
+
+      // Update transition state machine variables
+      if (cycleTimer >= 450 && cycleTimer < 520) {
+        // Gathering phase
+        if (cycleTimer === 450) {
+          // Select random attractor point on screen for nebula cluster
+          gatherPoint = {
+            x: centerX + (Math.random() - 0.5) * width * 0.45,
+            y: centerY + (Math.random() - 0.5) * height * 0.45
+          };
+        }
+        gatherProgress = Math.min(1, (cycleTimer - 450) / 70);
+      } else if (cycleTimer === 520) {
+        // Explosion trigger
+        explodeForce = 15;
+        gatherProgress = 0;
+      } else {
+        // Dispersing & cooling phase
+        explodeForce = Math.max(0, explodeForce * 0.85);
+        gatherProgress = 0;
+      }
+
+      // Rotate sphere in 3D (Y-rotation spin + slight forward X-tilt)
+      const angleY = t * 0.48; // Constant horizontal rotation speed
+      const angleX = 0.22; // Slight vertical tilt (about 12 degrees)
+
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+
+        // Multiscale Noise Wave Displacement aligned with the fragment shader:
+        // 1. Mid-scale noise (represents slower fluid wave currents)
+        const timeVal = t * 0.45;
+        const noise1 = Math.sin(p.px * 3.8 + timeVal * 0.7) * Math.cos(p.py * 3.8 - timeVal * 0.6) * 0.045;
+        const noise2 = Math.cos(p.py * 3.8 - timeVal * 0.8) * Math.sin(p.pz * 3.8 + timeVal * 0.5) * 0.045;
+        const noise3 = Math.sin(p.pz * 3.8 + timeVal * 0.6) * Math.cos(p.px * 3.8 - timeVal * 0.7) * 0.045;
+
+        // 2. Close-scale noise (represents fast micro-vibrations/shivering)
+        const noise4 = Math.sin(p.px * 18.0 + timeVal * 2.2) * 0.008;
+        const noise5 = Math.cos(p.py * 18.0 + timeVal * 2.5) * 0.008;
+        const noise6 = Math.sin(p.pz * 18.0 + timeVal * 2.1) * 0.008;
+
+        // 3. Sinusoidal waves
+        const waveX = Math.sin(p.px * 10.0 + timeVal * 4.0) * 0.012;
+        const waveY = Math.cos(p.py * 10.0 + timeVal * 3.0) * 0.012;
+        const waveZ = Math.sin(p.pz * 10.0 + timeVal * 3.5) * 0.012;
+
+        // Apply shader-aligned wave morphing to the 3D unit coordinates
+        const dpx = p.px + noise1 + noise4 + waveX;
+        const dpy = p.py + noise2 + noise5 + waveY;
+        const dpz = p.pz + noise3 + noise6 + waveZ;
+
+        // 3D rotation equations
+        // 1. Rotate Y (Y-spin)
+        const x1 = dpx * Math.cos(angleY) - dpz * Math.sin(angleY);
+        const z1 = dpx * Math.sin(angleY) + dpz * Math.cos(angleY);
+        // 2. Rotate X (tilt)
+        const xRot = x1;
+        const yRot = dpy * Math.cos(angleX) - z1 * Math.sin(angleX);
+        const zRot = dpy * Math.sin(angleX) + z1 * Math.cos(angleX);
+
+        // Perspective projection scale (closer = larger, further = smaller)
+        const distance = 2.0;
+        const zScale = 1.6 / (distance + zRot); // range: 0.53 to 1.6
+
+        // Projected home position on the rotating sphere surface
+        const homeX = sphereCenterX + xRot * sphereRadius * zScale;
+        const homeY = sphereCenterY + yRot * sphereRadius * zScale;
+
+        // 1. Organic autonomous swimming/breathing force (micro-float drift)
+        const swimAngle = t * 6.5 + p.rand * 62;
+        const swimSpeed = 0.16 + Math.sin(t * 3.5 + p.rand * 15) * 0.09;
+        p.vx += Math.cos(swimAngle) * swimSpeed;
+        p.vy += Math.sin(swimAngle) * swimSpeed;
+
+        // 2. Spring force to home position (temporarily weaken during gather to allow cluster merge)
+        const currentStiffness = 0.008 * (1 - gatherProgress * 0.88);
+        const damping = 0.07;
+        const ax = (homeX - p.x) * currentStiffness;
+        const ay = (homeY - p.y) * currentStiffness;
+        
+        p.vx += ax;
+        p.vy += ay;
+
+        // 2.5. Gathering Gravity pull force
+        if (gatherProgress > 0) {
+          const dx = gatherPoint.x - p.x;
+          const dy = gatherPoint.y - p.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const pullStrength = gatherProgress * 2.8 * (0.8 + p.rand * 0.4);
+          p.vx += (dx / (dist + 5)) * pullStrength;
+          p.vy += (dy / (dist + 5)) * pullStrength;
+        }
+
+        // 2.7. Explosion dispersal force
+        if (explodeForce > 0.1) {
+          const dx = p.x - gatherPoint.x;
+          const dy = p.y - gatherPoint.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const blastStrength = explodeForce * (0.6 + p.rand * 0.7);
+          p.vx += (dx / (dist + 5)) * blastStrength;
+          p.vy += (dy / (dist + 5)) * blastStrength;
+        }
+
+        // 3. Mouse interaction (fluid swirl + velocity drag + soft nudge)
+        let excitation = 0;
+        if (mx !== null && my !== null) {
+          const dx = p.x - mx;
+          const dy = p.y - my;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          
+          // Exponential decay force (NO cutoff radius = NO visible circle boundaries!)
+          const force = Math.exp(-dist / 80);
+          excitation = force;
+          
+          // Perpendicular swirl vector (rotates particles smoothly, maintaining density)
+          const swirlX = -dy / (dist + 8);
+          const swirlY = dx / (dist + 8);
+          
+          p.vx += swirlX * force * 1.4;
+          p.vy += swirlY * force * 1.4;
+
+          // Velocity drag (sweeps particles along with mouse motion)
+          p.vx += velX * force * 0.22;
+          p.vy += velY * force * 0.22;
+
+          // Extremely soft repulsion nudge (prevents hollow circle)
+          p.vx += (dx / (dist + 8)) * force * 0.5;
+          p.vy += (dy / (dist + 8)) * force * 0.5;
+        }
+
+        p.vx *= 0.91; // Smooth gliding drag
+        p.vy *= 0.91;
+        p.x += p.vx;
+        p.y += p.vy;
+
+        // 4. Pulsing and scaling of particle radius (scaled by noise and z-depth)
+        const localScale = (1.0 + (noise1 + noise4 + waveX) * 3.5) * zScale;
+        // Make points/circles dynamically grow/shrink with localScale (radius from 0.35px to 2.2px)
+        const currentRadius = Math.max(0.35, p.baseRadius * localScale * 0.75);
+
+        // 5. Shake offset (vibration/excitation near mouse)
+        const shakeX = Math.sin(t * 50 + p.rand * 100) * excitation * 2.2;
+        const shakeY = Math.cos(t * 50 + p.rand * 100) * excitation * 2.2;
+
+        // Draw point/circle
+        ctx.save();
+        ctx.translate(p.x + shakeX, p.y + shakeY);
+        
+        const isDark = themeRef.current === 'dark';
+        const particleColor = isDark
+          ? (p.rand < 0.90 ? '#C084FC' : '#38BDF8') // Exactly 90% purple, 10% sky blue
+          : (p.rand < 0.72 ? '#0F172A' : p.rand < 0.92 ? '#0EA5E9' : '#F97316');
+
+        // Depth opacity: particles at the back are translucent (fog effect), front are bright
+        const zOpacity = 0.2 + 0.8 * (1 - (zRot + 1) / 2);
+
+        ctx.fillStyle = particleColor;
+        ctx.globalAlpha = zOpacity;
+
+        ctx.beginPath();
+        ctx.arc(0, 0, currentRadius, 0, Math.PI * 2);
+        ctx.fill();
+        
+        ctx.restore();
+      }
+
+      animationFrameId = requestAnimationFrame(loop);
+    };
+
+    loop();
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('mousemove', handleMouseMove);
+      cancelAnimationFrame(animationFrameId);
+    };
+  }, []);
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => { mousePos.current = { x: e.clientX, y: e.clientY }; };
@@ -171,39 +484,76 @@ export default function IntroLoginView({ onLogin }: Props) {
 
   return (
     <div
-      className={`nhc-intro${isExiting ? ' exiting' : ''}`}
-      style={{ background: '#ffffff' }}
+      className={`nhc-intro${isExiting ? ' exiting' : ''} ${theme === 'dark' ? 'dark' : ''}`}
+      style={{ backgroundColor: theme === 'dark' ? '#000000' : '#ffffff' }}
     >
-      {/* Particle field — fades out on login */}
+      {/* Branded Nexteer Automotive logo in top-left corner */}
+      <div className="fixed top-8 left-8 z-50 select-none opacity-80 pointer-events-none">
+        <svg viewBox="0 0 140 42" className="w-22 h-auto" fill="currentColor">
+          <g transform="skewX(-16)" fill="#E11A24">
+            <text
+              x="10"
+              y="24"
+              fontSize="22"
+              fontWeight="900"
+              fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+              letterSpacing="-1.2px"
+            >
+              nexteer
+            </text>
+            <path
+              d="M 51 23 C 58 11, 74 10, 85 20"
+              fill="none"
+              stroke="#E11A24"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            />
+          </g>
+          <text
+            x="68"
+            y="36"
+            textAnchor="middle"
+            fill="#E11A24"
+            fontSize="5.2"
+            fontWeight="800"
+            fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+            letterSpacing="4.2px"
+          >
+            AUTOMOTIVE
+          </text>
+        </svg>
+      </div>
+
+      {/* Theme Toggler Button in Top Right */}
+      {phase === 'intro' && (
+        <button
+          onClick={toggleTheme}
+          className="fixed top-8 right-8 z-50 p-3 rounded-full border transition-all active:scale-95 cursor-pointer shadow-xs"
+          style={{
+            background: theme === 'dark' ? '#111827' : '#ffffff',
+            borderColor: theme === 'dark' ? '#334155' : '#e2e8f0',
+            color: theme === 'dark' ? '#f59e0b' : '#64748b'
+          }}
+          title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+        >
+          {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
+      )}
+
+      {/* Interactive Google Antigravity-style Particle Field */}
       <motion.div
-        className="intro-dots"
+        className="absolute inset-0 pointer-events-none overflow-hidden z-0"
         aria-hidden="true"
         animate={{ opacity: phase === 'login' ? 0 : 1 }}
         transition={{ duration: 0.7, delay: phase === 'login' ? 0.15 : 0 }}
       >
-        {INTRO_DOTS.map(d => (
-          <span
-            key={d.id}
-            className={`intro-dot${d.isAccent ? ' intro-dot-accent' : ''}`}
-            style={{
-              left: `${d.x}%`,
-              width: `${d.size}px`,
-              height: `${d.size}px`,
-              animationDuration: d.isAccent ? `${d.duration}s, ${d.colorDuration}s` : `${d.duration}s`,
-              animationDelay: d.isAccent ? `${d.delay}s, ${d.colorDelay}s` : `${d.delay}s`,
-            }}
-          />
-        ))}
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 w-full h-full"
+        />
       </motion.div>
 
-      {/* Cursor glow */}
-      <motion.div
-        ref={glowRef}
-        className="intro-cursor-glow"
-        aria-hidden="true"
-        animate={{ opacity: phase === 'login' ? 0 : 1 }}
-        transition={{ duration: 0.5, delay: phase === 'login' ? 0.1 : 0 }}
-      />
+
 
       {/* ── TITLE — GPU-only animation: only x / y / scale ── */}
       <motion.div
@@ -211,7 +561,7 @@ export default function IntroLoginView({ onLogin }: Props) {
         style={{ position: 'fixed', top: 0, left: 0, zIndex: 10, transformOrigin: 'top left' }}
         animate={{
           x: phase === 'intro' ? brandCenter.x : 36,
-          y: phase === 'intro' ? brandCenter.y : 28,
+          y: phase === 'intro' ? brandCenter.y : 76,
           scale: phase === 'intro' ? 1 : 0.38,
           opacity: 1,
         }}
@@ -226,9 +576,23 @@ export default function IntroLoginView({ onLogin }: Props) {
             }
         }
       >
-        <div className="intro-badge" style={{ marginBottom: 16 }}>Manufacturing Platform · v2.0</div>
-        <h1 className="intro-title-main">NexTrace</h1>
-        <p className="intro-title-sub">Hierarchy Configurator</p>
+        <div 
+          className="intro-badge" 
+          style={{ 
+            marginBottom: 16,
+            background: theme === 'dark' ? '#111827' : '#ffffff',
+            borderColor: theme === 'dark' ? '#334155' : '#e2e8f0',
+            color: theme === 'dark' ? '#e2e8f0' : '#374151'
+          }}
+        >
+          Manufacturing Platform · v2.0
+        </div>
+        <h1 className="intro-title-main" style={{ color: theme === 'dark' ? '#ffffff' : '#111827' }}>
+          NexTrace
+        </h1>
+        <p className="intro-title-sub" style={{ color: theme === 'dark' ? 'rgba(225, 26, 36, 0.7)' : '#6b7280' }}>
+          Hierarchy Configurator
+        </p>
       </motion.div>
 
       {/* ── INTRO: description + button ── */}
@@ -242,10 +606,18 @@ export default function IntroLoginView({ onLogin }: Props) {
             exit={{ opacity: 0, y: 80, transition: { duration: 0.25 } }}
             transition={{ duration: 0.8, ease: [0.2, 0.85, 0.25, 1], delay: 0.2 }}
           >
-            <p className="intro-desc" style={{ marginBottom: 40 }}>
+            <p className="intro-desc" style={{ color: theme === 'dark' ? '#94a3b8' : '#6b7280', marginBottom: 40 }}>
               This app helps you to configure a new machine
             </p>
-            <button className="intro-btn" onClick={handleStart}>
+            <button 
+              className="intro-btn" 
+              onClick={handleStart}
+              style={{
+                background: theme === 'dark' ? '#ffffff' : '#111827',
+                color: theme === 'dark' ? '#000000' : '#ffffff',
+                boxShadow: theme === 'dark' ? '0 4px 20px -2px rgba(255,255,255,0.1)' : '0 4px 20px -2px rgba(17,24,39,0.28)'
+              }}
+            >
               Get started <ArrowRight size={15} />
             </button>
           </motion.div>
@@ -291,7 +663,7 @@ export default function IntroLoginView({ onLogin }: Props) {
                     <WorkflowMiniAnim animKey={animKey} />
 
                     <h1 className="login-welcome">Welcome</h1>
-                    <p className="login-subtitle">NexTrace Hierarchy Configurator</p>
+                    <p className="login-subtitle" style={{ color: theme === 'dark' ? 'rgba(225, 26, 36, 0.7)' : undefined }}>NexTrace Hierarchy Configurator</p>
                     <div className="login-divider" />
 
                     <div className="login-tabs">
@@ -342,6 +714,7 @@ export default function IntroLoginView({ onLogin }: Props) {
                       {activeTab === 'password' ? 'Iniciar sesión' : 'Continuar con SSO'}
                       <ArrowRight size={16} />
                     </button>
+
                     <div className="eps-foot"><span>NHC v2.0 · Nexteer Automotive</span></div>
                   </motion.div>
                 </div>
@@ -539,6 +912,8 @@ export default function IntroLoginView({ onLogin }: Props) {
           </motion.div>
         )}
       </AnimatePresence>
+
+
     </div>
   );
 }

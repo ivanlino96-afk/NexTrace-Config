@@ -287,18 +287,18 @@ export default function Header({
                 .filter(dbName => dbName !== '' && dbName.toLowerCase().startsWith('nextrace'))
                 .map(dbName => ({
                   value: dbName,
-                  label: dbName,
-                  sublabel: `NexTrace Project DB: ${dbName}`
+                  label: dbName
                 }))
               }
               selectedValue={dbConfig?.database || 'NexTrace_CD6'}
               onSelect={onSwitchDatabase}
               placeholder="Select database..."
               searchPlaceholder="Search databases..."
-              icon={<Database className="w-3.5 h-3.5 text-indigo-500" />}
+              icon={<Database className="w-3.5 h-3.5 text-sky-500" />}
               align="right"
-              className="w-60"
+              className="w-44"
               triggerClassName="!rounded-full !py-1.5 !px-3.5 !bg-slate-50 dark:!bg-slate-950 border-slate-205 dark:border-slate-800 text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 shadow-xs"
+              boldLabel={false}
              />
             <span className="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/40 rounded-full text-[9px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 leading-none select-none">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
