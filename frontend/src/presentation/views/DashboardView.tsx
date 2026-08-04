@@ -111,12 +111,18 @@ export default function Dashboard({
   const [headersLoading, setHeadersLoading] = useState(false);
   const [headersError, setHeadersError] = useState<string | null>(null);
   const [collapsedCells, setCollapsedCells] = useState<Set<number>>(new Set());
+  const [isTableModalOpen, setIsTableModalOpen] = useState(false);
   const toggleCell = (cellId: number) =>
     setCollapsedCells(prev => {
       const next = new Set(prev);
       next.has(cellId) ? next.delete(cellId) : next.add(cellId);
       return next;
     });
+  const closeModal = () => {
+    setIsTableModalOpen(false);
+    setSelectedCellFilter('All');
+    setSearchTerm('');
+  };
 
   // ─── 3D MODEL FOLDERS STATES & HANDLERS ───
   interface ModelFolder {
@@ -381,7 +387,10 @@ export default function Dashboard({
                     {selectedCellFilter === 'All' ? 'All Cells' : (cells.find(c => String(c.ID) === selectedCellFilter)?.NAME ?? 'All Cells')}
                     <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
                   </button>
-                  <button className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-[12px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer">
+                  <button
+                    onClick={() => setIsTableModalOpen(true)}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-[12px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
+                  >
                     View All <ArrowUpRight className="w-3.5 h-3.5" />
                   </button>
                   <button className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer">
