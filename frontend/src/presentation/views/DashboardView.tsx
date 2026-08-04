@@ -32,8 +32,20 @@ import {
   FolderPlus,
   Calendar,
   Box,
+  TrendingUp,
+  Factory,
+  Activity,
+  ArrowUpRight,
+  Phone,
+  Users,
+  Mail,
+  LayoutDashboard,
+  LayoutGrid,
+  Radio,
+  ImageIcon,
+  Maximize2,
 } from 'lucide-react';
-import { LineCell, LineGroup, AssemblyDef, LineOperation } from '../../domain/entities';
+import { LineCell, LineGroup, AssemblyDef, LineOperation, PlantUser } from '../../domain/entities';
 import { useDatabase } from '../context/DatabaseContext';
 import { ApiService } from '../../data/datasources/api';
 
@@ -54,6 +66,17 @@ interface DashboardProps {
   onRunParse: (op: LineOperation) => void;
 }
 
+const HERO_PARTICLES = Array.from({ length: 30 }, (_, i) => ({
+  id: i,
+  x: (i * 3.4 + Math.sin(i * 0.7) * 15 + 100) % 100,
+  size: 1.5 + (i % 4) * 0.8,
+  duration: 12 + (i % 7) * 3,
+  delay: -(i * 1.1),
+  opacity: 0.15 + (i % 5) * 0.06,
+  drift: -12 + (i % 6) * 5,
+  colorIdx: i % 3 === 0 ? 1 : 0,
+}));
+
 export default function Dashboard({
   cells: propsCells,
   groups: propsGroups,
@@ -71,13 +94,16 @@ export default function Dashboard({
   onRunParse,
 }: DashboardProps) {
   const context = useDatabase();
+  const nexteerMode = context?.nexteerMode ?? false;
   const cells = context?.cells || propsCells;
   const groups = context?.groups || propsGroups;
   const assemblies = context?.assemblies || propsAssemblies;
   const operations = context?.operations || propsOperations;
-  const targetDb = context?.targetDb || propsDbName || 'NexTrace_CD6';
+  const targetDb = context?.targetDb || propsDbName || 'Planta Juárez 61';
   const [searchTerm, setSearchTerm] = useState('');
+  const [chartRange, setChartRange] = useState<'7D' | '15D' | '30D'>('15D');
   const [openDropdownOpId, setOpenDropdownOpId] = useState<number | null>(null);
+  const [spHoverIdx, setSpHoverIdx] = useState<number | null>(null);
   const [selectedCellFilter, setSelectedCellFilter] = useState<string>('All');
   const [selectedOp, setSelectedOp] = useState<LineOperation | null>(null);
   const [selectedFromTree, setSelectedFromTree] = useState(false);
@@ -178,6 +204,12 @@ export default function Dashboard({
     onToast(`Folder "${f?.name}" deleted!`, 'success');
   };
 
+  // Plant users
+  const [plantUsers, setPlantUsers] = useState<PlantUser[]>([]);
+  useEffect(() => {
+    ApiService.getUsers().then(setPlantUsers).catch(() => {});
+  }, []);
+
   // Create folder wizard inputs state
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderModel, setNewFolderModel] = useState('assembly_feed_cell.gltf');
@@ -247,472 +279,415 @@ export default function Dashboard({
   });
 
   return (
-    <div className="flex-1 flex flex-col w-full mx-auto bg-slate-100 dark:bg-slate-950 min-h-[calc(100vh-5.5rem)] overflow-hidden transition-colors">
+    <div className="flex-1 flex flex-col w-full mx-auto bg-neutral-50 dark:bg-neutral-950 min-h-[calc(100vh-5.5rem)] overflow-hidden transition-colors font-sans">
 
 
       {/* 1. MAIN PANEL: STATS, FILTERS, HIERARCHICAL GRID */}
-      <section className="flex-1 px-6 md:px-12 py-8 overflow-y-auto custom-scrollbar border-r border-slate-205 dark:border-slate-800">
+      <section className="flex-1 px-16 py-5 overflow-y-auto custom-scrollbar space-y-5">
         
-        {/* Welcome Header & Role Selector */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-8">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-sky-100 dark:bg-sky-900/30 flex items-center justify-center shrink-0">
-              <Layers className="w-5 h-5 text-sky-600 dark:text-sky-400" />
-            </div>
-            <div>
-              <h1 className="text-xl font-black tracking-tight text-slate-900 dark:text-slate-50 leading-none">
-                Monitor
-              </h1>
-              <p className="text-[11px] text-slate-400 dark:text-slate-500 font-medium mt-0.5">
-                {targetDb} · Active Plant Grid · Hierarchy Configurator
-              </p>
-            </div>
+        {/* Welcome Header */}
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-slate-50 flex items-center gap-2">
+              <LayoutDashboard className="w-7 h-7 text-sky-600 shrink-0" />
+              Monitor
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl">
+              {targetDb} · Active Plant Grid · Hierarchy Configurator
+            </p>
           </div>
-
-          <div className="flex items-center gap-3 shrink-0">
-            {/* Simple Role Switcher Widget */}
-            <div className="bg-slate-100 dark:bg-slate-950 p-1 rounded-full flex items-center border border-slate-200 dark:border-slate-800 text-[11px] font-bold">
-              <button
-                type="button"
-                onClick={() => {
-                  setUserRole('engineer');
-                  onToast('Switched to Process Engineer Role (Wizard & Dashboard Access)', 'info');
-                }}
-                className={`px-3 py-1.5 rounded-full transition-all flex items-center gap-1 cursor-pointer ${
-                  userRole === 'engineer'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-150 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                <Eye className="w-3.5 h-3.5 text-sky-600" /> Engineer
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setUserRole('admin');
-                  onToast('Switched to Administrator Role (Full Access Granted)', 'info');
-                }}
-                className={`px-3 py-1.5 rounded-full transition-all flex items-center gap-1 cursor-pointer ${
-                  userRole === 'admin'
-                    ? 'bg-slate-900 dark:bg-slate-800 text-white shadow-sm'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                <Lock className="w-3.5 h-3.5 text-amber-500" /> Admin (DBA)
-              </button>
-            </div>
-
-            <button
-              onClick={onStartWizard}
-              className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" /> New Machine Wizard
-            </button>
-          </div>
+          <button
+            onClick={onStartWizard}
+            className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-[13px] font-semibold transition-all active:scale-95 shadow-sm flex items-center justify-center gap-2 cursor-pointer shrink-0"
+          >
+            <Plus className="w-4 h-4" strokeWidth={2.5} /> New Machine Wizard
+          </button>
         </div>
 
-        {/* KPI Cards — compact arc gauge */}
-        <div className="w-fit max-w-full">
-          <div className="flex flex-wrap gap-3 mb-8">
-
-          {/* Cells */}
-          {(() => {
-            const r = 30, circ = 2 * Math.PI * r, arcFull = circ * 0.75;
-            const pct = totalCells === 0 ? 0 : Math.min(100, totalCells * 12);
-            const arcFill = arcFull * (pct / 100);
-            const arcColor = '#0ea5e9';
-            return (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm hover:shadow-md transition-shadow"
-                style={{ padding: '18px 20px', display: 'flex', alignItems: 'center', gap: 16, minWidth: 240 }}>
-                <div style={{ position: 'relative', flexShrink: 0 }}>
-                  <svg width="80" height="80" viewBox="0 0 80 80">
-                    <circle cx="40" cy="40" r={r} fill="none" stroke="#e0f2fe" strokeWidth={7}
-                      strokeLinecap="round"
-                      strokeDasharray={`${arcFull} ${circ - arcFull}`}
-                      transform="rotate(135 40 40)" />
-                    <circle cx="40" cy="40" r={r} fill="none" stroke={arcColor} strokeWidth={7}
-                      strokeLinecap="round"
-                      strokeDasharray={`${arcFill} ${circ - arcFill}`}
-                      transform="rotate(135 40 40)"
-                      style={{ transition: 'stroke-dasharray 0.6s ease-out' }} />
-                  </svg>
-                  <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <span style={{ fontSize: 14, fontWeight: 900, color: arcColor, lineHeight: 1 }}>{pct}%</span>
-                  </div>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 block font-mono">Total Cells (L2)</span>
-                  <p className="text-2xl font-bold text-slate-900 dark:text-slate-50 mt-1 tabular-nums leading-none">{totalCells}</p>
-                  <span className="text-[10px] font-bold text-sky-500 dark:text-sky-400 block mt-1.5">avg {avgGroupsPerCell} groups / cell</span>
-                </div>
+        {/* KPI cards */}
+        <div className="flex items-center gap-8">
+          {([
+            { label: 'Total Cells',     value: String(totalCells),  Icon: LayoutGrid, iconBg: 'bg-sky-100 dark:bg-sky-900/40',        iconColor: 'text-sky-600' },
+            { label: 'Op Groups',       value: String(totalGroups), Icon: Layers,     iconBg: 'bg-emerald-100 dark:bg-emerald-900/40', iconColor: 'text-emerald-600' },
+            { label: 'Active Stations', value: String(onlineCount), Icon: Radio,      iconBg: 'bg-violet-100 dark:bg-violet-900/40',  iconColor: 'text-violet-600' },
+          ] as { label: string; value: string; Icon: React.ElementType; iconBg: string; iconColor: string }[]).map((k) => (
+            <div key={k.label} className="w-1/4 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-100 dark:border-neutral-800 shadow-sm px-4 py-6 flex items-center gap-3">
+              <div className={`w-10 h-10 rounded-xl ${k.iconBg} flex items-center justify-center shrink-0`}>
+                <k.Icon className={`w-5 h-5 ${k.iconColor}`} />
               </div>
-            );
-          })()}
-
-          {/* Groups */}
-          {(() => {
-            const r = 30, circ = 2 * Math.PI * r, arcFull = circ * 0.75;
-            const pct = totalGroups === 0 ? 0 : Math.min(100, totalGroups * 8);
-            const arcFill = arcFull * (pct / 100);
-            const arcColor = '#818cf8';
-            return (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm hover:shadow-md transition-shadow"
-                style={{ padding: '18px 20px', display: 'flex', alignItems: 'center', gap: 16, minWidth: 240 }}>
-                <div style={{ position: 'relative', flexShrink: 0 }}>
-                  <svg width="80" height="80" viewBox="0 0 80 80">
-                    <circle cx="40" cy="40" r={r} fill="none" stroke="#e0e7ff" strokeWidth={7}
-                      strokeLinecap="round"
-                      strokeDasharray={`${arcFull} ${circ - arcFull}`}
-                      transform="rotate(135 40 40)" />
-                    <circle cx="40" cy="40" r={r} fill="none" stroke={arcColor} strokeWidth={7}
-                      strokeLinecap="round"
-                      strokeDasharray={`${arcFill} ${circ - arcFill}`}
-                      transform="rotate(135 40 40)"
-                      style={{ transition: 'stroke-dasharray 0.6s ease-out' }} />
-                  </svg>
-                  <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <span style={{ fontSize: 14, fontWeight: 900, color: arcColor, lineHeight: 1 }}>{pct}%</span>
-                  </div>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 block font-mono">Op Groups (L3)</span>
-                  <p className="text-2xl font-bold text-slate-900 dark:text-slate-50 mt-1 tabular-nums leading-none">{totalGroups}</p>
-                  <span className="text-[10px] font-bold text-indigo-500 dark:text-indigo-400 block mt-1.5">avg {avgStationsPerGroup} stations / group</span>
-                </div>
+              <div>
+                <p className="text-[11px] text-neutral-400 font-medium leading-tight">{k.label}</p>
+                <p className="text-[22px] font-bold text-neutral-900 dark:text-neutral-100 tracking-tight leading-none mt-2">{k.value}</p>
               </div>
-            );
-          })()}
-
-          {/* Stations */}
-          {(() => {
-            const r = 30, circ = 2 * Math.PI * r, arcFull = circ * 0.75;
-            const pct = onlinePct;
-            const arcFill = arcFull * (pct / 100);
-            return (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm hover:shadow-md transition-shadow"
-                style={{ padding: '18px 20px', display: 'flex', alignItems: 'center', gap: 16, minWidth: 240 }}>
-                <div style={{ position: 'relative', flexShrink: 0 }}>
-                  <svg width="80" height="80" viewBox="0 0 80 80">
-                    <circle cx="40" cy="40" r={r} fill="none" className="text-slate-200 dark:text-slate-800" stroke="currentColor" strokeWidth={7}
-                      strokeLinecap="round"
-                      strokeDasharray={`${arcFull} ${circ - arcFull}`}
-                      transform="rotate(135 40 40)" />
-                    <circle cx="40" cy="40" r={r} fill="none" className="text-cyan-500 dark:text-cyan-400" stroke="currentColor" strokeWidth={7}
-                      strokeLinecap="round"
-                      strokeDasharray={`${arcFill} ${circ - arcFill}`}
-                      transform="rotate(135 40 40)"
-                      style={{ transition: 'stroke-dasharray 0.6s ease-out' }} />
-                  </svg>
-                  <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <span className="text-[14px] font-black text-cyan-500 dark:text-cyan-400 leading-none">{pct}%</span>
-                  </div>
-                </div>
-                <div className="flex-1 min-w-0">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 block font-mono">Active Stations (L4)</span>
-                  <p className="text-2xl font-bold text-slate-900 dark:text-slate-50 mt-1 tabular-nums leading-none">
-                    {onlineCount} <span className="text-sm font-semibold text-slate-400 dark:text-slate-500">/ {totalMachines}</span>
-                  </p>
-                  <span className="text-[10px] font-bold block mt-1.5 text-cyan-600 dark:text-cyan-400">
-                    {deletedCount} deleted · {safetyCount} safety lock
-                  </span>
-                </div>
-              </div>
-            );
-          })()}
-
+            </div>
+          ))}
         </div>
 
-        {/* Search Input Banner (Prominent Visibility) */}
-        <div className="mb-4">
+        {/* Search Input */}
+        <div className="space-y-3">
           <div className="relative w-full">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-neutral-400 absolute left-4 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               placeholder="Search station by ID (e.g. SD802524X02), Name or OP Number..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full bg-white dark:bg-slate-900 border-2 border-transparent dark:border-transparent focus:border-[#0D0F14]/30 focus:ring-2 focus:ring-[#0D0F14]/08 rounded-xl pl-10 pr-10 py-2.5 text-[75%] font-bold shadow-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-300 dark:placeholder:text-slate-650 focus:outline-none transition-all"
+              className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 focus:border-[#1a73e8] focus:ring-2 focus:ring-[#e8f0fe] rounded-xl pl-11 pr-10 py-3 text-[13px] text-neutral-800 dark:text-neutral-100 placeholder:text-neutral-400 outline-none transition-all duration-200"
             />
             {searchTerm && (
               <button
                 type="button"
                 onClick={() => setSearchTerm('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 flex items-center justify-center transition-colors cursor-pointer"
+                className="absolute right-3 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-neutral-200 dark:bg-neutral-700 hover:bg-neutral-300 dark:hover:bg-neutral-600 flex items-center justify-center transition-colors cursor-pointer"
               >
-                <X className="w-2.5 h-2.5 text-slate-500 dark:text-slate-300" />
+                <X className="w-3 h-3 text-neutral-600 dark:text-neutral-300" />
               </button>
             )}
           </div>
-        </div>
-      </div>
-
-        {/* Cell Filter selection (Auto-adjustable Multi-line Layout) */}
-        <div className="mb-6 flex flex-col sm:flex-row sm:items-start gap-3">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0 sm:mt-2.5">
-            Filter by Cell:
-          </span>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[11px] font-semibold text-neutral-400 mr-0.5 uppercase tracking-widest shrink-0">Filter by cell:</span>
             <button
               onClick={() => setSelectedCellFilter('All')}
-              className={`px-4 py-2.5 rounded-full text-xs font-bold tracking-tight transition-all cursor-pointer ${
-                selectedCellFilter === 'All'
-                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-sm'
-                  : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-850 text-slate-600 dark:text-white ring-1 ring-slate-200 dark:ring-slate-700'
-              }`}
-            >
-              All Cells
-            </button>
+              className={`px-4 py-2 rounded-full text-[11px] font-bold uppercase tracking-wide transition-all duration-200 cursor-pointer ${selectedCellFilter === 'All' ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border border-neutral-900' : 'bg-white dark:bg-neutral-900 text-neutral-400 dark:text-neutral-500 border border-neutral-200 dark:border-neutral-700 hover:border-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200'}`}
+            >All Cells</button>
             {cells.map((cell) => (
               <button
                 key={cell.ID}
                 onClick={() => setSelectedCellFilter(String(cell.ID))}
-                className={`px-4 py-2.5 rounded-full text-xs font-bold tracking-tight transition-all cursor-pointer ${
-                  selectedCellFilter === String(cell.ID)
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-sm'
-                    : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-850 text-slate-600 dark:text-white ring-1 ring-slate-200 dark:ring-slate-700'
-                }`}
-              >
-                {cell.NAME}
-              </button>
+                className={`px-4 py-2 rounded-full text-[11px] font-bold uppercase tracking-wide transition-all duration-200 cursor-pointer ${selectedCellFilter === String(cell.ID) ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border border-neutral-900' : 'bg-white dark:bg-neutral-900 text-neutral-400 dark:text-neutral-500 border border-neutral-200 dark:border-neutral-700 hover:border-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200'}`}
+              >{cell.NAME}</button>
             ))}
           </div>
         </div>
 
-        {/* Status Summary Bar */}
-        <div className="flex justify-end mb-3 px-1">
-          <span className="ml-auto text-[10px] font-semibold text-slate-400 dark:text-slate-550 uppercase tracking-wider">
-            {filteredOperations.length} / {operations.length} stations
-          </span>
-        </div>
+        {/* Main grid: Structure Node (izquierda) | Chart + Problemas (derecha) */}
+        <div className="grid grid-cols-1 lg:grid-cols-[3fr_2fr] gap-5 items-stretch">
 
-        {/* VIEW: Hierarchical Tree — grouped by Cell */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-          <div className="overflow-x-auto overflow-y-auto max-h-150">
-            <table className="w-full text-left border-collapse">
-              <thead className="sticky top-0 z-10">
-                <tr className="bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-sm border-b-2 border-slate-200 dark:border-slate-700">
-                  <th className="px-4 py-3 text-[9px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-widest min-w-56">Structure Node</th>
-                  <th className="px-4 py-3 text-[9px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-widest">Station ID</th>
-                  <th className="px-4 py-3 text-[9px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-widest">OP</th>
-                  <th className="px-4 py-3 text-[9px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-widest">Assembly</th>
-                  <th className="px-4 py-3 text-[9px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-widest">Mapped</th>
-                  <th className="px-4 py-3 text-[9px] font-extrabold text-slate-400 dark:text-slate-500 uppercase tracking-widest">Status</th>
-                  <th className="px-4 py-3 w-24"></th>
-                </tr>
-              </thead>
-              <tbody className="text-xs text-slate-700 dark:text-slate-300">
-                {filteredOperations.length > 0 ? (() => {
-                  const activeCells = cells.filter(c =>
-                    filteredOperations.some(op => {
-                      const g = groups.find(gr => gr.id === op.id_GROUP);
-                      return g?.id_CELL === c.ID;
-                    })
-                  );
-                  return activeCells.map(cell => {
-                    const cellOps = filteredOperations.filter(op => {
-                      const g = groups.find(gr => gr.id === op.id_GROUP);
-                      return g?.id_CELL === cell.ID;
-                    });
-                    const isCollapsed = collapsedCells.has(cell.ID);
-                    return (
-                      <React.Fragment key={cell.ID}>
-                        {/* Cell group header row */}
-                        <tr
-                          onClick={() => toggleCell(cell.ID)}
-                          className="bg-slate-50 dark:bg-slate-800/60 cursor-pointer select-none hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        >
-                          <td colSpan={7} className="px-4 py-2.5">
-                            <div className="flex items-center gap-2">
-                              {isCollapsed
-                                ? <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                : <ChevronDown className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                              }
-                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200">{cell.NAME}</span>
-                              <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 bg-white dark:bg-slate-700 px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-600 ml-1">
-                                {cellOps.length} station{cellOps.length !== 1 ? 's' : ''}
-                              </span>
-                            </div>
-                          </td>
-                        </tr>
-                        {/* Station rows */}
-                        {!isCollapsed && cellOps.map((op) => {
-                          const parentGroup = groups.find(g => g.id === op.id_GROUP);
-                          const isSelected = selectedOp?.ID === op.ID;
-                          return (
-                            <tr
-                              key={op.ID}
-                              onClick={() => { setSelectedOp(op); setSelectedFromTree(true); }}
-                              className={`group cursor-pointer transition-colors border-b border-slate-50 dark:border-slate-800/60 last:border-0 ${
-                                isSelected
-                                  ? 'bg-sky-50/70 dark:bg-sky-900/20'
-                                  : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                              }`}
-                            >
-                              {/* Structure Node */}
-                              <td className={`px-4 py-3 transition-all ${
-                                isSelected ? 'border-l-[3px] border-l-sky-500 pl-3.5' : 'border-l-[3px] border-l-transparent'
-                              }`}>
-                                <div className="flex items-center gap-2.5">
-                                  <div className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
-                                    isSelected ? 'bg-sky-100 dark:bg-sky-900/40' : 'bg-slate-100 dark:bg-slate-800'
-                                  }`}>
-                                    <Cpu className={`w-3.5 h-3.5 ${isSelected ? 'text-sky-500' : 'text-slate-400 dark:text-slate-500'}`} />
-                                  </div>
-                                  <div>
-                                    <span className="font-bold text-slate-900 dark:text-slate-100 block leading-tight">{op.StationName}</span>
-                                    <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                                      {parentGroup?.Description || 'UNKNOWN GROUP'}
-                                    </span>
-                                  </div>
-                                </div>
-                              </td>
-                              {/* Station ID */}
-                              <td className="px-4 py-3">
-                                <span className="font-mono font-bold text-[11px] text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-lg">
-                                  {op.StationID}
-                                </span>
-                              </td>
-                              {/* OP Code */}
-                              <td className="px-4 py-3">
-                                <span className="bg-[#0B192C]/8 dark:bg-white/8 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-2.5 py-1 rounded-lg font-mono text-[10px] font-bold">
-                                  OP {op.StationOP}
-                                </span>
-                              </td>
-                              {/* Assembly */}
-                              <td className="px-4 py-3">
-                                {parentGroup?.AssemblyName ? (
-                                  <span className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/50 px-2.5 py-1 rounded-lg">
-                                    {parentGroup.AssemblyName}
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] text-slate-300 dark:text-slate-600">—</span>
-                                )}
-                              </td>
-                              {/* Mapped */}
-                              <td className="px-4 py-3">
-                                {mappedGroupIds.has(parentGroup?.id ?? -1) ? (
-                                  <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                    Mapped
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] font-bold text-slate-300 dark:text-slate-600">—</span>
-                                )}
-                              </td>
-                              {/* Status */}
-                              <td className="px-4 py-3">
-                                <div className="flex flex-wrap gap-1">
-                                  {op.Deleted === 0 ? (
-                                    <span className="flex items-center gap-1 text-[9px] bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 rounded-full font-extrabold">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
-                                      ONLINE
-                                    </span>
-                                  ) : (
-                                    <span className="text-[9px] bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 px-2 py-0.5 rounded-full font-extrabold">
-                                      DELETED
-                                    </span>
-                                  )}
-                                  {op.DoNotMove === 1 && (
-                                    <span className="flex items-center gap-1 text-[9px] bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-900/50 text-amber-700 dark:text-amber-400 px-2 py-0.5 rounded-full font-extrabold">
-                                      <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                                      SAFETY
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              {/* Quick actions — 3 dots dropdown */}
-                              <td className="px-3 py-3">
-                                <div className={`flex items-center justify-end transition-opacity ${openDropdownOpId === op.ID ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
-                                  <div className="relative">
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setOpenDropdownOpId(openDropdownOpId === op.ID ? null : op.ID);
-                                      }}
-                                      className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition-colors cursor-pointer"
-                                    >
-                                      <MoreVertical className="w-4 h-4" />
-                                    </button>
-                                    {openDropdownOpId === op.ID && (
-                                      <>
-                                        {/* Click outside backdrop to close */}
-                                        <div className="fixed inset-0 z-30" onClick={(e) => { e.stopPropagation(); setOpenDropdownOpId(null); }} />
-                                        <div className="absolute right-0 mt-1 w-36 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-lg py-1 z-40 animate-in fade-in slide-in-from-top-1 duration-100">
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setOpenDropdownOpId(null);
-                                              onRunParse(op);
-                                            }}
-                                            className="w-full flex items-center gap-2 px-3 py-2 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors text-left cursor-pointer"
-                                          >
-                                            <PlayCircle className="w-3.5 h-3.5 text-sky-600" />
-                                            Run Parse
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setOpenDropdownOpId(null);
-                                              mappedGroupIds.has(parentGroup?.id ?? -1) ? onEditMapping(op) : onStartMapping(op);
-                                            }}
-                                            className="w-full flex items-center gap-2 px-3 py-2 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors text-left cursor-pointer"
-                                          >
-                                            <GitMerge className="w-3.5 h-3.5 text-slate-900 dark:text-sky-400" />
-                                            {mappedGroupIds.has(parentGroup?.id ?? -1) ? 'Edit Mapping' : 'Map Group'}
-                                          </button>
-                                        </div>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </React.Fragment>
-                    );
-                  });
-                })() : (
-                  <tr>
-                    <td colSpan={7} className="py-20 text-center">
-                      <div className="flex flex-col items-center gap-3 opacity-60">
-                        <svg width="64" height="64" viewBox="0 0 64 64" fill="none" className="text-slate-300 dark:text-slate-700">
-                          <rect x="8" y="16" width="48" height="36" rx="6" stroke="currentColor" strokeWidth="2" fill="none"/>
-                          <path d="M8 24h48" stroke="currentColor" strokeWidth="2"/>
-                          <path d="M20 32h8M20 40h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/>
-                          <circle cx="48" cy="38" r="8" fill="white" className="dark:fill-slate-900"/>
-                          <path d="M44 38h8M48 34v8" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round"/>
-                        </svg>
-                        <p className="text-sm font-bold text-slate-400 dark:text-slate-500">No matching records</p>
-                        <p className="text-xs text-slate-300 dark:text-slate-600 max-w-50">Try adjusting your search term or cell filter</p>
+          {/* LEFT: Activity Panel */}
+          <div>
+            <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 h-full flex flex-col overflow-hidden">
+              <div className="flex items-start justify-between gap-3 p-5 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-lg bg-neutral-900 dark:bg-neutral-700 flex items-center justify-center">
+                    <Cpu className="w-4 h-4 text-white" />
+                  </div>
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-neutral-900 dark:text-neutral-100 leading-tight">Structure Node</h2>
+                    <p className="text-[12px] text-neutral-400 leading-tight">{filteredOperations.length} / {operations.length} stations mapped</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-[12px] font-medium text-neutral-600 dark:text-neutral-300 hover:border-neutral-300 transition-colors cursor-pointer">
+                    {selectedCellFilter === 'All' ? 'All Cells' : (cells.find(c => String(c.ID) === selectedCellFilter)?.NAME ?? 'All Cells')}
+                    <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
+                  </button>
+                  <button className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-[12px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer">
+                    View All <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer">
+                    <MoreVertical className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Stations table */}
+              <div className="overflow-x-auto overflow-y-auto flex-1" style={{ maxHeight: '26rem' }}>
+                <StationsTable
+                  filteredOperations={filteredOperations}
+                  cells={cells}
+                  groups={groups}
+                  mappedGroupIds={mappedGroupIds}
+                  selectedOp={selectedOp}
+                  onSelectOp={(op, fromTree) => { setSelectedOp(op); setSelectedFromTree(fromTree); }}
+                  collapsedCells={collapsedCells}
+                  onToggleCell={toggleCell}
+                  openDropdownOpId={openDropdownOpId}
+                  onSetDropdownOpId={setOpenDropdownOpId}
+                  onRunParse={onRunParse}
+                  onStartMapping={onStartMapping}
+                  onEditMapping={onEditMapping}
+                  showActions={true}
+                />
+              </div>
+
+              {/* Buffer + Team */}
+              <div className="border-t border-neutral-100 dark:border-neutral-800 p-5 shrink-0">
+                <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="text-neutral-400">Next maintenance window</span>
+                    <span className="font-semibold text-neutral-700 dark:text-neutral-300">2026.08.06 · 22:00</span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-neutral-400">Team</span>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                  <div>
+                    <h3 className="text-[17px] font-semibold text-neutral-900 dark:text-neutral-100 leading-snug">Buffer table transit</h3>
+                    <div className="mt-4">
+                      <div className="flex h-2.5 rounded-full overflow-hidden bg-neutral-100 dark:bg-neutral-800">
+                        <div className="bg-[#34a853]" style={{ width: '55%' }} />
+                        <div className="bg-[#4285f4]" style={{ width: '20%' }} />
+                        <div className="bg-neutral-300 dark:bg-neutral-600" style={{ width: '25%' }} />
                       </div>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-2.5">
+                        {[
+                          { label: 'Total de datos',           pct: 55, dot: 'bg-[#34a853]' },
+                          { label: 'Total de datos con error', pct: 20, dot: 'bg-[#4285f4]' },
+                          { label: 'Total sin error',          pct: 25, dot: 'bg-neutral-300' },
+                        ].map((p) => (
+                          <span key={p.label} className="flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                            <span className={`w-2 h-2 rounded-full ${p.dot}`} />
+                            {p.label} <span className="font-semibold text-neutral-700 dark:text-neutral-200">{p.pct}%</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="mt-4">
+                      <p className="text-[26px] font-semibold text-neutral-900 dark:text-neutral-100 tracking-tight leading-none">12,450</p>
+                      <p className="text-[12px] text-neutral-400 mt-1.5">Traceability records</p>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    {plantUsers.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center py-5 text-center gap-1">
+                        <Users className="w-7 h-7 text-neutral-300 dark:text-neutral-600" />
+                        <p className="text-[11px] text-neutral-400">Sin usuarios registrados</p>
+                      </div>
+                    ) : plantUsers.map((m) => (
+                      <div key={m.id} className="flex items-center gap-3 p-2 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors">
+                        {m.photo_base64 ? (
+                          <img src={m.photo_base64} alt={m.full_name} className="w-9 h-9 rounded-full object-cover shrink-0 border border-neutral-200 dark:border-neutral-700" />
+                        ) : (
+                          <div className="w-9 h-9 rounded-full bg-[#e8f0fe] dark:bg-[#1a73e8]/20 flex items-center justify-center shrink-0">
+                            <Users className="w-4 h-4 text-[#1a73e8]" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[12px] font-semibold text-neutral-800 dark:text-neutral-200 truncate leading-tight">{m.full_name}</p>
+                          <p className="text-[11px] text-neutral-400 truncate leading-tight">{m.email}</p>
+                        </div>
+                        <span className="text-[10px] font-semibold text-[#1a73e8] dark:text-[#669df6] bg-[#e8f0fe] dark:bg-[#1a73e8]/10 px-2 py-0.5 rounded-full shrink-0 truncate max-w-20">{m.position}</span>
+                        <button
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-700 transition-colors shrink-0 cursor-pointer"
+                          onClick={() => { window.location.href = `mailto:${m.email}`; }}
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* RIGHT: Chart + Top Problemas */}
+          <div className="flex flex-col gap-5">
+
+          {/* Chart — Transacciones en SQL */}
+          {(() => {
+            const today = new Date();
+            const fmtShort = (d: Date) => `${d.getDate()}/${d.getMonth()+1}`;
+            const fmtLong  = (d: Date) => d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' });
+            const fmtTip   = (d: Date) => d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+            const days = chartRange === '7D' ? 7 : chartRange === '30D' ? 30 : 15;
+            const dateFrom = new Date(today); dateFrom.setDate(today.getDate() - (days - 1));
+            const xLabels   = Array.from({ length: days }, (_, i) => { const d = new Date(dateFrom); d.setDate(dateFrom.getDate() + i); return fmtShort(d); });
+            const tipLabels = Array.from({ length: days }, (_, i) => { const d = new Date(dateFrom); d.setDate(dateFrom.getDate() + i); return fmtTip(d); });
+            const allVals: Record<string, number[]> = {
+              '7D':  [150, 175, 205, 182, 212, 248, 230],
+              '15D': [150, 118, 142, 128, 172, 205, 182, 160, 212, 248, 285, 238, 218, 236, 230],
+              '30D': [120, 135, 115, 142, 158, 172, 155, 185, 172, 160, 148, 182, 205, 195, 220, 210, 195, 238, 230, 215, 178, 192, 148, 260, 238, 250, 265, 245, 238, 230],
+            };
+            const vals = allVals[chartRange];
+            const W = 560, H = 210;
+            const mL = 42, mB = 36, mT = 10, mR = 10;
+            const cW = W - mL - mR, cH = H - mT - mB;
+            const vMin = 0, vMax = 300;
+            const toX = (i: number) => mL + (i / (vals.length - 1)) * cW;
+            const toY = (v: number) => mT + cH - ((v - vMin) / (vMax - vMin)) * cH;
+            const pts: [number,number][] = vals.map((v, i) => [toX(i), toY(v)]);
+            const yTicks = [50, 100, 150, 200, 250, 300];
+            const smooth = (p: [number,number][]) => {
+              let d = `M ${p[0][0]},${p[0][1]}`;
+              for (let i = 0; i < p.length - 1; i++) {
+                const p0 = p[Math.max(0, i-1)], p1 = p[i], p2 = p[i+1], p3 = p[Math.min(p.length-1, i+2)];
+                const cp1x = p1[0] + (p2[0] - p0[0]) / 6, cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+                const cp2x = p2[0] - (p3[0] - p1[0]) / 6, cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+                d += ` C ${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+              }
+              return d;
+            };
+            const smoothArea = (p: [number,number][]) =>
+              smooth(p) + ` L ${p[p.length-1][0]},${mT+cH} L ${p[0][0]},${mT+cH} Z`;
+            const labelStep = days <= 7 ? 1 : days <= 15 ? 2 : 4;
+            return (
+              <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl flex flex-col p-6">
+
+                {/* Header */}
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-[15px] font-semibold text-neutral-800 dark:text-neutral-100">Transacciones en SQL</h3>
+                    <p className="text-[12px] text-neutral-400 mt-0.5">Tendencia de estaciones activas</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex gap-0.5 bg-neutral-100 dark:bg-neutral-800 rounded-lg p-0.5">
+                      {(['7D','15D','30D'] as const).map(r => (
+                        <button key={r} type="button"
+                          onClick={() => setChartRange(r)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${r === chartRange ? 'bg-red-600 text-white shadow-sm' : 'text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-200'}`}>
+                          {r}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5 border border-neutral-200 dark:border-neutral-700 rounded-lg px-2.5 py-1.5 bg-white dark:bg-neutral-800 cursor-pointer select-none">
+                      <Calendar className="w-3.5 h-3.5 text-neutral-400 shrink-0"/>
+                      <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap">{fmtLong(dateFrom)} – {fmtLong(today)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* KPI */}
+                <div className="mt-3 flex items-end gap-2">
+                  <p className="text-[36px] font-semibold text-neutral-900 dark:text-neutral-100 tabular-nums leading-none tracking-tight">{vals[0]}</p>
+                  <span className="flex items-center gap-1 text-[13px] font-semibold text-teal-500 mb-1">
+                    <TrendingUp className="w-4 h-4" />+12%
+                  </span>
+                </div>
+
+                {/* Chart */}
+                <div className="mt-4" onMouseLeave={() => setSpHoverIdx(null)}>
+                  <svg
+                    width="100%"
+                    viewBox={`0 0 ${W} ${H}`}
+                    style={{ cursor: 'crosshair', display: 'block', aspectRatio: `${W}/${H}` }}
+                    onMouseMove={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const svgX = ((e.clientX - rect.left) / rect.width) * W;
+                      const idx = Math.max(0, Math.min(vals.length - 1, Math.round((svgX - mL) / cW * (vals.length - 1))));
+                      setSpHoverIdx(idx);
+                    }}
+                  >
+                    <defs>
+                      <linearGradient id="txArea" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#2dd4bf" stopOpacity="0.35"/>
+                        <stop offset="100%" stopColor="#2dd4bf" stopOpacity="0.03"/>
+                      </linearGradient>
+                      <linearGradient id="txLine" x1={mL} y1="0" x2={W - mR} y2="0" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#22d3ee"/>
+                        <stop offset="100%" stopColor="#0d9488"/>
+                      </linearGradient>
+                    </defs>
+
+                    {/* Y grid lines */}
+                    {yTicks.map(t => (
+                      <g key={t}>
+                        <line x1={mL} y1={toY(t)} x2={W-mR} y2={toY(t)} stroke="#f1f5f9" strokeWidth="1"/>
+                        <text x={mL-6} y={toY(t)+3.5} textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui,sans-serif">{t}</text>
+                      </g>
+                    ))}
+
+                    {/* X baseline */}
+                    <line x1={mL} y1={mT+cH} x2={W-mR} y2={mT+cH} stroke="#e2e8f0" strokeWidth="0.8"/>
+
+                    {/* Area fill */}
+                    <path d={smoothArea(pts)} fill="url(#txArea)"/>
+
+                    {/* Gradient stroke line */}
+                    <path d={smooth(pts)} fill="none" stroke="url(#txLine)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
+
+                    {/* Hover interaction */}
+                    {spHoverIdx !== null && (() => {
+                      const tx = pts[spHoverIdx][0], ty = pts[spHoverIdx][1];
+                      const tw = 118, th = 52;
+                      const ttx = Math.max(mL + tw/2 + 4, Math.min(W - mR - tw/2 - 4, tx));
+                      const tty = mT + 4;
+                      return (
+                        <g pointerEvents="none">
+                          <line x1={tx} y1={mT} x2={tx} y2={mT+cH} stroke="#2dd4bf" strokeWidth="1" strokeDasharray="4 3" opacity="0.65"/>
+                          <circle cx={tx} cy={ty} r="5" fill="#0d9488" stroke="white" strokeWidth="2.5"/>
+                          <rect x={ttx - tw/2} y={tty} width={tw} height={th} rx="8" fill="#0f172a" fillOpacity="0.92"/>
+                          <text x={ttx} y={tty+15} textAnchor="middle" fontSize="9" fill="#94a3b8" fontFamily="system-ui,sans-serif">{tipLabels[spHoverIdx]}</text>
+                          <text x={ttx} y={tty+31} textAnchor="middle" fontSize="13" fontWeight="700" fill="white" fontFamily="system-ui,sans-serif">{vals[spHoverIdx]}</text>
+                          <text x={ttx} y={tty+45} textAnchor="middle" fontSize="8.5" fill="#94a3b8" fontFamily="system-ui,sans-serif">transacciones</text>
+                        </g>
+                      );
+                    })()}
+
+                    {/* X axis labels */}
+                    {xLabels.map((lbl, i) => i % labelStep === 0 && (
+                      <text key={i} x={toX(i)} y={mT+cH+18} textAnchor="middle" fontSize="9" fill="#94a3b8" fontFamily="system-ui,sans-serif">{lbl}</text>
+                    ))}
+
+                    {/* Fecha */}
+                    <text x={mL + cW/2} y={H-1} textAnchor="middle" fontSize="8" fill="#94a3b8" fontFamily="system-ui,sans-serif">Fecha</text>
+                  </svg>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* RIGHT: Top Problems */}
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5" style={{ minHeight: 320 }}>
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-[15px] font-semibold text-neutral-800 dark:text-neutral-100">Top Problemas</h3>
+                <p className="text-[12px] text-neutral-400 mt-0.5">Operaciones con alertas activas</p>
+              </div>
+              <button type="button" className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 cursor-pointer p-0.5">
+                <MoreVertical className="w-4 h-4" />
+              </button>
+            </div>
+            {(() => {
+              const ftqNullCount = operations.filter(o => o.FTQ_DATA_Result === null).length;
+              const uttNullCount = operations.filter(o => o.FTQ_DATA_UTT === null).length;
+              const gblue = ['bg-[#e8f0fe]','bg-[#d2e3fc]','bg-[#669df6]','bg-[#4285f4]','bg-[#1a73e8]','bg-[#1967d2]'];
+              const problems = [
+                { label: 'Do Not Move',    count: safetyCount,  shades: gblue },
+                { label: 'FTQ sin config', count: ftqNullCount, shades: gblue },
+                { label: 'Eliminadas',     count: deletedCount, shades: gblue },
+                { label: 'UTT sin config', count: uttNullCount, shades: gblue },
+              ];
+              const maxCount = Math.max(...problems.map(p => p.count), 1);
+              const TILES = 6;
+              return (
+                <div className="mt-5 flex flex-col gap-4">
+                  {problems.map(({ label, count, shades }) => {
+                    const filled = Math.max(count > 0 ? 1 : 0, Math.round((count / maxCount) * TILES));
+                    return (
+                      <div key={label} className="flex items-center gap-3">
+                        <span className="text-[12px] font-medium text-neutral-500 dark:text-neutral-400 w-24 shrink-0 leading-tight">{label}</span>
+                        <div className="flex gap-0.5 flex-1">
+                          {Array.from({ length: TILES }, (_, i) => (
+                            <div key={i} className={`h-6 flex-1 rounded-md ${i < filled ? shades[i] : 'bg-neutral-100 dark:bg-neutral-800'}`} />
+                          ))}
+                        </div>
+                        <span className="text-[13px] font-semibold text-neutral-800 dark:text-neutral-100 w-6 text-right tabular-nums">{count}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
           </div>
         </div>
 
         {/* VIEW: 3D Model Shared Folders Section */}
-        <div className="mt-8 pt-6 border-t border-slate-205 dark:border-slate-800">
+        <div className="pt-5 border-t border-neutral-200 dark:border-neutral-800">
           <div className="flex items-center justify-between mb-6">
             <div>
-              <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                <Folder className="w-4.5 h-4.5 text-slate-400 dark:text-slate-550 animate-pulse" />
+              <h3 className="text-[15px] font-semibold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
+                <Folder className="w-4 h-4 text-neutral-400 animate-pulse" />
                 Shared Folders
               </h3>
-              <p className="text-[11px] text-slate-400 font-semibold mt-1">
+              <p className="text-[12px] text-neutral-400 font-medium mt-1">
                 Manage 3D CAD meshes, layouts, and active tooling files associated with production cells.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setIsCreateFolderOpen(true)}
-              className="bg-slate-900 hover:bg-black dark:bg-slate-950 dark:hover:bg-black text-white rounded-xl px-4 py-2 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
+              className="bg-[#4285f4] hover:bg-[#1a73e8] text-white rounded-xl px-4 py-2 text-xs font-semibold transition-all active:scale-95 shadow-sm flex items-center gap-1.5 cursor-pointer"
             >
               <FolderPlus className="w-3.5 h-3.5" />
               Create Folder
@@ -812,41 +787,41 @@ export default function Dashboard({
         </div>
 
         {/* DATABASE CATALOGS SECTION (Cells & Assembly Components) */}
-        <div className="pt-6 border-t border-slate-100">
+        <div className="pt-5 border-t border-neutral-100 dark:border-neutral-800">
           <div className="mb-4">
-            <h3 className="text-xs font-semibold text-slate-800 uppercase tracking-wider flex items-center gap-2">
-              <Database className="w-4.5 h-4.5 text-indigo-600 animate-pulse" />
+            <h3 className="text-[15px] font-semibold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
+              <Database className="w-4 h-4 text-[#1a73e8] animate-pulse" />
               System Base Catalogs (Cells and Components)
             </h3>
-            <p className="text-[11px] text-slate-400 font-semibold mt-1">
+            <p className="text-[12px] text-neutral-400 font-medium mt-1">
               List of physical cells and assembly components configured in the industrial database.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                <span className="text-[11px] font-semibold text-slate-800 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-sky-500 animate-ping"></span>
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
+                <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-200 uppercase tracking-wider flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-[#1a73e8] animate-ping"></span>
                   Manufacturing Cells ({cells.length})
                 </span>
-                <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 bg-slate-50 dark:bg-slate-950 px-2 py-0.5 rounded-full font-mono">
+                <span className="text-[9px] font-semibold text-neutral-400 bg-neutral-50 dark:bg-neutral-950 px-2 py-0.5 rounded font-mono">
                   [TA_LINE_CELL]
                 </span>
               </div>
-              
+
               <div className="space-y-2 max-h-55 overflow-y-auto pr-1">
                 {cells.map(cell => (
                   <div
                     key={cell.ID}
-                    className="bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800/45 rounded-xl p-3 flex items-center gap-3.5 transition-colors cursor-pointer"
+                    className="bg-white dark:bg-neutral-900 border border-neutral-200/60 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/45 rounded-xl p-3 flex items-center gap-3.5 transition-colors cursor-pointer"
                   >
-                    <div className="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/30 flex items-center justify-center shrink-0">
-                      <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400 font-mono">#{cell.ID}</span>
+                    <div className="w-7 h-7 rounded-lg bg-[#e8f0fe] flex items-center justify-center shrink-0">
+                      <span className="text-[10px] font-semibold text-[#1a73e8] font-mono">#{cell.ID}</span>
                     </div>
                     <div className="truncate flex-1">
-                      <span className="font-bold text-[11px] block text-slate-850 dark:text-white truncate leading-tight">{cell.NAME}</span>
-                      <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest block mt-0.5 font-mono">Cell ID</span>
+                      <span className="font-semibold text-[11px] block text-neutral-800 dark:text-neutral-100 truncate leading-tight">{cell.NAME}</span>
+                      <span className="text-[9px] font-medium text-neutral-400 uppercase tracking-widest block mt-0.5 font-mono">Cell ID</span>
                     </div>
                   </div>
                 ))}
@@ -854,13 +829,13 @@ export default function Dashboard({
             </div>
 
             {/* Components Panel */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-205 uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-indigo-500"></span>
+            <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
+                <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-200 uppercase tracking-wider flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-[#34a853]"></span>
                   Assembly Components ({assemblies.length})
                 </span>
-                <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 bg-slate-50 dark:bg-slate-950 px-2 py-0.5 rounded-full font-mono">
+                <span className="text-[9px] font-semibold text-neutral-400 bg-neutral-50 dark:bg-neutral-950 px-2 py-0.5 rounded font-mono">
                   [TA_ASSEMBLY_DEF]
                 </span>
               </div>
@@ -869,23 +844,23 @@ export default function Dashboard({
                 {assemblies.map(asm => (
                   <div
                     key={asm.id}
-                    className="bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800/45 rounded-xl p-3 flex items-center justify-between gap-4 transition-colors cursor-pointer"
+                    className="bg-white dark:bg-neutral-900 border border-neutral-200/60 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/45 rounded-xl p-3 flex items-center justify-between gap-4 transition-colors cursor-pointer"
                   >
                     <div className="flex items-center gap-3.5 truncate">
-                      <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/30 flex items-center justify-center shrink-0">
-                        <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 font-mono">ID {asm.id}</span>
+                      <div className="w-7 h-7 rounded-lg bg-[#e6f4ea] flex items-center justify-center shrink-0">
+                        <span className="text-[10px] font-semibold text-[#1e8e3e] font-mono">ID {asm.id}</span>
                       </div>
                       <div className="truncate">
-                        <span className="font-bold text-[11px] block text-slate-855 dark:text-slate-100 truncate leading-tight">{asm.Name}</span>
-                        <span className="text-[9px] font-semibold text-slate-400 dark:text-slate-500 truncate block mt-0.5">{asm.Description || 'No description'}</span>
+                        <span className="font-semibold text-[11px] block text-neutral-800 dark:text-neutral-100 truncate leading-tight">{asm.Name}</span>
+                        <span className="text-[9px] font-medium text-neutral-400 truncate block mt-0.5">{asm.Description || 'No description'}</span>
                       </div>
                     </div>
 
-                    <div className="text-right shrink-0 flex flex-col gap-1 text-[9px] font-bold">
-                      <span className="bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full border border-slate-200/10">
+                    <div className="text-right shrink-0 flex flex-col gap-1 text-[9px] font-semibold">
+                      <span className="bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 px-2 py-0.5 rounded font-mono">
                         Parent: {asm.Parent || 'NONE'}
                       </span>
-                      <span className="bg-indigo-50/80 dark:bg-indigo-950/30 text-indigo-600 dark:text-indigo-400 px-2 py-0.5 rounded-full border border-indigo-100/50 dark:border-indigo-900/30">
+                      <span className="bg-[#e8f0fe] text-[#1a73e8] px-2 py-0.5 rounded font-mono">
                         Serial Len: {asm.SerialLength !== null ? asm.SerialLength : 'ANY'}
                       </span>
                     </div>
@@ -920,19 +895,19 @@ export default function Dashboard({
             animate={{ opacity: 1, x: 0, scale: 1 }}
             exit={{ opacity: 0, x: 40, scale: 0.97 }}
             transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-            className="fixed right-5 top-1/2 -translate-y-1/2 h-[88vh] max-h-195 w-full max-w-md z-61 bg-white dark:bg-slate-950 shadow-2xl rounded-3xl flex flex-col overflow-hidden"
+            className="fixed right-5 top-1/2 -translate-y-1/2 h-[88vh] max-h-195 w-full max-w-md z-61 bg-white dark:bg-neutral-950 shadow-2xl rounded-3xl flex flex-col overflow-hidden"
           >
             {/* Modal Header */}
-            <div className="flex items-start justify-between px-7 pt-7 pb-5 border-b border-slate-100 dark:border-slate-800 shrink-0">
+            <div className="flex items-start justify-between px-7 pt-7 pb-5 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
               <div className="flex items-center gap-3.5">
-                <div className="w-10 h-10 rounded-2xl bg-sky-100 dark:bg-sky-900/30 flex items-center justify-center shrink-0">
-                  <Cpu className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+                <div className="w-10 h-10 rounded-2xl bg-[#e8f0fe] dark:bg-[#1a73e8]/20 flex items-center justify-center shrink-0">
+                  <Cpu className="w-5 h-5 text-[#1a73e8]" />
                 </div>
                 <div>
-                  <h2 className="text-lg font-black tracking-tight text-slate-900 dark:text-slate-50 leading-tight">
+                  <h2 className="text-lg font-semibold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight">
                     {selectedOp.StationName}
                   </h2>
-                  <p className="text-[11px] text-slate-400 dark:text-slate-500 font-medium mt-0.5">
+                  <p className="text-[11px] text-neutral-400 font-medium mt-0.5">
                     Station specs &amp; configuration
                   </p>
                 </div>
@@ -940,7 +915,7 @@ export default function Dashboard({
               <button
                 type="button"
                 onClick={() => setSelectedFromTree(false)}
-                className="text-[11px] font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-3 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ml-3"
+                className="text-[11px] font-medium text-neutral-500 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 px-3 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ml-3"
               >
                 Close
               </button>
@@ -951,50 +926,50 @@ export default function Dashboard({
 
               {/* Identity row */}
               <div className="grid grid-cols-3 gap-3">
-                <div className="bg-slate-50 dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-100 dark:border-slate-800">
-                  <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 block mb-1">Station ID</span>
-                  <span className="font-mono font-bold text-[11px] text-slate-800 dark:text-slate-100">{selectedOp.StationID}</span>
+                <div className="bg-neutral-50 dark:bg-neutral-900 rounded-2xl p-3.5 border border-neutral-100 dark:border-neutral-800">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block mb-1">Station ID</span>
+                  <span className="font-mono text-[11px] text-neutral-800 dark:text-neutral-100">{selectedOp.StationID}</span>
                 </div>
-                <div className="bg-slate-50 dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-100 dark:border-slate-800">
-                  <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 block mb-1">OP Code</span>
-                  <span className="font-mono font-bold text-[11px] text-slate-800 dark:text-slate-100">OP {selectedOp.StationOP}</span>
+                <div className="bg-neutral-50 dark:bg-neutral-900 rounded-2xl p-3.5 border border-neutral-100 dark:border-neutral-800">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block mb-1">OP Code</span>
+                  <span className="font-mono text-[11px] text-neutral-800 dark:text-neutral-100">OP {selectedOp.StationOP}</span>
                 </div>
-                <div className="bg-slate-50 dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-100 dark:border-slate-800">
-                  <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 block mb-1">Status</span>
+                <div className="bg-neutral-50 dark:bg-neutral-900 rounded-2xl p-3.5 border border-neutral-100 dark:border-neutral-800">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block mb-1">Status</span>
                   {selectedOp.Deleted === 0 ? (
-                    <span className="flex items-center gap-1 text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>Online
+                    <span className="flex items-center gap-1 text-[11px] font-semibold text-[#1e8e3e]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#34a853] animate-pulse"></span>Online
                     </span>
                   ) : (
-                    <span className="text-[10px] font-extrabold text-rose-500">Deleted</span>
+                    <span className="text-[11px] font-semibold text-rose-500">Deleted</span>
                   )}
                 </div>
               </div>
 
               {/* Hierarchy Paths */}
               <div>
-                <h3 className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 mb-3">Relational Hierarchy</h3>
+                <h3 className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400 mb-3">Relational Hierarchy</h3>
                 <div className="space-y-2.5">
-                  <div className="flex justify-between items-center py-2.5 px-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800">
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Database container</span>
-                    <span className="font-mono font-bold text-[10px] text-slate-700 dark:text-slate-300">[{targetDb}].[dbo]</span>
+                  <div className="flex justify-between items-center py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+                    <span className="text-[11px] text-neutral-500 font-medium">Database container</span>
+                    <span className="font-mono text-[10px] text-neutral-700 dark:text-neutral-300">[{targetDb}].[dbo]</span>
                   </div>
-                  <div className="flex justify-between items-center py-2.5 px-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800">
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Operation group</span>
-                    <span className="font-mono font-bold text-[10px] text-indigo-600 dark:text-indigo-400">ID {selectedOp.id_GROUP}</span>
+                  <div className="flex justify-between items-center py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+                    <span className="text-[11px] text-neutral-500 font-medium">Operation group</span>
+                    <span className="font-mono text-[10px] text-[#1a73e8]">ID {selectedOp.id_GROUP}</span>
                   </div>
-                  <div className="flex justify-between items-center py-2.5 px-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800">
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Assembly def</span>
-                    <span className="font-mono font-bold text-[10px] text-slate-700 dark:text-slate-300">
+                  <div className="flex justify-between items-center py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+                    <span className="text-[11px] text-neutral-500 font-medium">Assembly def</span>
+                    <span className="font-mono text-[10px] text-neutral-700 dark:text-neutral-300">
                       {groups.find(g => g.id === selectedOp.id_GROUP)?.AssemblyName || 'T_BUSH'}
                     </span>
                   </div>
-                  <div className="flex justify-between items-center py-2.5 px-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800">
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Complex FTQ</span>
-                    <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${
+                  <div className="flex justify-between items-center py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+                    <span className="text-[11px] text-neutral-500 font-medium">Complex FTQ</span>
+                    <span className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full ${
                       selectedOp.Complex_FTQ === 1
-                        ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400 border border-sky-100 dark:border-sky-900/50'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                        ? 'bg-[#e8f0fe] text-[#1a73e8]'
+                        : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-500'
                     }`}>
                       {selectedOp.Complex_FTQ === 1 ? 'Enabled' : 'Disabled'}
                     </span>
@@ -1002,7 +977,7 @@ export default function Dashboard({
                   {selectedOp.DoNotMove === 1 && (
                     <div className="flex items-center gap-2 py-2.5 px-4 bg-amber-50 dark:bg-amber-950/20 rounded-xl border border-amber-100 dark:border-amber-900/40">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                      <span className="text-[11px] font-extrabold text-amber-700 dark:text-amber-400">Safety Lock — station is locked from movement</span>
+                      <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">Safety Lock — station is locked from movement</span>
                     </div>
                   )}
                 </div>
@@ -1015,36 +990,36 @@ export default function Dashboard({
                 const subComponents = assemblies.filter(asm => asm.Parent === activeAssembly?.Name);
                 return (
                   <div>
-                    <h3 className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 mb-3">Assembly Component</h3>
+                    <h3 className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400 mb-3">Assembly Component</h3>
                     {activeAssembly ? (
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between py-2.5 px-4 bg-indigo-50 dark:bg-indigo-950/20 rounded-xl border border-indigo-100 dark:border-indigo-900/40">
-                          <span className="font-mono font-bold text-[11px] text-indigo-700 dark:text-indigo-300">{activeAssembly.Name}</span>
-                          <span className="text-[10px] text-indigo-500 dark:text-indigo-400 truncate ml-2 max-w-36">{activeAssembly.Description || 'No description'}</span>
+                        <div className="flex items-center justify-between py-2.5 px-4 bg-[#e8f0fe] dark:bg-[#1a73e8]/10 rounded-xl border border-[#d2e3fc] dark:border-[#1a73e8]/20">
+                          <span className="font-mono text-[11px] text-[#1a73e8]">{activeAssembly.Name}</span>
+                          <span className="text-[10px] text-[#1a73e8]/70 truncate ml-2 max-w-36">{activeAssembly.Description || 'No description'}</span>
                         </div>
                         <div className="grid grid-cols-2 gap-2">
-                          <div className="py-2.5 px-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800">
-                            <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 block mb-1">Level</span>
-                            <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          <div className="py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block mb-1">Level</span>
+                            <span className="text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
                               {activeAssembly.Parent ? `Sub (${activeAssembly.Parent})` : 'Main Assembly'}
                             </span>
                           </div>
-                          <div className="py-2.5 px-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800">
-                            <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 block mb-1">Traceability</span>
-                            <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          <div className="py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block mb-1">Traceability</span>
+                            <span className="text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
                               {activeAssembly.MainSerial ? `Serial (${activeAssembly.SerialLength || 'Any'} dg)` : 'Lot/Group'}
                             </span>
                           </div>
                         </div>
                         {subComponents.length > 0 && (
                           <div className="space-y-1.5">
-                            <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 block px-1">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block px-1">
                               Child components ({subComponents.length})
                             </span>
                             {subComponents.map(sub => (
-                              <div key={sub.id} className="flex items-center justify-between py-2 px-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800">
-                                <span className="font-mono font-semibold text-[10px] text-indigo-600 dark:text-indigo-400">{sub.Name}</span>
-                                <span className="text-[10px] text-slate-400 dark:text-slate-500 truncate ml-2 max-w-36">{sub.Description}</span>
+                              <div key={sub.id} className="flex items-center justify-between py-2 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+                                <span className="font-mono text-[10px] text-[#1a73e8]">{sub.Name}</span>
+                                <span className="text-[10px] text-neutral-400 truncate ml-2 max-w-36">{sub.Description}</span>
                               </div>
                             ))}
                           </div>
@@ -1062,39 +1037,39 @@ export default function Dashboard({
 
               {/* Mapping Headers */}
               <div>
-                <h3 className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 mb-3 flex items-center gap-2">
+                <h3 className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400 mb-3 flex items-center gap-2">
                   <List className="w-3.5 h-3.5" />
                   Mapping Headers
                   {mappingHeaders.length > 0 && (
-                    <span className="ml-auto text-[9px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 px-2 py-0.5 rounded-full">
+                    <span className="ml-auto text-[10px] bg-neutral-100 dark:bg-neutral-800 text-neutral-500 px-2 py-0.5 rounded-full">
                       {mappingHeaders.length} cols
                     </span>
                   )}
                 </h3>
-                <div className="bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-100 dark:border-slate-800 px-4 py-2.5 font-mono text-[10px] text-slate-500 dark:text-slate-400 mb-2">
-                  [dbo].[TA_LINE_OPERATION_MAP] — id_GROUP = <span className="text-amber-600 dark:text-amber-400 font-bold">{selectedOp.id_GROUP}</span>
+                <div className="bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800 px-4 py-2.5 font-mono text-[10px] text-neutral-500 mb-2">
+                  [dbo].[TA_LINE_OPERATION_MAP] — id_GROUP = <span className="text-amber-600 dark:text-amber-400 font-semibold">{selectedOp.id_GROUP}</span>
                 </div>
                 {headersLoading ? (
                   <div className="flex items-center gap-2 py-2 px-1">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />
-                    <span className="text-[10px] text-slate-400 font-semibold">Loading…</span>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-neutral-400" />
+                    <span className="text-[10px] text-neutral-400 font-medium">Loading…</span>
                   </div>
                 ) : headersError ? (
                   <div className="bg-rose-50 dark:bg-rose-950/20 border border-rose-100 dark:border-rose-900/40 rounded-xl p-3">
-                    <p className="text-[9px] font-bold text-rose-500">Error loading headers</p>
-                    <p className="text-[9px] text-rose-400 mt-0.5 font-mono break-all">{headersError}</p>
+                    <p className="text-[10px] font-semibold text-rose-500">Error loading headers</p>
+                    <p className="text-[10px] text-rose-400 mt-0.5 font-mono break-all">{headersError}</p>
                   </div>
                 ) : mappingHeaders.length === 0 ? (
-                  <div className="flex items-center gap-2 py-3 px-4 bg-slate-50 dark:bg-slate-900 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">
-                    <Hash className="w-4 h-4 text-slate-300 dark:text-slate-600" />
-                    <span className="text-[10px] text-slate-400 dark:text-slate-500 font-semibold">Not mapped yet</span>
+                  <div className="flex items-center gap-2 py-3 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-dashed border-neutral-200 dark:border-neutral-700">
+                    <Hash className="w-4 h-4 text-neutral-300 dark:text-neutral-600" />
+                    <span className="text-[10px] text-neutral-400 font-medium">Not mapped yet</span>
                   </div>
                 ) : (
                   <div className="space-y-1 max-h-36 overflow-y-auto custom-scrollbar">
                     {mappingHeaders.map((header, i) => (
-                      <div key={i} className="flex items-center gap-3 bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-xl px-3 py-2">
-                        <span className="text-[9px] font-bold text-slate-300 dark:text-slate-600 font-mono w-4 text-right shrink-0">{i + 1}</span>
-                        <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300 font-mono truncate">{header}</span>
+                      <div key={i} className="flex items-center gap-3 bg-neutral-50 dark:bg-neutral-900 border border-neutral-100 dark:border-neutral-800 rounded-xl px-3 py-2">
+                        <span className="text-[10px] text-neutral-300 font-mono w-4 text-right shrink-0">{i + 1}</span>
+                        <span className="text-[10px] text-neutral-600 dark:text-neutral-300 font-mono truncate">{header}</span>
                       </div>
                     ))}
                   </div>
@@ -1103,9 +1078,9 @@ export default function Dashboard({
 
               {/* SQL snippet */}
               <div>
-                <h3 className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 mb-3">SQL Context</h3>
-                <div className="bg-[#0B192C] dark:bg-slate-900 rounded-2xl p-4 font-mono text-[10px] leading-relaxed border border-slate-800">
-                  <pre className="overflow-x-auto text-slate-300">
+                <h3 className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400 mb-3">SQL Context</h3>
+                <div className="bg-[#0B192C] rounded-2xl p-4 font-mono text-[10px] leading-relaxed">
+                  <pre className="overflow-x-auto text-neutral-300">
 {`SELECT * FROM [${targetDb}].[dbo].[TA_LINE_OPERATION]
 WHERE [StationID] = '${selectedOp.StationID}';`}
                   </pre>
@@ -1115,7 +1090,7 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
             </div>
 
             {/* Footer actions */}
-            <div className="shrink-0 px-7 py-5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+            <div className="shrink-0 px-7 py-5 border-t border-neutral-100 dark:border-neutral-800 space-y-2.5">
               <div className="flex gap-2.5">
                 <button
                   type="button"
@@ -1123,7 +1098,7 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
                     setSelectedFromTree(false);
                     onRunParse(selectedOp);
                   }}
-                  className="flex-1 bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                  className="flex-1 bg-[#1a73e8] hover:bg-[#1967d2] text-white rounded-xl px-5 py-2.5 text-xs font-semibold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Terminal className="w-4 h-4" /> Run Parse SP
                 </button>
@@ -1131,7 +1106,7 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
                   <button
                     type="button"
                     onClick={() => onEditMapping(selectedOp)}
-                    className="flex-1 bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                    className="flex-1 bg-[#0B192C] hover:bg-neutral-800 text-white rounded-xl px-5 py-2.5 text-xs font-semibold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Edit3 className="w-4 h-4" /> Edit Mapping
                   </button>
@@ -1139,7 +1114,7 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
                   <button
                     type="button"
                     onClick={() => onStartMapping(selectedOp)}
-                    className="flex-1 bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                    className="flex-1 bg-[#0B192C] hover:bg-neutral-800 text-white rounded-xl px-5 py-2.5 text-xs font-semibold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Map className="w-4 h-4" /> Start Mapping
                   </button>
@@ -1154,7 +1129,7 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
                       onToast(`Station ${selectedOp.StationID} deleted.`, 'success');
                     }
                   }}
-                  className="w-full bg-rose-50 dark:bg-rose-950/20 hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-100 dark:border-rose-900/40 font-bold text-xs py-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                  className="w-full bg-rose-50 dark:bg-rose-950/20 hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-100 dark:border-rose-900/40 font-semibold text-xs py-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
                 >
                   <Trash2 className="w-4 h-4" /> Delete Station from DB
                 </button>
@@ -1184,23 +1159,23 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 20 }}
             transition={{ type: 'spring', damping: 25, stiffness: 350 }}
-            className="fixed inset-x-4 bottom-4 md:inset-auto md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 z-70 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col max-h-[90vh]"
+            className="fixed inset-x-4 bottom-4 md:inset-auto md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 z-70 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col max-h-[90vh]"
           >
             {/* Header */}
-            <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/40 flex items-center justify-center shrink-0">
-                  <Folder className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+                <div className="w-9 h-9 rounded-xl bg-[#e8f0fe] dark:bg-[#1a73e8]/20 flex items-center justify-center shrink-0">
+                  <Folder className="w-5 h-5 text-[#1a73e8]" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-tight">Folder Details</h3>
-                  <span className="text-[10px] text-slate-400 dark:text-slate-500 font-semibold font-mono">ID: {selectedFolder.id}</span>
+                  <h3 className="text-sm font-semibold text-neutral-900 dark:text-white leading-tight">Folder Details</h3>
+                  <span className="text-[10px] text-neutral-400 font-medium font-mono">ID: {selectedFolder.id}</span>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsFolderDetailOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 dark:text-slate-550 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-400 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1210,46 +1185,46 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
             <div className="p-6 space-y-5 overflow-y-auto custom-scrollbar flex-1">
               {/* Folder Name Input */}
               <div className="space-y-1.5">
-                <label className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500">Folder Name</label>
+                <label className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400">Folder Name</label>
                 <input
                   type="text"
                   value={selectedFolder.name}
                   onChange={(e) => setSelectedFolder(prev => prev ? { ...prev, name: e.target.value } : null)}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500"
+                  className="w-full bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl px-4 py-2.5 text-xs font-medium text-neutral-800 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-[#e8f0fe] focus:border-[#1a73e8]"
                 />
               </div>
 
               {/* 3D Model File Info */}
-              <div className="bg-slate-50 dark:bg-slate-950 border border-slate-205 dark:border-slate-800/80 rounded-2xl p-4 space-y-3.5">
+              <div className="bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 space-y-3.5">
                 <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 flex items-center justify-center shrink-0">
-                    <Box className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                  <div className="w-9 h-9 rounded-xl bg-[#e8f0fe] dark:bg-[#1a73e8]/10 flex items-center justify-center shrink-0">
+                    <Box className="w-5 h-5 text-[#1a73e8]" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 block leading-none">Loaded 3D Model</span>
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block truncate mt-1.5 font-mono">{selectedFolder.modelFile}</span>
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block leading-none">Loaded 3D Model</span>
+                    <span className="text-xs font-medium text-neutral-800 dark:text-neutral-200 block truncate mt-1.5 font-mono">{selectedFolder.modelFile}</span>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4 border-t border-slate-100 dark:border-slate-800 pt-3 text-[10px]">
+                <div className="grid grid-cols-2 gap-4 border-t border-neutral-100 dark:border-neutral-800 pt-3 text-[10px]">
                   <div>
-                    <span className="text-slate-400 font-semibold block">Files Count</span>
-                    <span className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-1 block">{selectedFolder.filesCount} files</span>
+                    <span className="text-neutral-400 font-medium block">Files Count</span>
+                    <span className="font-mono font-semibold text-neutral-800 dark:text-neutral-200 mt-1 block">{selectedFolder.filesCount} files</span>
                   </div>
                   <div>
-                    <span className="text-slate-400 font-semibold block">Folder Size</span>
-                    <span className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-1 block">{selectedFolder.size}</span>
+                    <span className="text-neutral-400 font-medium block">Folder Size</span>
+                    <span className="font-mono font-semibold text-neutral-800 dark:text-neutral-200 mt-1 block">{selectedFolder.size}</span>
                   </div>
                 </div>
               </div>
 
               {/* Cell Mapping Selector */}
               <div className="space-y-1.5">
-                <label className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500">Associated Cell</label>
+                <label className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400">Associated Cell</label>
                 <select
                   value={selectedFolder.cellId}
                   onChange={(e) => setSelectedFolder(prev => prev ? { ...prev, cellId: Number(e.target.value) } : null)}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 cursor-pointer"
+                  className="w-full bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl px-4 py-2.5 text-xs font-medium text-neutral-800 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-[#e8f0fe] focus:border-[#1a73e8] cursor-pointer"
                 >
                   {cells.map(cell => (
                     <option key={cell.ID} value={cell.ID}>
@@ -1260,15 +1235,15 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
               </div>
 
               {/* Metadata Info */}
-              <div className="flex items-center gap-2 text-[10px] text-slate-400 font-semibold">
-                <Calendar className="w-3.5 h-3.5 text-slate-450" />
+              <div className="flex items-center gap-2 text-[10px] text-neutral-400 font-medium">
+                <Calendar className="w-3.5 h-3.5" />
                 <span>Last Modified:</span>
-                <span className="font-mono text-slate-500 dark:text-slate-400">{selectedFolder.modifyDate}</span>
+                <span className="font-mono text-neutral-500">{selectedFolder.modifyDate}</span>
               </div>
             </div>
 
             {/* Footer */}
-            <div className="p-6 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+            <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={() => {
@@ -1277,7 +1252,7 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
                     setIsFolderDetailOpen(false);
                   }
                 }}
-                className="bg-rose-50 dark:bg-rose-950/20 hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-450 font-bold text-xs px-4 py-2.5 rounded-xl border border-rose-105 dark:border-rose-900/40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                className="bg-rose-50 dark:bg-rose-950/20 hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 font-semibold text-xs px-4 py-2.5 rounded-xl border border-rose-100 dark:border-rose-900/40 transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" /> Delete
               </button>
@@ -1286,7 +1261,7 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
                 <button
                   type="button"
                   onClick={() => setIsFolderDetailOpen(false)}
-                  className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-350 font-bold text-xs px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
+                  className="bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-600 font-semibold text-xs px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1296,7 +1271,7 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
                     handleSaveChanges(selectedFolder);
                     setIsFolderDetailOpen(false);
                   }}
-                  className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs px-5 py-2.5 rounded-xl transition-colors shadow-md shadow-purple-600/10 cursor-pointer"
+                  className="bg-[#1a73e8] hover:bg-[#1967d2] text-white font-semibold text-xs px-5 py-2.5 rounded-xl transition-colors shadow-md cursor-pointer"
                 >
                   Save Changes
                 </button>
@@ -1326,23 +1301,23 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 20 }}
             transition={{ type: 'spring', damping: 25, stiffness: 350 }}
-            className="fixed inset-x-4 bottom-4 md:inset-auto md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 z-70 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col max-h-[90vh]"
+            className="fixed inset-x-4 bottom-4 md:inset-auto md:top-1/2 md:left-1/2 md:-translate-x-1/2 md:-translate-y-1/2 z-70 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden flex flex-col max-h-[90vh]"
           >
             {/* Header */}
-            <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/40 flex items-center justify-center shrink-0">
-                  <FolderPlus className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+                <div className="w-9 h-9 rounded-xl bg-[#e8f0fe] dark:bg-[#1a73e8]/20 flex items-center justify-center shrink-0">
+                  <FolderPlus className="w-5 h-5 text-[#1a73e8]" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-tight">Create Shared Folder</h3>
-                  <span className="text-[10px] text-slate-400 dark:text-slate-500 font-semibold">Store cell CADs & 3D models</span>
+                  <h3 className="text-sm font-semibold text-neutral-900 dark:text-white leading-tight">Create Shared Folder</h3>
+                  <span className="text-[10px] text-neutral-400 font-medium">Store cell CADs & 3D models</span>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setIsCreateFolderOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-450 dark:text-slate-550 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-400 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1364,24 +1339,24 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
               <div className="p-6 space-y-5 overflow-y-auto custom-scrollbar flex-1">
                 {/* Name */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500">Folder Name</label>
+                  <label className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400">Folder Name</label>
                   <input
                     type="text"
                     required
                     placeholder="e.g. Robot Gripper Files"
                     value={newFolderName}
                     onChange={(e) => setNewFolderName(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500"
+                    className="w-full bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl px-4 py-2.5 text-xs font-medium text-neutral-800 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-[#e8f0fe] focus:border-[#1a73e8]"
                   />
                 </div>
 
                 {/* 3D Model mock dropdown */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500">3D CAD Model File</label>
+                  <label className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400">3D CAD Model File</label>
                   <select
                     value={newFolderModel}
                     onChange={(e) => setNewFolderModel(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 cursor-pointer"
+                    className="w-full bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl px-4 py-2.5 text-xs font-medium text-neutral-800 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-[#e8f0fe] focus:border-[#1a73e8] cursor-pointer"
                   >
                     <option value="assembly_feed_cell.gltf">assembly_feed_cell.gltf (GLTF Model)</option>
                     <option value="fixture_welding_station.obj">fixture_welding_station.obj (Wavefront Mesh)</option>
@@ -1392,11 +1367,11 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
 
                 {/* Associated Cell */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500">Cell Mapping</label>
+                  <label className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400">Cell Mapping</label>
                   <select
                     value={newFolderCellId}
                     onChange={(e) => setNewFolderCellId(Number(e.target.value))}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 cursor-pointer"
+                    className="w-full bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl px-4 py-2.5 text-xs font-medium text-neutral-800 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-[#e8f0fe] focus:border-[#1a73e8] cursor-pointer"
                   >
                     {cells.map(cell => (
                       <option key={cell.ID} value={cell.ID}>
@@ -1408,15 +1383,15 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
 
                 {/* Card visual style color */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 dark:text-slate-500 block">Card Visual Style</label>
+                  <label className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400 block">Card Visual Style</label>
                   <div className="flex gap-3 mt-1.5">
                     <button
                       type="button"
                       onClick={() => setNewFolderColor('light')}
-                      className={`flex-1 py-3 px-4 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                      className={`flex-1 py-3 px-4 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
                         newFolderColor === 'light'
-                          ? 'bg-slate-55 border-purple-500 text-purple-650 dark:text-purple-400 shadow-sm'
-                          : 'bg-slate-50 dark:bg-slate-950 border-slate-205 dark:border-slate-800 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-900'
+                          ? 'bg-[#e8f0fe] border-[#1a73e8] text-[#1a73e8] shadow-sm'
+                          : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900'
                       }`}
                     >
                       Light Glassmorphic
@@ -1424,10 +1399,10 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
                     <button
                       type="button"
                       onClick={() => setNewFolderColor('dark')}
-                      className={`flex-1 py-3 px-4 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                      className={`flex-1 py-3 px-4 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
                         newFolderColor === 'dark'
-                          ? 'bg-slate-900 border-purple-500 text-white shadow-sm'
-                          : 'bg-slate-50 dark:bg-slate-950 border-slate-205 dark:border-slate-800 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-900'
+                          ? 'bg-neutral-900 border-[#1a73e8] text-white shadow-sm'
+                          : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900'
                       }`}
                     >
                       Dark Indigo Glassmorphic
@@ -1437,17 +1412,17 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
               </div>
 
               {/* Footer */}
-              <div className="p-6 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2.5 shrink-0">
+              <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-end gap-2.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setIsCreateFolderOpen(false)}
-                  className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-650 dark:text-slate-350 font-bold text-xs px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
+                  className="bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-600 font-semibold text-xs px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="bg-purple-600 hover:bg-purple-750 text-white font-bold text-xs px-5 py-2.5 rounded-xl transition-colors shadow-md shadow-purple-600/10 cursor-pointer"
+                  className="bg-[#1a73e8] hover:bg-[#1967d2] text-white font-semibold text-xs px-5 py-2.5 rounded-xl transition-colors shadow-md cursor-pointer"
                 >
                   Create Folder
                 </button>
@@ -1462,3 +1437,209 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
   );
 }
 
+interface StationsTableProps {
+  filteredOperations: LineOperation[];
+  cells: LineCell[];
+  groups: LineGroup[];
+  mappedGroupIds: Set<number>;
+  selectedOp: LineOperation | null;
+  onSelectOp: (op: LineOperation, fromTree: boolean) => void;
+  collapsedCells: Set<number>;
+  onToggleCell: (cellId: number) => void;
+  openDropdownOpId: number | null;
+  onSetDropdownOpId: (id: number | null) => void;
+  onRunParse: (op: LineOperation) => void;
+  onStartMapping: (op: LineOperation) => void;
+  onEditMapping: (op: LineOperation) => void;
+  showActions: boolean;
+}
+
+function StationsTable({
+  filteredOperations,
+  cells,
+  groups,
+  mappedGroupIds,
+  selectedOp,
+  onSelectOp,
+  collapsedCells,
+  onToggleCell,
+  openDropdownOpId,
+  onSetDropdownOpId,
+  onRunParse,
+  onStartMapping,
+  onEditMapping,
+  showActions,
+}: StationsTableProps) {
+  return (
+    <table className="w-full text-left border-collapse">
+      <thead className="sticky top-0 z-10">
+        <tr className="bg-neutral-50/95 dark:bg-neutral-900/95 backdrop-blur-sm border-b border-neutral-200 dark:border-neutral-700">
+          <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider min-w-56">Structure Node</th>
+          <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Station ID</th>
+          <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">OP</th>
+          <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Assembly</th>
+          <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Mapped</th>
+          <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Status</th>
+          {showActions && <th className="px-4 py-3 w-24"></th>}
+        </tr>
+      </thead>
+      <tbody className="text-xs text-neutral-700 dark:text-neutral-300">
+        {filteredOperations.length > 0 ? (() => {
+          const activeCells = cells.filter(c =>
+            filteredOperations.some(op => {
+              const g = groups.find(gr => gr.id === op.id_GROUP);
+              return g?.id_CELL === c.ID;
+            })
+          );
+          return activeCells.map(cell => {
+            const cellOps = filteredOperations.filter(op => {
+              const g = groups.find(gr => gr.id === op.id_GROUP);
+              return g?.id_CELL === cell.ID;
+            });
+            const isCollapsed = collapsedCells.has(cell.ID);
+            return (
+              <React.Fragment key={cell.ID}>
+                <tr
+                  onClick={() => onToggleCell(cell.ID)}
+                  className="bg-neutral-50 dark:bg-neutral-800/60 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+                >
+                  <td colSpan={showActions ? 7 : 6} className="px-4 py-2.5">
+                    <div className="flex items-center gap-2">
+                      {isCollapsed
+                        ? <ChevronRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                        : <ChevronDown className="w-3.5 h-3.5 text-[#1a73e8] shrink-0" />
+                      }
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-700 dark:text-neutral-200">{cell.NAME}</span>
+                      <span className="text-[9px] font-semibold text-neutral-400 bg-white dark:bg-neutral-700 px-2 py-0.5 rounded-full border border-neutral-200 dark:border-neutral-600 ml-1">
+                        {cellOps.length} station{cellOps.length !== 1 ? 's' : ''}
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+                {!isCollapsed && cellOps.map((op) => {
+                  const parentGroup = groups.find(g => g.id === op.id_GROUP);
+                  const isSelected = selectedOp?.ID === op.ID;
+                  return (
+                    <tr
+                      key={op.ID}
+                      onClick={() => onSelectOp(op, true)}
+                      className={`group cursor-pointer transition-colors border-t border-neutral-100 dark:border-neutral-800 ${isSelected ? 'bg-[#e8f0fe] dark:bg-[#1a73e8]/10' : 'hover:bg-neutral-50 dark:hover:bg-neutral-800/40'}`}
+                    >
+                      <td className={`px-4 py-3 transition-all ${isSelected ? 'border-l-[3px] border-l-[#1a73e8] pl-3.5' : 'border-l-[3px] border-l-transparent'}`}>
+                        <div className="flex items-center gap-2.5">
+                          <div className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${isSelected ? 'bg-[#e8f0fe] dark:bg-[#1a73e8]/20' : 'bg-neutral-50 dark:bg-neutral-800'}`}>
+                            <Cpu className={`w-3.5 h-3.5 ${isSelected ? 'text-[#1a73e8]' : 'text-neutral-300 dark:text-neutral-500'}`} />
+                          </div>
+                          <div>
+                            <span className="font-semibold text-neutral-800 dark:text-neutral-100 block leading-tight">{op.StationName}</span>
+                            <span className="text-[11px] text-neutral-400 dark:text-neutral-500">{parentGroup?.Description || 'UNKNOWN GROUP'}</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="font-mono text-[12px] text-neutral-600 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 px-2 py-0.5 rounded">{op.StationID}</span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 px-2 py-0.5 rounded font-mono text-[12px]">OP {op.StationOP}</span>
+                      </td>
+                      <td className="px-4 py-3">
+                        {parentGroup?.AssemblyName ? (
+                          <span className="text-[11px] font-mono font-medium text-[#1a73e8] bg-[#e8f0fe] px-2 py-0.5 rounded">{parentGroup.AssemblyName}</span>
+                        ) : (
+                          <span className="text-neutral-300 dark:text-neutral-600">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        {mappedGroupIds.has(parentGroup?.id ?? -1) ? (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#1e8e3e]">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Mapped
+                          </span>
+                        ) : (
+                          <span className="text-neutral-300 dark:text-neutral-600">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-1">
+                          {op.Deleted === 0 ? (
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase text-[#1e8e3e]">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#34a853] shrink-0"></span>ONLINE
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase text-neutral-400">
+                              <span className="w-1.5 h-1.5 rounded-full bg-neutral-400 shrink-0"></span>OFFLINE
+                            </span>
+                          )}
+                          {op.DoNotMove === 1 && (
+                            <span className="flex items-center gap-1 text-[9px] bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-900/50 text-amber-700 dark:text-amber-400 px-2 py-0.5 rounded-full font-extrabold">
+                              <AlertTriangle className="w-2.5 h-2.5 shrink-0" />SAFETY
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      {showActions && (
+                        <td className="px-3 py-3">
+                          <div className={`flex items-center justify-end transition-opacity ${openDropdownOpId === op.ID ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
+                            <div className="relative">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSetDropdownOpId(openDropdownOpId === op.ID ? null : op.ID);
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-500 dark:text-neutral-400 transition-colors cursor-pointer"
+                              >
+                                <MoreVertical className="w-4 h-4" />
+                              </button>
+                              {openDropdownOpId === op.ID && (
+                                <>
+                                  <div className="fixed inset-0 z-30" onClick={(e) => { e.stopPropagation(); onSetDropdownOpId(null); }} />
+                                  <div className="absolute right-0 mt-1 w-36 rounded-xl bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 shadow-lg py-1 z-40 animate-in fade-in slide-in-from-top-1 duration-100">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => { e.stopPropagation(); onSetDropdownOpId(null); onRunParse(op); }}
+                                      className="w-full flex items-center gap-2 px-3 py-2 text-[10px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors text-left cursor-pointer"
+                                    >
+                                      <PlayCircle className="w-3.5 h-3.5 text-[#1a73e8]" />Run Parse
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => { e.stopPropagation(); onSetDropdownOpId(null); mappedGroupIds.has(parentGroup?.id ?? -1) ? onEditMapping(op) : onStartMapping(op); }}
+                                      className="w-full flex items-center gap-2 px-3 py-2 text-[10px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors text-left cursor-pointer"
+                                    >
+                                      <GitMerge className="w-3.5 h-3.5 text-neutral-900 dark:text-[#1a73e8]" />
+                                      {mappedGroupIds.has(parentGroup?.id ?? -1) ? 'Edit Mapping' : 'Map Group'}
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </React.Fragment>
+            );
+          });
+        })() : (
+          <tr>
+            <td colSpan={showActions ? 7 : 6} className="py-20 text-center">
+              <div className="flex flex-col items-center gap-3 opacity-60">
+                <svg width="64" height="64" viewBox="0 0 64 64" fill="none" className="text-neutral-300 dark:text-neutral-700">
+                  <rect x="8" y="16" width="48" height="36" rx="6" stroke="currentColor" strokeWidth="2" fill="none"/>
+                  <path d="M8 24h48" stroke="currentColor" strokeWidth="2"/>
+                  <path d="M20 32h8M20 40h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/>
+                  <circle cx="48" cy="38" r="8" fill="white" className="dark:fill-neutral-900"/>
+                  <path d="M44 38h8M48 34v8" stroke="#bdc1c6" strokeWidth="2" strokeLinecap="round"/>
+                </svg>
+                <p className="text-sm font-semibold text-neutral-400 dark:text-neutral-500">No matching records</p>
+                <p className="text-xs text-neutral-300 dark:text-neutral-600 max-w-50">Try adjusting your search term or cell filter</p>
+              </div>
+            </td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+}
