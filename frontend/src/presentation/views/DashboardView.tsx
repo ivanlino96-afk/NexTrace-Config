@@ -795,90 +795,96 @@ export default function Dashboard({
           </div>
         </div>
 
-        {/* DATABASE CATALOGS SECTION (Cells & Assembly Components) */}
-        <div className="pt-5 border-t border-neutral-100 dark:border-neutral-800">
-          <div className="mb-4">
-            <h3 className="text-[15px] font-semibold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
-              <Database className="w-4 h-4 text-[#1a73e8] animate-pulse" />
-              System Base Catalogs (Cells and Components)
-            </h3>
-            <p className="text-[12px] text-neutral-400 font-medium mt-1">
-              List of physical cells and assembly components configured in the industrial database.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-            <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
-                <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-200 uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#1a73e8] animate-ping"></span>
-                  Manufacturing Cells ({cells.length})
-                </span>
-                <span className="text-[9px] font-semibold text-neutral-400 bg-neutral-50 dark:bg-neutral-950 px-2 py-0.5 rounded font-mono">
-                  [TA_LINE_CELL]
-                </span>
-              </div>
-
-              <div className="space-y-2 max-h-55 overflow-y-auto pr-1">
-                {cells.map(cell => (
-                  <div
-                    key={cell.ID}
-                    className="bg-white dark:bg-neutral-900 border border-neutral-200/60 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/45 rounded-xl p-3 flex items-center gap-3.5 transition-colors cursor-pointer"
-                  >
-                    <div className="w-7 h-7 rounded-lg bg-[#e8f0fe] flex items-center justify-center shrink-0">
-                      <span className="text-[10px] font-semibold text-[#1a73e8] font-mono">#{cell.ID}</span>
+        {/* TABLE MODAL */}
+        <AnimatePresence>
+          {isTableModalOpen && (
+            <motion.div
+              key="table-modal-overlay"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+              onClick={closeModal}
+            >
+              <motion.div
+                initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+                className="w-[95vw] h-[90vh] bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl flex flex-col"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {/* Modal header */}
+                <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-lg bg-neutral-900 dark:bg-neutral-700 flex items-center justify-center shrink-0">
+                      <Cpu className="w-4 h-4 text-white" />
                     </div>
-                    <div className="truncate flex-1">
-                      <span className="font-semibold text-[11px] block text-neutral-800 dark:text-neutral-100 truncate leading-tight">{cell.NAME}</span>
-                      <span className="text-[9px] font-medium text-neutral-400 uppercase tracking-widest block mt-0.5 font-mono">Cell ID</span>
+                    <div>
+                      <h2 className="text-[15px] font-semibold text-neutral-900 dark:text-neutral-100 leading-tight">Structure Nodes</h2>
+                      <p className="text-[12px] text-neutral-400 leading-tight">{filteredOperations.length} stations</p>
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
 
-            {/* Components Panel */}
-            <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
-                <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-200 uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#34a853]"></span>
-                  Assembly Components ({assemblies.length})
-                </span>
-                <span className="text-[9px] font-semibold text-neutral-400 bg-neutral-50 dark:bg-neutral-950 px-2 py-0.5 rounded font-mono">
-                  [TA_ASSEMBLY_DEF]
-                </span>
-              </div>
+                  <div className="flex items-center gap-3 flex-1 justify-end">
+                    {/* Cell filter dropdown */}
+                    <select
+                      value={selectedCellFilter}
+                      onChange={(e) => setSelectedCellFilter(e.target.value)}
+                      className="rounded-xl bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 text-xs font-semibold px-3 py-2 border-0 outline-none cursor-pointer"
+                    >
+                      <option value="All">All Cells</option>
+                      {cells.map(c => (
+                        <option key={c.ID} value={String(c.ID)}>{c.NAME}</option>
+                      ))}
+                    </select>
 
-              <div className="space-y-2 max-h-55 overflow-y-auto pr-1">
-                {assemblies.map(asm => (
-                  <div
-                    key={asm.id}
-                    className="bg-white dark:bg-neutral-900 border border-neutral-200/60 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/45 rounded-xl p-3 flex items-center justify-between gap-4 transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5 truncate">
-                      <div className="w-7 h-7 rounded-lg bg-[#e6f4ea] flex items-center justify-center shrink-0">
-                        <span className="text-[10px] font-semibold text-[#1e8e3e] font-mono">ID {asm.id}</span>
-                      </div>
-                      <div className="truncate">
-                        <span className="font-semibold text-[11px] block text-neutral-800 dark:text-neutral-100 truncate leading-tight">{asm.Name}</span>
-                        <span className="text-[9px] font-medium text-neutral-400 truncate block mt-0.5">{asm.Description || 'No description'}</span>
-                      </div>
+                    {/* Search input */}
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                        placeholder="Search station, ID or OP..."
+                        className="pl-9 pr-3 py-2 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-xs text-neutral-700 dark:text-neutral-200 placeholder-neutral-400 outline-none w-56"
+                      />
                     </div>
 
-                    <div className="text-right shrink-0 flex flex-col gap-1 text-[9px] font-semibold">
-                      <span className="bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 px-2 py-0.5 rounded font-mono">
-                        Parent: {asm.Parent || 'NONE'}
-                      </span>
-                      <span className="bg-[#e8f0fe] text-[#1a73e8] px-2 py-0.5 rounded font-mono">
-                        Serial Len: {asm.SerialLength !== null ? asm.SerialLength : 'ANY'}
-                      </span>
-                    </div>
+                    {/* Close button */}
+                    <button
+                      onClick={closeModal}
+                      className="w-9 h-9 rounded-xl flex items-center justify-center text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
                   </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+                </div>
+
+                {/* Modal table body */}
+                <div className="overflow-x-auto overflow-y-auto flex-1">
+                  <StationsTable
+                    filteredOperations={filteredOperations}
+                    cells={cells}
+                    groups={groups}
+                    mappedGroupIds={mappedGroupIds}
+                    selectedOp={selectedOp}
+                    onSelectOp={(op, fromTree) => { setSelectedOp(op); setSelectedFromTree(fromTree); }}
+                    collapsedCells={collapsedCells}
+                    onToggleCell={toggleCell}
+                    openDropdownOpId={openDropdownOpId}
+                    onSetDropdownOpId={setOpenDropdownOpId}
+                    onRunParse={onRunParse}
+                    onStartMapping={onStartMapping}
+                    onEditMapping={onEditMapping}
+                    showActions={false}
+                  />
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
       </section>
 
