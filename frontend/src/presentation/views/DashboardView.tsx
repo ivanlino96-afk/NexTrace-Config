@@ -1544,14 +1544,14 @@ function StationsTable({
                       </td>
                       <td className="px-4 py-3">
                         {parentGroup?.AssemblyName ? (
-                          <span className="text-[11px] font-mono font-medium text-[#1a73e8] bg-[#e8f0fe] px-2 py-0.5 rounded">{parentGroup.AssemblyName}</span>
+                          <span className="text-[11px] font-mono font-medium text-[#1a73e8] dark:text-[#669df6] bg-[#e8f0fe] dark:bg-[#1a73e8]/10 px-2 py-0.5 rounded">{parentGroup.AssemblyName}</span>
                         ) : (
                           <span className="text-neutral-300 dark:text-neutral-600">—</span>
                         )}
                       </td>
                       <td className="px-4 py-3">
                         {mappedGroupIds.has(parentGroup?.id ?? -1) ? (
-                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#1e8e3e]">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#1e8e3e] dark:text-emerald-400">
                             <CheckCircle2 className="w-3.5 h-3.5" /> Mapped
                           </span>
                         ) : (
@@ -1561,7 +1561,7 @@ function StationsTable({
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap gap-1">
                           {op.Deleted === 0 ? (
-                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase text-[#1e8e3e]">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase text-[#1e8e3e] dark:text-emerald-400">
                               <span className="w-1.5 h-1.5 rounded-full bg-[#34a853] shrink-0"></span>ONLINE
                             </span>
                           ) : (
