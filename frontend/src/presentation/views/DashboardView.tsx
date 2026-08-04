@@ -855,6 +855,7 @@ export default function Dashboard({
                     {/* Close button */}
                     <button
                       onClick={closeModal}
+                      aria-label="close modal"
                       className="w-9 h-9 rounded-xl flex items-center justify-center text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
                     >
                       <X className="w-5 h-5" />

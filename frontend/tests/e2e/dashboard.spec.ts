@@ -60,7 +60,7 @@ test.describe('Dashboard Monitor', () => {
     await page.goto('/');
     await page.getByRole('button', { name: /View All/i }).click();
     await page.getByPlaceholder(/Search station, ID or OP/i).fill('SD802');
-    await page.locator('button[aria-label="close"], button:has(svg)').last().click();
+    await page.getByRole('button', { name: 'close modal' }).click();
     await expect(page.getByRole('heading', { name: 'Structure Nodes' })).not.toBeVisible();
     await expect(page.getByPlaceholder(/Search station by ID/i)).toHaveValue('');
   });
@@ -68,9 +68,10 @@ test.describe('Dashboard Monitor', () => {
   test('cerrar modal haciendo click en el overlay resetea los filtros', async ({ page }) => {
     await page.goto('/');
     await page.getByRole('button', { name: /View All/i }).click();
-    await expect(page.getByRole('heading', { name: 'Structure Nodes' })).toBeVisible();
+    await page.getByPlaceholder(/Search station, ID or OP/i).fill('SD802');
     await page.mouse.click(10, 10);
     await expect(page.getByRole('heading', { name: 'Structure Nodes' })).not.toBeVisible();
+    await expect(page.getByPlaceholder(/Search station by ID/i)).toHaveValue('');
   });
 
 });
