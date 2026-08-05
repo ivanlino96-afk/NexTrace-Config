@@ -710,6 +710,135 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                 </div>
               )}
 
+              {/* Registros del Buffer */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-sm border border-slate-200 dark:border-slate-700">
+                <div className="flex items-center gap-2 mb-2">
+                  <Database className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                  <h2 className="text-[15px] font-semibold text-neutral-800 dark:text-neutral-100">
+                    Registros del Buffer
+                  </h2>
+                </div>
+
+                <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+                  Total: {filteredRecords.length} / {bufferRecords.length} registros
+                </p>
+
+                <div className="flex gap-3 mb-4">
+                  <div className="relative flex-1 max-w-xs">
+                    <select
+                      value={selectedErrorCode === 'all' ? 'all' : selectedErrorCode === null ? 'none' : String(selectedErrorCode)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === 'all') handleErrorCodeFilter('all');
+                        else if (val === 'none') handleErrorCodeFilter(null);
+                        else handleErrorCodeFilter(parseInt(val));
+                      }}
+                      className="w-full px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="all">Todos los códigos</option>
+                      <option value="none">Sin error</option>
+                      {uniqueCodes.map(code => (
+                        <option key={code} value={code}>
+                          Error {code}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+
+                  <button
+                    onClick={loadBufferRecords}
+                    disabled={loadingRecords}
+                    className="bg-sky-600 hover:bg-sky-700 disabled:bg-slate-400 text-white rounded-full px-4 py-2 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
+                  >
+                    {loadingRecords ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Cargando
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Cargar
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {loadingRecords && (
+                  <div className="flex items-center justify-center py-8 gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                    <span className="text-sm text-slate-600 dark:text-slate-400">Cargando registros...</span>
+                  </div>
+                )}
+
+                {!loadingRecords && filteredRecords.length === 0 && bufferRecords.length > 0 && (
+                  <div className="text-center py-8 text-slate-500 dark:text-slate-400">
+                    <AlertCircle className="w-5 h-5 mx-auto mb-2 opacity-50" />
+                    <p className="text-sm">No hay registros con este código</p>
+                  </div>
+                )}
+
+                {!loadingRecords && filteredRecords.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-700">
+                          <th className="text-left py-3 px-4 font-bold text-slate-700 dark:text-slate-300 uppercase tracking-widest">
+                            Estación
+                          </th>
+                          <th className="text-left py-3 px-4 font-bold text-slate-700 dark:text-slate-300 uppercase tracking-widest">
+                            Serial
+                          </th>
+                          <th className="text-left py-3 px-4 font-bold text-slate-700 dark:text-slate-300 uppercase tracking-widest">
+                            Código
+                          </th>
+                          <th className="text-left py-3 px-4 font-bold text-slate-700 dark:text-slate-300 uppercase tracking-widest">
+                            Mensaje
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredRecords.map((record, idx) => (
+                          <tr
+                            key={record.id}
+                            className={`border-b border-slate-100 dark:border-slate-700 ${
+                              idx % 2 === 0 ? 'bg-slate-50 dark:bg-slate-800/30' : ''
+                            } hover:bg-blue-50 dark:hover:bg-slate-700/50 transition-colors`}
+                          >
+                            <td className="py-3 px-4 text-slate-900 dark:text-slate-100 font-mono">
+                              {record.StationID}
+                            </td>
+                            <td className="py-3 px-4 text-slate-900 dark:text-slate-100 font-mono">
+                              {record.Serial}
+                            </td>
+                            <td className="py-3 px-4">
+                              {record.Error_Code !== null ? (
+                                <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300">
+                                  Error {record.Error_Code}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 dark:text-slate-500">—</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-slate-700 dark:text-slate-300 max-w-xs truncate">
+                              {record.Error_Message || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {!loadingRecords && bufferRecords.length === 0 && (
+                  <div className="text-center py-8 text-slate-500 dark:text-slate-400">
+                    <Database className="w-5 h-5 mx-auto mb-2 opacity-50" />
+                    <p className="text-sm">Carga los registros para ver el buffer</p>
+                  </div>
+                )}
+              </div>
+
               {/* Row 2: Error codes chart (left) + Top stations chart (right) */}
               <div className="grid grid-cols-2 gap-4">
 
