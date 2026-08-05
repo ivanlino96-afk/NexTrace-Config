@@ -1,4 +1,4 @@
-import { DbConfig, DashboardMetrics, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, TraceMappingAnalysis, TraceErrorSample, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, PlantUser } from '../../domain/entities';
+import { DbConfig, DashboardMetrics, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, TraceMappingAnalysis, TraceErrorSample, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser } from '../../domain/entities';
 
 const API_BASE_URL = '/api/v1';
 
@@ -437,6 +437,10 @@ export class ApiService {
 
   static getTraceNextPosition(groupId: number): Promise<{ next_position: number }> {
     return this.request<{ next_position: number }>(`/trace-audit/next-position/${groupId}`);
+  }
+
+  static getTraceBufferRecords(): Promise<TraceBufferRecord[]> {
+    return this.request<TraceBufferRecord[]>('/trace-audit/buffer-records');
   }
 
   // Plant Users
