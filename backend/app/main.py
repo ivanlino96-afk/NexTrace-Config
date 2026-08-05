@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .presentation.api.v1.endpoints import router as api_router
+from .presentation.api.v1.trace_audit_router import router as trace_audit_router
+from .presentation.api.v1.users_router import router as users_router
 from .data.database import db_manager
 from .data.repositories.sql_repositories import DbConfigRepositoryImpl
 
@@ -21,6 +23,8 @@ app.add_middleware(
 
 # Register routes
 app.include_router(api_router, prefix="/api/v1")
+app.include_router(trace_audit_router, prefix="/api/v1/trace-audit")
+app.include_router(users_router, prefix="/api/v1/users")
 
 @app.on_event("startup")
 def startup_event():

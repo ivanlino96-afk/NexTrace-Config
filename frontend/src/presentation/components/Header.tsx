@@ -1,17 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Check, Database, LayoutGrid, Key, User, Lock, FileSpreadsheet, ClipboardCheck, FilePen, LogOut, ChevronDown, GitBranch, SlidersHorizontal, Eye, EyeOff } from 'lucide-react';
+import { X, Check, Database, LayoutGrid, Key, User, Lock, FileSpreadsheet, ClipboardCheck, FilePen, LogOut, ChevronDown, GitBranch, SlidersHorizontal, Eye, EyeOff, DatabaseZap } from 'lucide-react';
 
 import { DbConfig } from '../../domain/entities';
 import { CustomDropdown } from './CustomDropdown';
 
-type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow';
+type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow' | 'trace_audit';
 
 const TOGGLEABLE_VIEWS: { key: Exclude<AppView, 'dashboard' | 'settings'>; label: string; Icon: React.FC<{ className?: string }>; iconClass: string }[] = [
   { key: 'trace_analyzer', label: 'Report', Icon: FileSpreadsheet, iconClass: 'text-emerald-600' },
   { key: 'audit', label: 'Audit', Icon: ClipboardCheck, iconClass: 'text-indigo-500' },
   { key: 'trace_input', label: 'TraceInput', Icon: FilePen, iconClass: 'text-violet-500' },
   { key: 'workflow', label: 'Workflow', Icon: GitBranch, iconClass: 'text-sky-500' },
+  { key: 'trace_audit', label: 'Trace Audit', Icon: DatabaseZap, iconClass: 'text-violet-500' },
 ];
 
 interface HeaderProps {
@@ -206,6 +207,19 @@ export default function Header({
                 >
                   <GitBranch className="w-3.5 h-3.5 text-slate-400" />
                   <span className="hidden sm:inline">Workflow</span>
+                </button>
+              )}
+              {visibleViews.includes('trace_audit') && (
+                <button
+                  onClick={() => setActiveView('trace_audit')}
+                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                    activeView === 'trace_audit'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <DatabaseZap className="w-3.5 h-3.5 text-violet-500" />
+                  <span className="hidden sm:inline">Trace Audit</span>
                 </button>
               )}
               <button

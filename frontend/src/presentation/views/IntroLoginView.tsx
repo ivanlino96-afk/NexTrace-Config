@@ -55,6 +55,13 @@ export default function IntroLoginView({ onLogin }: Props) {
     themeRef.current = theme;
   }, [theme]);
 
+  // Apply dark class only while on this screen; remove it on unmount (main app is always light)
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', theme === 'dark');
+    return () => { root.classList.remove('dark'); };
+  }, [theme]);
+
   // ── phase ──
   const [phase, setPhase] = useState<'intro' | 'login'>('intro');
 
@@ -662,8 +669,8 @@ export default function IntroLoginView({ onLogin }: Props) {
                   >
                     <WorkflowMiniAnim animKey={animKey} />
 
-                    <h1 className="login-welcome">Welcome</h1>
-                    <p className="login-subtitle" style={{ color: theme === 'dark' ? 'rgba(225, 26, 36, 0.7)' : undefined }}>NexTrace Hierarchy Configurator</p>
+                    <h1 className="login-welcome" style={{ color: theme === 'dark' ? '#475569' : undefined }}>Welcome</h1>
+                    <p className="login-subtitle" style={{ color: theme === 'dark' ? '#94a3b8' : undefined }}>NexTrace Hierarchy Configurator</p>
                     <div className="login-divider" />
 
                     <div className="login-tabs">

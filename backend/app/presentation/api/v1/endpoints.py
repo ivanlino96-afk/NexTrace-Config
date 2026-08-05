@@ -19,6 +19,8 @@ from ....usecases.hierarchy_usecases import (
     OperationsUseCase,
     DbConfigUseCase
 )
+import re as _re
+import pyodbc as _pyodbc
 from ...schemas.hierarchy_schemas import (
     CellCreate, CellResponse,
     AssemblyCreate, AssemblyResponse,
@@ -26,7 +28,8 @@ from ...schemas.hierarchy_schemas import (
     OperationCreate, OperationResponse,
     DbConfigSchema, DashboardMetricsResponse,
     AssistantQueryRequest, AssistantQueryResponse,
-    RunParseRequest, RunParseResponse, RunParseRecord
+    RunParseRequest, RunParseResponse, RunParseRecord, ParseStep,
+    ExecutionDetail, TraceabilityInsertInfo, GenealogyInfo, BufferMoveInfo,
 )
 from ....domain.entities import AssemblyDef, LineGroup, LineOperation, DbConfig
 
@@ -797,63 +800,198 @@ def run_parse_results(req: RunParseRequest):
     try:
         engine = db_manager.engine
         stat_op_sql = str(req.stat_op) if req.stat_op is not None else "NULL"
-        debug_val   = 1 if req.debug else 0
 
+        # Siempre @Debug=0: el SP no hace ROLLBACK interno → buffer ODBC no se limpia.
+        # Python controla commit/rollback según req.debug al final de la ejecución.
         sql = (
             f"EXEC dbo._TA_PARSE_RESULTS_NHC "
             f"@TOP = {req.top}, "
             f"@StatOP = {stat_op_sql}, "
-            f"@Debug = {debug_val};"
+            f"@Debug = 0;"
         )
 
         records: list[RunParseRecord] = []
         total_ms = 0
 
-        with engine.raw_connection() as raw_conn:
+        _STEP_RE     = _re.compile(r'\[(OK|FALLO|OMITIDO|PENDIENTE|ERROR)\]\s+(\d+)\s+-\s+(.+)')
+        _PREFIX_RE   = _re.compile(r'^\[.*?\]\[.*?\]\[SQL Server\]\s*')
+
+        def _parse_detail(lines: list[str]) -> ExecutionDetail | None:
+            text = '\n'.join(lines)
+            if not text.strip():
+                return None
+
+            # ── Traceability INSERT ──
+            real_id  = _re.search(r'Inserted _TRACEABILITY ID:\s*(\d+)', text)
+            sim_id   = _re.search(r'inserted_Id simulado:\s*(\d+)', text)
+            # FTQ fields from the TRACEABILITY INSERT block (second occurrence after marker)
+            t_block  = _re.search(r'--- TRACEABILITY INSERT ---(.*?)(?=---|$)', text, _re.S)
+            tb = t_block.group(1) if t_block else text
+            ftq_res  = _re.search(r'FTQ_Result:\s+(\S+)', tb)
+            ftq_desc = _re.search(r'FTQ_Desc:\s*(.*)', tb)
+            ftq_eg   = _re.search(r'FTQ_ErrorGroup:\s*(.*)', tb)
+            ftq_utt  = _re.search(r'FTQ_UTT:\s*(.*)', tb)
+            ftc      = _re.search(r'FTC:\s+(\d+)', tb)
+            sql_gen  = _re.search(r'SQL generado \(primeros \d+ chars\):\s*([\s\S]+?)(?=\n---|$)', text)
+
+            tid = int(real_id.group(1)) if real_id else (int(sim_id.group(1)) if sim_id else None)
+            traceability = TraceabilityInsertInfo(
+                traceability_id = tid,
+                is_simulated    = bool(sim_id and not real_id),
+                ftq_result      = ftq_res.group(1).strip()   if ftq_res  else None,
+                ftq_desc        = ftq_desc.group(1).strip()  if ftq_desc else None,
+                ftq_error_group = ftq_eg.group(1).strip()    if ftq_eg   else None,
+                ftq_utt         = ftq_utt.group(1).strip()   if ftq_utt  else None,
+                ftc             = int(ftc.group(1))          if ftc      else None,
+                sql_preview     = sql_gen.group(1).strip()[:500] if sql_gen else None,
+            ) if (tid or ftq_res) else None
+
+            # ── Genealogy ──
+            asm  = _re.search(r'Assembly_ID:\s+(\d+)', text)
+            did  = _re.search(r'Data_ID:\s+(\d+)', text)
+            pid  = _re.search(r'Parent_Data_ID:\s+(\d+)', text)
+            genealogy = GenealogyInfo(
+                assembly_id    = int(asm.group(1)) if asm else None,
+                data_id        = int(did.group(1)) if did else None,
+                parent_data_id = int(pid.group(1)) if pid else None,
+            ) if (asm or did) else None
+
+            # ── Buffer Move ──
+            perr  = _re.search(r'Processing_Error guardado:\s+(\d+)', text)
+            moved = 'TA_BUFFER_TABLE_DONE' in text
+            buffer_move = BufferMoveInfo(
+                moved            = moved,
+                processing_error = int(perr.group(1)) if perr else None,
+            ) if (moved or perr) else None
+
+            if not any([traceability, genealogy, buffer_move]):
+                return None
+
+            return ExecutionDetail(
+                traceability = traceability,
+                genealogy    = genealogy,
+                buffer_move  = buffer_move,
+            )
+
+        steps: list[ParseStep] = []
+        clean_lines: list[str] = []
+
+        # Conexión pyodbc directa. autocommit=False → Python controla la transacción.
+        # Con autocommit=True el ROLLBACK interno del SP (@Debug=1) limpiaba el buffer
+        # ODBC antes de que Python leyera cursor.messages → RESUMEN siempre vacío.
+        _url     = engine.url
+        _drv_raw = _url.query.get('driver') or 'ODBC Driver 17 for SQL Server'
+        _drv     = (_drv_raw[0] if isinstance(_drv_raw, (list, tuple)) else _drv_raw).replace('+', ' ')
+        _srv     = f"{_url.host},{_url.port}" if _url.port else _url.host
+        _cs  = (
+            f"DRIVER={{{_drv}}};"
+            f"SERVER={_srv};"
+            f"DATABASE={_url.database};"
+            f"UID={_url.username};"
+            f"PWD={_url.password or ''};"
+        )
+        raw_conn = _pyodbc.connect(_cs, autocommit=False)
+        try:
             cursor = raw_conn.cursor()
             cursor.execute(sql)
 
             # Navegar hasta el último result set (timing por registro)
             # En debug=1 hay result sets extra de los SELECT internos del SP hijo
-            last_rows = None
-            last_desc = None
+            last_rows    = None
+            last_desc    = None
+            all_raw_msgs:  list = []
+            _seen_count = [0]    # lista para poder mutarla en closure
+
+            def _drain() -> None:
+                msgs = getattr(cursor, 'messages', None) or []
+                if len(msgs) > _seen_count[0]:
+                    all_raw_msgs.extend(msgs[_seen_count[0]:])
+                    _seen_count[0] = len(msgs)
+                elif len(msgs) < _seen_count[0]:
+                    # cursor.messages se resetó — agregar todos como nuevos
+                    all_raw_msgs.extend(msgs)
+                    _seen_count[0] = len(msgs)
+
+            _drain()   # mensajes emitidos antes del primer result set (capturar antes de fetchall)
             try:
-                last_rows = cursor.fetchall()
-                last_desc = [d[0] for d in cursor.description] if cursor.description else []
-                while cursor.nextset():
+                while True:
+                    if cursor.description:
+                        try:
+                            fetched = cursor.fetchall()
+                            desc    = [d[0] for d in cursor.description] if cursor.description else []
+                            _drain()
+                            if fetched and desc:
+                                last_rows = fetched
+                                last_desc = desc
+                        except Exception:
+                            pass
                     try:
-                        fetched = cursor.fetchall()
-                        desc    = [d[0] for d in cursor.description] if cursor.description else []
-                        if fetched and desc:
-                            last_rows = fetched
-                            last_desc = desc
+                        has_next = cursor.nextset()
+                        _drain()
                     except Exception:
+                        break
+                    if not has_next:
                         break
             except Exception:
                 pass
 
+            _drain()   # mensajes finales
+
+            # Capturar mensajes SQL Server (PRINT statements → pasos + detalles)
+            for pair in all_raw_msgs:
+                text = pair[1] if isinstance(pair, (tuple, list)) and len(pair) > 1 else str(pair)
+                clean = _PREFIX_RE.sub('', str(text)).strip()
+                clean_lines.append(clean)
+                for m in _STEP_RE.finditer(clean):
+                    steps.append(ParseStep(
+                        status    = m.group(1),
+                        step_num  = int(m.group(2)),
+                        step_name = m.group(3).strip().rstrip('\r\n'),
+                    ))
+
             # Parsear result set de timing: idX, ID, DurationMs, Timestamp, PLCID, StationID, DataFunction, Serial
             if last_rows and last_desc and "DurationMs" in last_desc:
-                dur_idx    = last_desc.index("DurationMs")
-                id_idx     = last_desc.index("ID")
-                idx_idx    = last_desc.index("idX")
-                sid_idx    = last_desc.index("StationID") if "StationID" in last_desc else None
-                serial_idx = last_desc.index("Serial")    if "Serial"    in last_desc else None
+                dur_idx  = last_desc.index("DurationMs")
+                id_idx   = last_desc.index("ID")
+                idx_idx  = last_desc.index("idX")
+                sid_idx  = last_desc.index("StationID")    if "StationID"    in last_desc else None
+                ser_idx  = last_desc.index("Serial")       if "Serial"       in last_desc else None
+                ts_idx   = last_desc.index("Timestamp")    if "Timestamp"    in last_desc else None
+                dfn_idx  = last_desc.index("DataFunction") if "DataFunction" in last_desc else None
 
                 for row in last_rows:
+                    dur = row[dur_idx] if row[dur_idx] is not None else 0
                     records.append(RunParseRecord(
-                        idx         = row[idx_idx],
-                        id          = row[id_idx],
-                        duration_ms = row[dur_idx] if row[dur_idx] is not None else 0,
-                        station_id  = str(row[sid_idx])    if sid_idx    is not None and row[sid_idx]    is not None else None,
-                        serial      = str(row[serial_idx]) if serial_idx is not None and row[serial_idx] is not None else None,
+                        idx           = row[idx_idx],
+                        id            = row[id_idx],
+                        duration_ms   = dur,
+                        station_id    = str(row[sid_idx])  if sid_idx  is not None and row[sid_idx]  is not None else None,
+                        serial        = str(row[ser_idx])  if ser_idx  is not None and row[ser_idx]  is not None else None,
+                        timestamp     = str(row[ts_idx])   if ts_idx   is not None and row[ts_idx]   is not None else None,
+                        data_function = str(row[dfn_idx])  if dfn_idx  is not None and row[dfn_idx]  is not None else None,
                     ))
-                    total_ms += row[dur_idx] if row[dur_idx] is not None else 0
+                    total_ms += dur
 
-            raw_conn.commit()
+            if req.debug:
+                raw_conn.rollback()
+            else:
+                raw_conn.commit()
+        finally:
+            raw_conn.close()
 
         processed = len(records)
         avg_ms    = round(total_ms / processed, 2) if processed > 0 else 0.0
+
+        # Fallback: si el result set no trajo filas, leer conteos desde PRINT messages
+        if processed == 0:
+            txt     = '\n'.join(clean_lines)
+            m_proc  = _re.search(r'Procesados:\s+(\d+)', txt)
+            m_tavg  = _re.search(r'Tiempo promedio:\s+([\d.]+)', txt)
+            m_ttot  = _re.search(r'Tiempo total:\s+(\d+)', txt)
+            if m_proc:
+                processed = int(m_proc.group(1))
+                total_ms  = int(m_ttot.group(1)) if m_ttot else total_ms
+                avg_ms    = float(m_tavg.group(1)) if m_tavg else (round(total_ms / processed, 2) if processed else 0.0)
 
         return RunParseResponse(
             processed  = processed,
@@ -861,6 +999,9 @@ def run_parse_results(req: RunParseRequest):
             total_ms   = total_ms,
             records    = records,
             debug_mode = req.debug,
+            steps      = steps,
+            detail     = _parse_detail(clean_lines),
+            raw_log    = clean_lines,
         )
 
     except Exception as e:

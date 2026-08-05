@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Zap, X } from 'lucide-react';
+import { useDatabase } from '../context/DatabaseContext';
 
 export interface FABAction {
   id: string;
@@ -17,6 +18,9 @@ interface Props {
 
 export default function FloatingActionButton({ actions }: Props) {
   const [isOpen, setIsOpen] = useState(false);
+  const { nexteerMode } = useDatabase();
+  const primaryColor = nexteerMode ? '#DC0202' : '#0284C7';
+  const closedColor  = nexteerMode ? '#AA0202' : '#0B192C';
 
   return (
     <>
@@ -70,7 +74,7 @@ export default function FloatingActionButton({ actions }: Props) {
                       setIsOpen(false);
                     }}
                     className="w-11 h-11 rounded-full shadow-xl flex items-center justify-center transition-transform active:scale-90 hover:scale-110"
-                    style={{ backgroundColor: action.color ?? '#0284C7' }}
+                    style={{ backgroundColor: action.color ?? primaryColor }}
                     title={action.label}
                   >
                     {action.icon}
@@ -86,7 +90,7 @@ export default function FloatingActionButton({ actions }: Props) {
           whileHover={{ scale: 1.08 }}
           whileTap={{ scale: 0.9 }}
           className="w-14 h-14 rounded-full flex items-center justify-center text-white shadow-2xl shadow-sky-600/40 transition-colors"
-          style={{ backgroundColor: isOpen ? '#0B192C' : '#0284C7' }}
+          style={{ backgroundColor: isOpen ? closedColor : primaryColor }}
           aria-label="Quick actions"
         >
           <motion.div

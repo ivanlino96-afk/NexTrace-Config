@@ -1,10 +1,14 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&family=Plus+Jakarta+Sans:ital,wght@0,200..800;1,200..800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&display=swap');
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", "Google Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+html, body, #root {
+  font-family: var(--font-sans);
 }
 
 /* ═══════════════════════════════════════════════════════
@@ -207,11 +211,16 @@
 ═══════════════════════════════════════════════════════ */
 .nhc-eps-login .eps-grid {
   position: fixed; inset: 0; z-index: 0; pointer-events: none;
-  background-image: linear-gradient(#eef1f4 1px, transparent 1px),
-                    linear-gradient(90deg, #eef1f4 1px, transparent 1px);
+  background-image: linear-gradient(rgba(0,0,0,0.07) 1px, transparent 1px),
+                    linear-gradient(90deg, rgba(0,0,0,0.07) 1px, transparent 1px);
   background-size: 40px 40px;
-  -webkit-mask-image: radial-gradient(circle at 50% 42%, #000 0%, transparent 82%);
-  mask-image: radial-gradient(circle at 50% 42%, #000 0%, transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 44% 62% at 73% 48%, black 0%, transparent 100%);
+  mask-image: radial-gradient(ellipse 44% 62% at 73% 48%, black 0%, transparent 100%);
+}
+/* dark mode — líneas blancas sobre fondo negro */
+.dark .nhc-eps-login .eps-grid {
+  background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px),
+                    linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);
 }
 .nhc-eps-login .eps-corner {
   position: fixed; width: 22px; height: 22px; z-index: 1;
@@ -294,7 +303,7 @@
 .nhc-eps-login .login-logo { display: none; }
 /* Main title */
 .nhc-eps-login .login-welcome {
-  font-size: 28px; font-weight: 800; color: #0284C7;
+  font-size: 28px; font-weight: 800; color: #DC0202;
   margin: 0 0 4px; letter-spacing: -.6px; line-height: 1.1;
   font-family: 'Plus Jakarta Sans', sans-serif; text-align: left;
 }
@@ -589,3 +598,95 @@
   transform: translateY(-2px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.09) !important;
 }
+
+/* ═══════════════════════════════════════════════════════
+   NEXTEER MODE — Official brand colors
+   Nexteer Red: #DC0202  |  Dark Red: #AA0202
+   Applied via [data-nexteer] attribute on <html>
+   RULE: only backgrounds and borders turn red.
+         text/icons stay blue or gray.
+═══════════════════════════════════════════════════════ */
+
+/* Button and panel backgrounds — sky/blue bg classes → Nexteer Red */
+[data-nexteer] .bg-sky-600,
+[data-nexteer] .bg-blue-600  { background-color: #DC0202 !important; }
+
+[data-nexteer] .bg-sky-700,
+[data-nexteer] .bg-blue-700  { background-color: #AA0202 !important; }
+
+[data-nexteer] .hover\:bg-sky-700:hover,
+[data-nexteer] .hover\:bg-blue-700:hover { background-color: #AA0202 !important; }
+
+[data-nexteer] .hover\:bg-sky-500:hover,
+[data-nexteer] .hover\:bg-blue-500:hover { background-color: #DC0202 !important; }
+
+/* Badges and tinted backgrounds */
+[data-nexteer] .bg-sky-50,
+[data-nexteer] .bg-blue-50   { background-color: #fff0f0 !important; }
+
+[data-nexteer] .bg-sky-950,
+[data-nexteer] .bg-blue-950  { background-color: #2a0000 !important; }
+
+/* Borders */
+[data-nexteer] .border-sky-600,
+[data-nexteer] .border-blue-600 { border-color: #DC0202 !important; }
+
+[data-nexteer] .border-sky-200,
+[data-nexteer] .border-blue-200 { border-color: #ffb3b3 !important; }
+
+/* Focus rings on inputs */
+[data-nexteer] .focus\:border-sky-400:focus,
+[data-nexteer] .focus\:border-blue-400:focus { border-color: #DC0202 !important; }
+
+[data-nexteer] .focus\:ring-sky-50:focus,
+[data-nexteer] .focus\:ring-blue-50:focus { --tw-ring-color: rgb(220 2 2 / 0.10) !important; }
+
+/* Drop shadow tint */
+[data-nexteer] .shadow-sky-600\/30 { --tw-shadow-color: rgb(220 2 2 / 0.30) !important; }
+
+/* Icons and text — blue → neutral gray (no red+blue clash) */
+[data-nexteer] .text-sky-600,
+[data-nexteer] .text-sky-500,
+[data-nexteer] .text-sky-400,
+[data-nexteer] .text-blue-600,
+[data-nexteer] .text-blue-500,
+[data-nexteer] .text-blue-400 { color: #64748b !important; }
+
+/* Tinted icon backgrounds — blue tint → neutral */
+[data-nexteer] .bg-sky-50,
+[data-nexteer] .bg-blue-50  { background-color: #f8fafc !important; }
+[data-nexteer] .bg-sky-950,
+[data-nexteer] .bg-blue-950 { background-color: #1e293b !important; }
+
+/* Borders around icon chips */
+[data-nexteer] .border-sky-100,
+[data-nexteer] .border-blue-100,
+[data-nexteer] .border-sky-200,
+[data-nexteer] .border-blue-200 { border-color: #e2e8f0 !important; }
+
+/* Sidebar background */
+.sidebar-main { background-color: #0B192C; }
+[data-nexteer] .sidebar-main { background-color: #AA0202; }
+
+/* Brand icon (logo button) — Dark Red, more muted than action buttons */
+[data-nexteer] .brand-icon               { background-color: #AA0202 !important; }
+[data-nexteer] .brand-icon:hover         { background-color: #DC0202 !important; }
+
+/* Step ring glow animation */
+[data-nexteer] .animate-step-ring {
+  animation: stepRingRed 1.8s ease-in-out infinite;
+}
+@keyframes stepRingRed {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 2, 2, 0.45); }
+  50%       { box-shadow: 0 0 0 7px rgba(220, 2, 2, 0); }
+}
+
+/* Toggle chip active state */
+[data-nexteer] .toggle-chip-on {
+  background: rgb(220 2 2 / 0.08);
+  border-color: rgb(220 2 2 / 0.45);
+  color: #DC0202;
+}
+
+/* Hierarchy level border */
+[data-nexteer] .level-cell { border-left-color: #DC0202; }

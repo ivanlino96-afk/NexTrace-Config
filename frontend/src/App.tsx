@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowLeft, Sparkles, Database, Loader2, PartyPopper, Layers, Cpu, Terminal, FileSpreadsheet, ClipboardCheck, FilePen, GitBranch, SlidersHorizontal, HelpCircle, Eye, EyeOff } from 'lucide-react';
+import { ArrowLeft, Sparkles, Database, Loader2, PartyPopper, Layers, Cpu, Terminal, FileSpreadsheet, ClipboardCheck, FilePen, GitBranch, SlidersHorizontal, HelpCircle, Eye, EyeOff, DatabaseZap } from 'lucide-react';
 
 import Header from './presentation/components/Header';
 import CodePreview from './presentation/components/CodePreview';
@@ -20,6 +20,7 @@ import RunParseModal from './presentation/components/RunParseModal';
 import MappingWizardView from './presentation/views/MappingWizardView';
 import IntroLoginView from './presentation/views/IntroLoginView';
 import WorkflowView from './presentation/views/WorkflowView';
+import TraceAuditView from './presentation/views/TraceAuditView';
 import { useAppViewModel } from './presentation/viewmodels/useAppViewModel';
 import { useWizardViewModel } from './presentation/viewmodels/useWizardViewModel';
 import { useMappingWizardViewModel, computeMappingRows, generateInsertSQL } from './presentation/viewmodels/useMappingWizardViewModel';
@@ -34,7 +35,7 @@ function AppSidebarItem({ icon, label, active, onClick }: { icon: React.ReactNod
         type="button"
         onClick={onClick}
         className={`w-full flex items-center justify-center py-3 rounded-xl transition-all cursor-pointer ${
-          active ? 'bg-white/10 text-white' : 'text-slate-500 hover:bg-slate-800/60 hover:text-slate-300'
+          active ? 'bg-white/10 text-white' : 'text-white/60 hover:bg-slate-800/60 hover:text-white'
         }`}
         title={label}
       >
@@ -273,7 +274,7 @@ export default function App() {
       className="h-screen overflow-hidden bg-[#F9FAFB] dark:bg-slate-950 flex flex-row font-sans select-none antialiased transition-colors"
     >
       {/* ── Persistent full-height sidebar ── */}
-      <nav className="hidden lg:flex flex-col w-15 bg-[#0B192C] border-r border-slate-800/60 py-4 items-center gap-1 shrink-0 z-50">
+      <nav className="sidebar-main hidden lg:flex flex-col w-15 border-r border-slate-800/60 py-4 items-center gap-1 shrink-0 z-50">
         {/* Brand icon */}
         <button
           type="button"
@@ -281,7 +282,7 @@ export default function App() {
             if (appVm.currentStep !== null) handleCloseWizard();
             else window.location.reload();
           }}
-          className="w-10 h-10 bg-sky-600 rounded-2xl flex items-center justify-center shadow-md mb-3 cursor-pointer hover:bg-sky-500 transition-colors shrink-0"
+          className="brand-icon w-10 h-10 bg-sky-600 rounded-2xl flex items-center justify-center shadow-md mb-3 cursor-pointer hover:bg-sky-500 transition-colors shrink-0"
         >
           <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M13 10V3L4 14h7v7l9-11h-7z" />
@@ -293,6 +294,7 @@ export default function App() {
         {appVm.visibleViews.includes('audit') && <AppSidebarItem icon={<ClipboardCheck className="w-5 h-5" />} label="Audit" active={appVm.activeView === 'audit'} onClick={() => appVm.setActiveView('audit')} />}
         {appVm.visibleViews.includes('trace_input') && <AppSidebarItem icon={<FilePen className="w-5 h-5" />} label="TraceInput" active={appVm.activeView === 'trace_input'} onClick={() => appVm.setActiveView('trace_input')} />}
         {appVm.visibleViews.includes('workflow') && <AppSidebarItem icon={<GitBranch className="w-5 h-5" />} label="Workflow" active={appVm.activeView === 'workflow'} onClick={() => appVm.setActiveView('workflow')} />}
+        {appVm.visibleViews.includes('trace_audit') && <AppSidebarItem icon={<DatabaseZap className="w-5 h-5 text-slate-300" />} label="Trace Audit" active={appVm.activeView === 'trace_audit'} onClick={() => appVm.setActiveView('trace_audit')} />}
 
         <div className="flex-1" />
 
@@ -709,6 +711,20 @@ export default function App() {
                   setCachedRelations={setCachedRelations}
                   cachedAuditLoadedDb={cachedAuditLoadedDb}
                   setCachedAuditLoadedDb={setCachedAuditLoadedDb}
+                />
+              </motion.div>
+            ) : appVm.activeView === 'trace_audit' ? (
+              /* ---- TRACE AUDIT VIEW ---- */
+              <motion.div
+                key="trace_audit"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 flex flex-col w-full overflow-hidden"
+              >
+                <TraceAuditView
+                  onToast={appVm.showToast}
+                  dbName={activeDb}
                 />
               </motion.div>
             ) : appVm.activeView === 'workflow' ? (

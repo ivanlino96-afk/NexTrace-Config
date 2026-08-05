@@ -1,15 +1,16 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  ShieldAlert, Wifi, Key, Save, Loader2, Server, Database, Sun, Moon,
+  ShieldAlert, Wifi, Key, Save, Loader2, Server, Database, Sun, Palette,
   Plus, Trash2, ClipboardCheck, Link2, SlidersHorizontal, ArrowLeftRight, Layers, MapPin, Cpu, FlaskConical, BriefcaseBusiness, Search, Power,
+  Users, Mail, X, Upload, UserPlus, Building2,
 } from 'lucide-react';
-import { DbConfig, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SqlAgentJob } from '../../domain/entities';
+import { DbConfig, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SqlAgentJob, PlantUser } from '../../domain/entities';
+import { ApiService } from '../../data/datasources/api';
 import { useSettingsViewModel } from '../viewmodels/useSettingsViewModel';
 import { ToastType } from '../components/Toast';
 import { CustomDropdown } from '../components/CustomDropdown';
 import { useDatabase } from '../context/DatabaseContext';
-import { ApiService } from '../../data/datasources/api';
 import LinkSourceWizardModal from '../components/LinkSourceWizardModal';
 import CreateRecordPullGroupWizardModal from '../components/CreateRecordPullGroupWizardModal';
 import CreateRecordPullStationWizardModal from '../components/CreateRecordPullStationWizardModal';
@@ -17,7 +18,7 @@ import CreateRecordPullModelWizardModal from '../components/CreateRecordPullMode
 import SpRecordPullTestModal from '../components/SpRecordPullTestModal';
 import CreateAgentJobModal from '../components/CreateAgentJobModal';
 
-type SectionId = 'generals' | 'database' | 'relations' | 'record-pulls' | 'sql-jobs';
+type SectionId = 'generals' | 'database' | 'relations' | 'record-pulls' | 'sql-jobs' | 'users';
 
 
 interface DbConnectionSettingsProps {
@@ -35,7 +36,7 @@ export default function DbConnectionSettings({
   setUserRole,
   onToast
 }: DbConnectionSettingsProps) {
-  const { theme, toggleTheme } = useDatabase();
+  const { nexteerMode, toggleNexteerMode } = useDatabase();
   const [activeSection, setActiveSection] = React.useState<SectionId>('generals');
 
   const [relations, setRelations] = React.useState<Record<string, string>>({});
@@ -69,6 +70,10 @@ export default function DbConnectionSettings({
   const [jobSearch, setJobSearch] = React.useState('');
   const [togglingJobName, setTogglingJobName] = React.useState<string | null>(null);
   const [confirmJob, setConfirmJob] = React.useState<{ job: SqlAgentJob; nextEnabled: boolean } | null>(null);
+
+  const [plantUsers, setPlantUsers] = React.useState<PlantUser[]>([]);
+  const [loadingUsers, setLoadingUsers] = React.useState(false);
+  const [showCreateUser, setShowCreateUser] = React.useState(false);
 
   React.useEffect(() => {
     const fetchRelations = async () => {
@@ -158,6 +163,22 @@ export default function DbConnectionSettings({
     if (activeSection === 'sql-jobs') reloadJobs();
   }, [activeSection]);
 
+  const reloadUsers = React.useCallback(async () => {
+    try {
+      setLoadingUsers(true);
+      const res = await ApiService.getUsers();
+      setPlantUsers(res);
+    } catch (err: any) {
+      onToast(err.message ?? 'Error cargando usuarios', 'error');
+    } finally {
+      setLoadingUsers(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (activeSection === 'users') reloadUsers();
+  }, [activeSection]);
+
   const handleConfirmToggle = async () => {
     if (!confirmJob) return;
     const { job, nextEnabled } = confirmJob;
@@ -240,6 +261,7 @@ export default function DbConnectionSettings({
     { id: 'relations',    label: 'Relations',    icon: <ArrowLeftRight className="w-5 h-5" /> },
     { id: 'record-pulls', label: 'Record Pulls', icon: <Link2 className="w-5 h-5" /> },
     { id: 'sql-jobs',     label: 'SQL Jobs',     icon: <BriefcaseBusiness className="w-5 h-5" /> },
+    { id: 'users',        label: 'Usuarios',     icon: <Users className="w-5 h-5" /> },
   ];
 
   const sectionTitles: Record<SectionId, string> = {
@@ -248,6 +270,7 @@ export default function DbConnectionSettings({
     relations:     'Relation Mappings',
     'record-pulls':'Record Pull Sources',
     'sql-jobs':    'SQL Agent Jobs',
+    users:         'Usuarios por Planta',
   };
 
   return (
@@ -299,30 +322,34 @@ export default function DbConnectionSettings({
                   transition={{ duration: 0.18 }}
                   className="space-y-6"
                 >
-                  {/* Theme */}
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 flex items-center justify-between shadow-xs">
+                  {/* Nexteer Mode */}
+                  <div className="bg-white border border-slate-200 rounded-3xl p-5 flex items-center justify-between shadow-xs">
                     <div className="flex items-start gap-3">
-                      <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100/50 dark:border-sky-900/30 flex items-center justify-center text-sky-600 dark:text-sky-400 shrink-0">
-                        {theme === 'dark' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+                      <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+                        nexteerMode
+                          ? 'bg-red-50 border-red-100/50 text-red-600'
+                          : 'bg-slate-50 border-slate-100/50 text-slate-500'
+                      }`}>
+                        {nexteerMode ? <Palette className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
                       </div>
                       <div>
-                        <span className="font-extrabold text-[13px] block mb-0.5 text-slate-800 dark:text-slate-100">
-                          Interface Theme (Visual Mode)
+                        <span className="font-extrabold text-[13px] block mb-0.5 text-slate-800">
+                          Color Mode
                         </span>
-                        <span className="text-slate-400 dark:text-slate-500 text-xs font-semibold leading-relaxed">
-                          Toggle between Light and Dark mode to adjust the contrast and brightness of the application.
+                        <span className="text-slate-400 text-xs font-semibold leading-relaxed">
+                          Nexteer Mode applies the Nexteer Automotive brand color scheme (red accents) across the application.
                         </span>
                       </div>
                     </div>
 
-                    <div className="bg-slate-100 dark:bg-slate-950 p-1 rounded-xl flex items-center border border-slate-200/60 dark:border-slate-800 text-[11px] font-bold shrink-0">
+                    <div className="bg-slate-100 p-1 rounded-xl flex items-center border border-slate-200/60 text-[11px] font-bold shrink-0">
                       <button
                         type="button"
-                        onClick={() => theme !== 'light' && toggleTheme()}
+                        onClick={() => nexteerMode && toggleNexteerMode()}
                         className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer select-none ${
-                          theme === 'light'
+                          !nexteerMode
                             ? 'bg-white text-slate-900 shadow-sm border border-slate-200/40'
-                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                            : 'text-slate-500 hover:text-slate-800'
                         }`}
                       >
                         <Sun className="w-3.5 h-3.5 text-amber-500" />
@@ -330,15 +357,19 @@ export default function DbConnectionSettings({
                       </button>
                       <button
                         type="button"
-                        onClick={() => theme !== 'dark' && toggleTheme()}
+                        onClick={() => !nexteerMode && toggleNexteerMode()}
                         className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer select-none ${
-                          theme === 'dark'
-                            ? 'bg-slate-900 dark:bg-slate-800 text-white shadow-sm border border-slate-800/40 dark:border-slate-700/40'
-                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                          nexteerMode
+                            ? 'text-white shadow-sm'
+                            : 'text-slate-500 hover:text-slate-800'
                         }`}
+                        style={nexteerMode ? { backgroundColor: '#DC0202', borderColor: '#AA0202' } : {}
+                        }
+                        // eslint-disable-next-line no-constant-condition
+                        aria-pressed={nexteerMode}
                       >
-                        <Moon className="w-3.5 h-3.5 text-sky-400" />
-                        <span>Dark</span>
+                        <Palette className="w-3.5 h-3.5" />
+                        <span>Nexteer</span>
                       </button>
                     </div>
                   </div>
@@ -1094,7 +1125,9 @@ export default function DbConnectionSettings({
                                 <span
                                   className="text-[10px] font-bold px-2.5 py-1 rounded-full border"
                                   style={job.enabled
-                                    ? { color: '#0284C7', backgroundColor: '#E0F2FE', borderColor: '#BAE6FD' }
+                                    ? nexteerMode
+                                      ? { color: '#64748B', backgroundColor: '#F1F5F9', borderColor: '#E2E8F0' }
+                                      : { color: '#0284C7', backgroundColor: '#E0F2FE', borderColor: '#BAE6FD' }
                                     : { color: '#94A3B8', backgroundColor: '#F1F5F9', borderColor: '#E2E8F0' }}
                                 >
                                   {job.enabled ? 'Enabled' : 'Disabled'}
@@ -1106,7 +1139,7 @@ export default function DbConnectionSettings({
                                   onClick={() => setConfirmJob({ job, nextEnabled: !job.enabled })}
                                   disabled={togglingJobName === job.name}
                                   className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                                  style={{ backgroundColor: job.enabled ? '#06B6D4' : '#CBD5E1' }}
+                                  style={{ backgroundColor: job.enabled ? (nexteerMode ? '#DC0202' : '#06B6D4') : '#CBD5E1' }}
                                 >
                                   {togglingJobName === job.name ? (
                                     <span className="absolute inset-0 flex items-center justify-center">
@@ -1136,12 +1169,119 @@ export default function DbConnectionSettings({
                 </motion.div>
               )}
 
+              {/* ── USUARIOS ── */}
+              {activeSection === 'users' && (
+                <motion.div
+                  key="users"
+                  initial={{ opacity: 0, y: 15 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -15 }}
+                  transition={{ duration: 0.18 }}
+                  className="space-y-6"
+                >
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-xs">
+                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
+                      <div className="flex items-center gap-2">
+                        <Users className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+                        <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 uppercase tracking-wide">
+                          Usuarios por Planta
+                        </h2>
+                        <span className="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full">
+                          {plantUsers.length}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateUser(true)}
+                        className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        Crear Usuario
+                      </button>
+                    </div>
+
+                    {loadingUsers ? (
+                      <div className="flex items-center justify-center py-10">
+                        <Loader2 className="w-5 h-5 text-sky-500 animate-spin" />
+                      </div>
+                    ) : plantUsers.length === 0 ? (
+                      <div className="text-[10px] font-bold text-slate-400 italic p-6 bg-slate-50/40 dark:bg-slate-950/20 border border-slate-200 dark:border-slate-800 rounded-2xl border-dashed text-center">
+                        No hay usuarios registrados. Usa "Crear Usuario" para agregar el primero.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {plantUsers.map((u) => (
+                          <div
+                            key={u.id}
+                            className="flex items-center gap-4 p-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30 hover:bg-slate-100/60 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            {u.photo_base64 ? (
+                              <img
+                                src={u.photo_base64}
+                                alt={u.full_name}
+                                className="w-10 h-10 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                              />
+                            ) : (
+                              <div className="w-10 h-10 rounded-full bg-sky-100 dark:bg-sky-900/30 flex items-center justify-center shrink-0">
+                                <Users className="w-4 h-4 text-sky-500" />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">{u.full_name}</p>
+                              <div className="flex items-center gap-3 mt-0.5">
+                                <span className="text-[11px] text-slate-400 truncate">{u.email}</span>
+                                <span className="text-[10px] font-semibold text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-900/20 px-2 py-0.5 rounded-full shrink-0">{u.position}</span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-full">
+                                <Building2 className="w-3 h-3" />
+                                {u.plant}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await ApiService.deleteUser(u.id);
+                                    setPlantUsers(prev => prev.filter(x => x.id !== u.id));
+                                    onToast('Usuario eliminado', 'success');
+                                  } catch (err: any) {
+                                    onToast(err.message ?? 'Error al eliminar', 'error');
+                                  }
+                                }}
+                                className="w-7 h-7 rounded-lg flex items-center justify-center text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </motion.div>
+              )}
+
             </AnimatePresence>
           </div>
         </div>
 
 
       </div>
+
+      <AnimatePresence>
+        {showCreateUser && (
+          <CreateUserModal
+            onClose={() => setShowCreateUser(false)}
+            onSuccess={(user) => {
+              setPlantUsers(prev => [...prev, user]);
+              setShowCreateUser(false);
+              onToast(`Usuario "${user.full_name}" creado correctamente`, 'success');
+            }}
+            onToast={onToast}
+          />
+        )}
+      </AnimatePresence>
 
       <AnimatePresence>
         {showLinkWizard && (
@@ -1216,6 +1356,166 @@ export default function DbConnectionSettings({
         )}
       </AnimatePresence>
     </>
+  );
+}
+
+interface CreateUserModalProps {
+  onClose: () => void;
+  onSuccess: (user: PlantUser) => void;
+  onToast: (msg: string, type: ToastType) => void;
+}
+
+function CreateUserModal({ onClose, onSuccess, onToast }: CreateUserModalProps) {
+  const [fullName, setFullName] = React.useState('');
+  const [email, setEmail] = React.useState('');
+  const [position, setPosition] = React.useState('');
+  const [plant, setPlant] = React.useState('');
+  const [photoPreview, setPhotoPreview] = React.useState<string | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const handlePhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => setPhotoPreview(ev.target?.result as string);
+    reader.readAsDataURL(file);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fullName.trim() || !email.trim() || !position.trim() || !plant.trim()) {
+      onToast('Todos los campos son obligatorios', 'error');
+      return;
+    }
+    try {
+      setSaving(true);
+      const user = await ApiService.createUser({
+        full_name: fullName.trim(),
+        email: email.trim(),
+        position: position.trim(),
+        plant: plant.trim(),
+        photo_base64: photoPreview ?? null,
+      });
+      onSuccess(user);
+    } catch (err: any) {
+      onToast(err.message ?? 'Error al crear usuario', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
+      onClick={e => e.target === e.currentTarget && onClose()}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 10 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+        className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-md overflow-hidden"
+        onClick={e => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between px-7 pt-7 pb-5 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-sky-50 dark:bg-sky-900/20 flex items-center justify-center">
+              <UserPlus className="w-5 h-5 text-sky-600" />
+            </div>
+            <div>
+              <h2 className="text-[15px] font-black tracking-tight text-slate-900 dark:text-slate-100">Crear Usuario</h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">Agrega un nuevo usuario a la planta</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Form */}
+        <form onSubmit={handleSubmit} className="px-7 py-6 space-y-4">
+          {/* Photo */}
+          <div className="flex items-center gap-4">
+            <div
+              className="w-16 h-16 rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden cursor-pointer hover:border-sky-400 transition-colors shrink-0 bg-slate-50 dark:bg-slate-800"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {photoPreview ? (
+                <img src={photoPreview} alt="preview" className="w-full h-full object-cover" />
+              ) : (
+                <Upload className="w-5 h-5 text-slate-300" />
+              )}
+            </div>
+            <div>
+              <p className="text-[12px] font-semibold text-slate-700 dark:text-slate-300">Foto de perfil</p>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="text-[11px] text-sky-600 hover:underline cursor-pointer mt-0.5"
+              >
+                Subir desde el equipo
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handlePhoto}
+              />
+            </div>
+          </div>
+
+          {/* Fields */}
+          {[
+            { label: 'Nombre completo', value: fullName, setter: setFullName, placeholder: 'Ej. Juan García López', type: 'text' },
+            { label: 'Correo electrónico', value: email, setter: setEmail, placeholder: 'usuario@nexteer.com', type: 'email' },
+            { label: 'Puesto', value: position, setter: setPosition, placeholder: 'Ej. Shift Lead, Maintenance...', type: 'text' },
+            { label: 'Planta', value: plant, setter: setPlant, placeholder: 'Ej. Planta Juárez 61', type: 'text' },
+          ].map(({ label, value, setter, placeholder, type }) => (
+            <div key={label}>
+              <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 block mb-1.5">
+                {label}
+              </label>
+              <input
+                type={type}
+                value={value}
+                onChange={e => setter(e.target.value)}
+                placeholder={placeholder}
+                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-300 dark:placeholder:text-slate-600 focus:outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500/30 transition-colors"
+              />
+            </div>
+          ))}
+
+          {/* Actions */}
+          <div className="flex items-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex-1 bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-4 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex-1 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-4 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-60"
+            >
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
+              Crear
+            </button>
+          </div>
+        </form>
+      </motion.div>
+    </motion.div>
   );
 }
 

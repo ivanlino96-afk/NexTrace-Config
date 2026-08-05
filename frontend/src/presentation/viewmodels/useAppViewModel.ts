@@ -12,10 +12,10 @@ import {
 import { ApiService } from '../../data/datasources/api';
 import { ToastType } from '../components/Toast';
 
-type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow';
+type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow' | 'trace_audit';
 
 const ALWAYS_VISIBLE: AppView[] = ['dashboard', 'settings'];
-const ALL_VIEWS: AppView[] = ['dashboard', 'settings', 'trace_analyzer', 'audit', 'trace_input', 'workflow'];
+const ALL_VIEWS: AppView[] = ['dashboard', 'settings', 'trace_analyzer', 'audit', 'trace_input', 'workflow', 'trace_audit'];
 const VISIBLE_VIEWS_KEY = 'nhc_visible_views';
 
 function loadVisibleViews(): AppView[] {

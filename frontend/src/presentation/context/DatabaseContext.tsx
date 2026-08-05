@@ -22,6 +22,8 @@ interface DatabaseContextType {
   handleSwitchDatabase: (newDbName: string) => Promise<void>;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
+  nexteerMode: boolean;
+  toggleNexteerMode: () => void;
 }
 
 const DatabaseContext = createContext<DatabaseContextType | undefined>(undefined);
@@ -40,18 +42,32 @@ export const DatabaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return (localStorage.getItem('theme') as 'light' | 'dark') || 'light';
   });
 
-  useEffect(() => {
-    const root = window.document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-    localStorage.setItem('theme', theme);
-  }, [theme]);
-
+  // Dark mode is intentionally NOT applied to the page here.
+  // IntroLoginView manages the dark class directly during the login phase.
   const toggleTheme = useCallback(() => {
-    setTheme(prev => prev === 'light' ? 'dark' : 'light');
+    setTheme(prev => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      localStorage.setItem('theme', next);
+      return next;
+    });
+  }, []);
+
+  const [nexteerMode, setNexteerMode] = useState<boolean>(() => {
+    return localStorage.getItem('nexteer_mode') === 'true';
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (nexteerMode) {
+      root.setAttribute('data-nexteer', 'true');
+    } else {
+      root.removeAttribute('data-nexteer');
+    }
+    localStorage.setItem('nexteer_mode', String(nexteerMode));
+  }, [nexteerMode]);
+
+  const toggleNexteerMode = useCallback(() => {
+    setNexteerMode(prev => !prev);
   }, []);
 
   const refreshData = useCallback(async () => {
@@ -115,7 +131,9 @@ export const DatabaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         refreshData,
         handleSwitchDatabase,
         theme,
-        toggleTheme
+        toggleTheme,
+        nexteerMode,
+        toggleNexteerMode,
       }}
     >
       {children}

@@ -152,12 +152,48 @@ class RunParseRequest(BaseModel):
     debug: bool = Field(False, description="True = modo diagnóstico (ROLLBACK al final, no escribe datos)")
 
 
+class ParseStep(BaseModel):
+    status: str       # "OK" | "PENDIENTE" | "ERROR"
+    step_num: int
+    step_name: str
+
+
+class TraceabilityInsertInfo(BaseModel):
+    traceability_id: Optional[int] = None
+    is_simulated: bool = False   # True cuando debug (ROLLBACK — inserted_Id simulado)
+    ftq_result: Optional[str] = None
+    ftq_desc: Optional[str] = None
+    ftq_error_group: Optional[str] = None
+    ftq_utt: Optional[str] = None
+    ftc: Optional[int] = None
+    sql_preview: Optional[str] = None
+
+
+class GenealogyInfo(BaseModel):
+    assembly_id: Optional[int] = None
+    data_id: Optional[int] = None
+    parent_data_id: Optional[int] = None
+
+
+class BufferMoveInfo(BaseModel):
+    moved: bool = False
+    processing_error: Optional[int] = None
+
+
+class ExecutionDetail(BaseModel):
+    traceability: Optional[TraceabilityInsertInfo] = None
+    genealogy: Optional[GenealogyInfo] = None
+    buffer_move: Optional[BufferMoveInfo] = None
+
+
 class RunParseRecord(BaseModel):
     idx: int
     id: int
     duration_ms: int
     station_id: Optional[str]
     serial: Optional[str]
+    timestamp: Optional[str] = None
+    data_function: Optional[str] = None
 
 
 class RunParseResponse(BaseModel):
@@ -166,3 +202,20 @@ class RunParseResponse(BaseModel):
     total_ms: int
     records: list[RunParseRecord]
     debug_mode: bool
+    steps: list[ParseStep] = []
+    detail: Optional[ExecutionDetail] = None
+    raw_log: list[str] = []
+
+
+class TraceBufferRecord(BaseModel):
+    """
+    Pydantic schema for trace buffer records. Represents a single record from the buffer table
+    with station identification, serial number, error details, and timestamp.
+    """
+    id: int
+    StationID: str
+    StationOP: str
+    Serial: str
+    Error_Code: Optional[int] = None
+    Error_Message: Optional[str] = None
+    Timestamp: str

@@ -1,0 +1,8 @@
+﻿src/presentation/components/FloatingActionButton.tsx(8,9): error TS2503: Cannot find namespace 'React'.
+src/presentation/components/ProjectDetailModal.tsx(37,96): error TS2503: Cannot find namespace 'React'.
+src/presentation/components/ProjectDetailModal.tsx(37,115): error TS2503: Cannot find namespace 'React'.
+src/presentation/views/SettingsView.tsx(267,15): error TS2322: Type '{ key: SectionId; icon: React.ReactNode; label: string; active: boolean; onClick: () => any; }' is not assignable to type 'SidebarNavItemProps'.
+  Property 'key' does not exist on type 'SidebarNavItemProps'.
+src/presentation/views/TraceInputAnalizer.tsx(113,47): error TS2698: Spread types may only be created from object types.
+src/presentation/views/TraceInputAnalizer.tsx(1951,29): error TS2322: Type '{ key: any; project: any; onDelete: (id: string) => void; onOpenDetail: () => any; }' is not assignable to type 'Props'.
+  Property 'key' does not exist on type 'Props'.

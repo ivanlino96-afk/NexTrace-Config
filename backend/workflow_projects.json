@@ -18,7 +18,7 @@
         },
         "measured": {
           "width": 176,
-          "height": 63
+          "height": 62
         },
         "selected": false,
         "dragging": false
@@ -36,7 +36,7 @@
         },
         "measured": {
           "width": 176,
-          "height": 63
+          "height": 62
         },
         "selected": false,
         "dragging": false
@@ -59,8 +59,8 @@
           "stationIdCode": "SD803604X01"
         },
         "measured": {
-          "width": 210,
-          "height": 121
+          "width": 221,
+          "height": 192
         },
         "selected": false,
         "dragging": false
@@ -84,7 +84,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 121
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -108,7 +108,7 @@
         },
         "measured": {
           "width": 226,
-          "height": 121
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -132,7 +132,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 121
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -156,7 +156,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 121
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -180,7 +180,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 121
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -203,8 +203,8 @@
           "stationIdCode": "SD802552X01"
         },
         "measured": {
-          "width": 210,
-          "height": 121
+          "width": 221,
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -227,8 +227,8 @@
           "stationIdCode": "SD804136X01"
         },
         "measured": {
-          "width": 210,
-          "height": 121
+          "width": 221,
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -251,8 +251,8 @@
           "stationIdCode": "SD804136X02"
         },
         "measured": {
-          "width": 210,
-          "height": 121
+          "width": 221,
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -276,7 +276,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 121
+          "height": 192
         },
         "selected": false,
         "dragging": false
@@ -300,7 +300,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 121
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -324,7 +324,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 121
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -348,7 +348,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 121
+          "height": 188
         }
       },
       {
@@ -370,7 +370,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 121
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -393,8 +393,8 @@
           "stationIdCode": "SD804187X02"
         },
         "measured": {
-          "width": 210,
-          "height": 121
+          "width": 221,
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -417,8 +417,8 @@
           "stationIdCode": "SD803428X01"
         },
         "measured": {
-          "width": 210,
-          "height": 121
+          "width": 221,
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -441,8 +441,8 @@
           "stationIdCode": "SD803572X01"
         },
         "measured": {
-          "width": 210,
-          "height": 121
+          "width": 221,
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -466,7 +466,7 @@
         },
         "measured": {
           "width": 265,
-          "height": 121
+          "height": 188
         },
         "selected": false,
         "dragging": false
@@ -745,7 +745,7 @@
       }
     ],
     "created_at": "2026-07-23T21:59:47.033487+00:00",
-    "updated_at": "2026-07-28T13:24:47.063070+00:00"
+    "updated_at": "2026-08-03T20:19:27.624053+00:00"
   },
   {
     "id": "3dcc6510-4ec0-4875-baf3-3354b2c4af0a",
@@ -773,8 +773,8 @@
           "assemblyWorkflowName": "Rolling Assembly"
         },
         "measured": {
-          "width": 223,
-          "height": 147
+          "width": 226,
+          "height": 217
         },
         "selected": false,
         "dragging": false
@@ -797,8 +797,8 @@
           "stationIdCode": "SD803923X02"
         },
         "measured": {
-          "width": 210,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -821,8 +821,8 @@
           "stationIdCode": "SD803924X01"
         },
         "measured": {
-          "width": 210,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -845,8 +845,8 @@
           "stationIdCode": "SD803925X01"
         },
         "measured": {
-          "width": 211,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -869,8 +869,8 @@
           "stationIdCode": "SD803925X03"
         },
         "measured": {
-          "width": 211,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -893,8 +893,8 @@
           "stationIdCode": "SD803925X02"
         },
         "measured": {
-          "width": 211,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -917,8 +917,8 @@
           "stationIdCode": "SD803926X04"
         },
         "measured": {
-          "width": 267,
-          "height": 120
+          "width": 268,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -942,7 +942,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 120
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -966,7 +966,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 120
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -989,8 +989,8 @@
           "stationIdCode": "SD803927X05"
         },
         "measured": {
-          "width": 210,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -1013,8 +1013,8 @@
           "stationIdCode": "SD803927X04"
         },
         "measured": {
-          "width": 210,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -1038,7 +1038,7 @@
         },
         "measured": {
           "width": 270,
-          "height": 120
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -1061,8 +1061,8 @@
           "stationIdCode": "SD803914X01"
         },
         "measured": {
-          "width": 249,
-          "height": 120
+          "width": 255,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -1085,8 +1085,8 @@
           "stationIdCode": "SD803931X01"
         },
         "measured": {
-          "width": 210,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -1109,8 +1109,8 @@
           "stationIdCode": "SD803931X02"
         },
         "measured": {
-          "width": 210,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -1133,8 +1133,8 @@
           "stationIdCode": "SD803919X02"
         },
         "measured": {
-          "width": 249,
-          "height": 120
+          "width": 250,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -1157,8 +1157,8 @@
           "stationIdCode": "SD803899X01"
         },
         "measured": {
-          "width": 210,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -1181,8 +1181,8 @@
           "stationIdCode": "SD803916X02"
         },
         "measured": {
-          "width": 210,
-          "height": 120
+          "width": 225,
+          "height": 190
         },
         "selected": false,
         "dragging": false
@@ -1461,7 +1461,7 @@
       }
     ],
     "created_at": "2026-07-28T13:25:01.732314+00:00",
-    "updated_at": "2026-08-03T01:43:33.254618+00:00"
+    "updated_at": "2026-08-05T15:55:43.928415+00:00"
   },
   {
     "id": "9ae1ea0e-1ca4-4652-a721-f8a8b36f125b",

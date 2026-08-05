@@ -1,8 +1,10 @@
-import { useState } from 'react';
-import type { CSSProperties } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Play, Loader2, CheckCircle2, AlertTriangle, ChevronDown, ChevronUp, RotateCcw } from 'lucide-react';
-import { RunParseResult } from '../../domain/entities';
+import { useState, useEffect } from 'react';
+import {
+  AlertTriangle, CheckCircle2, ChevronDown, ChevronUp,
+  Clock, GitBranch, MinusCircle, Play, RotateCcw, Terminal,
+} from 'lucide-react';
+import type { ExecutionDetail, ParseStep, RunParseRecord, RunParseResult } from '../../domain/entities';
 
 interface RunParseModalProps {
   isOpen: boolean;
@@ -13,113 +15,171 @@ interface RunParseModalProps {
   onRun: (top: number, statOp: number | null, debug: boolean) => Promise<RunParseResult>;
 }
 
-const GS: CSSProperties = {
-  fontFamily: '"Google Sans Text", "Google Sans", Roboto, Arial, sans-serif',
-};
+type Phase = 'config' | 'running' | 'results';
 
-// Palette — minimalista con buen contraste (principios Figma: jerarquía + contraste estratégico)
-const G = {
-  // Backgrounds
-  backdrop:     'rgba(0,0,0,0.32)',
-  card:         '#FFFFFF',
-  surface:      '#F3F5FA',   // cool gray, no blue tint
-  surfaceKpi:   '#F8F9FC',
 
-  // Code block — EL único momento de alto contraste (regla: gasta la audacia en un solo lugar)
-  code:         '#16181D',
-  codeText:     '#9EB4CC',
-  codeBorder:   'rgba(255,255,255,0.06)',
+// ── Sub-components ─────────────────────────────────────────────────────────────
 
-  // Borders
-  border:       'rgba(0,0,0,0.08)',
-  borderStrong: 'rgba(0,0,0,0.14)',
-
-  // Text — cool near-black para mejor contraste en blanco
-  textPrimary:   '#0D0F14',
-  textSecondary: '#5C6474',
-  textMuted:     '#8E96A8',
-
-  // CTA & toggle on state
-  blue:          '#0D0F14',
-  blueHover:     '#2A2D36',
-
-  // Reset button — ghost
-  tonalBg:       'transparent',
-  tonalBgHover:  '#EBEBED',
-  tonalText:     '#5C6474',
-
-  // States
-  green:         '#1A6B36',
-  greenMuted:    '#EDF7F1',
-  greenBorder:   'rgba(26,107,54,0.15)',
-
-  amber:         '#A0470A',
-  amberMuted:    '#FEF9F0',
-  amberBorder:   'rgba(160,71,10,0.14)',
-
-  red:           '#B83232',
-  redMuted:      '#FDF3F3',
-  redBorder:     'rgba(184,50,50,0.14)',
-
-  shadow:        '0 8px 40px rgba(0,0,0,0.12), 0 1px 6px rgba(0,0,0,0.07)',
-};
-
-function GeminiStar({ size = 18 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 28 28" fill="none">
-      <defs>
-        <linearGradient id="gsl" x1="0" y1="28" x2="28" y2="0" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#4285F4" />
-          <stop offset="0.52" stopColor="#9B72CB" />
-          <stop offset="1" stopColor="#EA4335" />
-        </linearGradient>
-      </defs>
-      <path d="M14 2C14 8.627 8.627 14 2 14C8.627 14 14 19.373 14 26C14 19.373 19.373 14 26 14C19.373 14 14 8.627 14 2Z" fill="url(#gsl)" />
-    </svg>
-  );
-}
-
-function Toggle({ value, onChange, disabled, colorActive = G.blue }: {
+function Toggle({ value, onChange, disabled, colorOn = 'bg-sky-600' }: {
   value: boolean;
   onChange: () => void;
   disabled: boolean;
-  colorActive?: string;
+  colorOn?: string;
 }) {
   return (
     <button
       onClick={onChange}
       disabled={disabled}
-      style={{
-        width: 44,
-        height: 24,
-        borderRadius: 9999,
-        background: value ? colorActive : 'rgba(0,0,0,0.14)',
-        position: 'relative',
-        transition: 'background 0.2s',
-        flexShrink: 0,
-        opacity: disabled ? 0.45 : 1,
-        cursor: disabled ? 'not-allowed' : 'pointer',
-        border: 'none',
-        outline: 'none',
-      }}
+      className={`relative shrink-0 w-11 h-6 rounded-full transition-colors border-none outline-none
+        ${value ? colorOn : 'bg-slate-200 dark:bg-slate-600'}
+        ${disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
     >
       <motion.span
-        layout
+        animate={{ left: value ? 23 : 3 }}
         transition={{ type: 'spring', stiffness: 500, damping: 32 }}
-        style={{
-          position: 'absolute',
-          top: 3,
-          left: value ? 23 : 3,
-          width: 18,
-          height: 18,
-          borderRadius: '50%',
-          background: '#fff',
-          boxShadow: '0 1px 4px rgba(0,0,0,0.22)',
-        }}
+        className="absolute top-0.75 w-4.5 h-4.5 bg-white rounded-full shadow-sm"
       />
     </button>
   );
 }
+
+function InfoRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div>
+      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">{label}</p>
+      <p className={`text-xs font-semibold text-slate-700 dark:text-slate-300 truncate ${mono ? 'font-mono' : ''}`}>
+        {value}
+      </p>
+    </div>
+  );
+}
+
+function RecordCard({ record, index }: { record: RunParseRecord; index: number }) {
+  return (
+    <div className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700/50 rounded-2xl p-3.5">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+          Registro #{index} · ID {record.id}
+        </span>
+        <span className="flex items-center gap-1 font-mono text-xs font-bold text-sky-600">
+          <Clock className="w-3 h-3" />
+          {record.duration_ms} ms
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
+        {record.serial      && <InfoRow label="Serial"       value={record.serial}       mono />}
+        {record.station_id  && <InfoRow label="StationID"    value={record.station_id}   mono />}
+        {record.data_function && <InfoRow label="DataFunction" value={record.data_function} />}
+        {record.timestamp   && (
+          <InfoRow label="Timestamp" value={record.timestamp.replace('T', ' ').split('.')[0]} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DetailRow({ label, value, mono = false, accent = false }: { label: string; value: string | number | null | undefined; mono?: boolean; accent?: boolean }) {
+  if (value === null || value === undefined || value === '') return null;
+  return (
+    <div className="flex items-start justify-between gap-3 py-2 border-b border-slate-100 dark:border-slate-700/40 last:border-0">
+      <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 shrink-0 pt-0.5">{label}</span>
+      <span className={`text-xs text-right break-all ${mono ? 'font-mono' : 'font-semibold'} ${accent ? 'text-sky-600 dark:text-sky-400' : 'text-slate-700 dark:text-slate-300'}`}>
+        {String(value)}
+      </span>
+    </div>
+  );
+}
+
+function ExecutionDetailPanel({ detail, debugMode }: { detail: ExecutionDetail; debugMode: boolean }) {
+  const [open, setOpen] = useState(true);
+  const { traceability: t, genealogy: g, buffer_move: b } = detail;
+
+  return (
+    <div className="rounded-2xl border border-slate-100 dark:border-slate-700/50 overflow-hidden">
+      <button
+        onClick={() => setOpen(v => !v)}
+        className="w-full flex items-center justify-between px-4 py-3 bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors border-none cursor-pointer"
+      >
+        <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Detalles de ejecución</span>
+        {open ? <ChevronUp className="w-3.5 h-3.5 text-slate-400" /> : <ChevronDown className="w-3.5 h-3.5 text-slate-400" />}
+      </button>
+
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="overflow-hidden"
+          >
+            <div className="px-4 py-3 flex flex-col gap-4 bg-white dark:bg-slate-900">
+
+              {/* Traceability INSERT */}
+              {t && (
+                <div>
+                  <div className="flex items-center gap-2 mb-2">
+                    <MinusCircle className={`w-3.5 h-3.5 shrink-0 ${t.is_simulated ? 'text-sky-500' : 'text-emerald-500'}`} />
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500">Traceability INSERT</p>
+                    {t.is_simulated && (
+                      <span className="text-[9px] font-bold uppercase tracking-widest text-sky-500 bg-sky-50 dark:bg-sky-900/20 border border-sky-200 dark:border-sky-700/30 rounded-full px-2 py-0.5">
+                        simulado · debug
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <DetailRow label="ID"          value={t.traceability_id} mono accent={t.is_simulated} />
+                    <DetailRow label="FTQ Result"  value={t.ftq_result} />
+                    <DetailRow label="FTQ Desc"    value={t.ftq_desc} />
+                    <DetailRow label="ErrorGroup"  value={t.ftq_error_group} />
+                    <DetailRow label="UTT"         value={t.ftq_utt} />
+                    <DetailRow label="FTC"         value={t.ftc} mono />
+                    {t.sql_preview && (
+                      <div className="mt-2">
+                        <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-1.5">SQL generado (500 chars)</p>
+                        <div className="bg-[#16181D] rounded-xl p-3 overflow-x-auto">
+                          <pre className="font-mono text-[10px] text-[#9EB4CC] whitespace-pre-wrap leading-relaxed m-0">{t.sql_preview}</pre>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Genealogy */}
+              {g && (
+                <div>
+                  <div className="flex items-center gap-2 mb-2">
+                    <GitBranch className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500">Genealogy</p>
+                  </div>
+                  <DetailRow label="Assembly ID"    value={g.assembly_id}    mono />
+                  <DetailRow label="Data ID"        value={g.data_id}        mono />
+                  <DetailRow label="Parent Data ID" value={g.parent_data_id} mono />
+                </div>
+              )}
+
+              {/* Buffer Move */}
+              {b && (
+                <div>
+                  <div className="flex items-center gap-2 mb-2">
+                    <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${b.moved ? 'text-emerald-500' : 'text-slate-400'}`} />
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500">Buffer Move</p>
+                    {debugMode && <span className="text-[9px] font-bold uppercase tracking-widest text-sky-500 bg-sky-50 dark:bg-sky-900/20 border border-sky-200 dark:border-sky-700/30 rounded-full px-2 py-0.5">rollback</span>}
+                  </div>
+                  <DetailRow label="Movido"            value={b.moved ? 'TA_BUFFER_TABLE → TA_BUFFER_TABLE_DONE' : 'No'} />
+                  <DetailRow label="Processing Error"  value={b.processing_error ?? 0} mono accent={b.processing_error === 0} />
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+// ── Main component ──────────────────────────────────────────────────────────────
 
 export default function RunParseModal({
   isOpen,
@@ -129,60 +189,97 @@ export default function RunParseModal({
   onClose,
   onRun,
 }: RunParseModalProps) {
-  const [top, setTop] = useState(10);
-  const [useStatOp, setUseStatOp] = useState(true);
-  const [debug, setDebug] = useState(true);
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<RunParseResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [showRecords, setShowRecords] = useState(false);
+  const [top, setTop]             = useState(1);
+  const [debug, setDebug]         = useState(true);
+  const [phase, setPhase]         = useState<Phase>('config');
 
+  // Estado separado para resultados (para que el animador pueda ver el resultado
+  // antes de que la fase cambie a 'results')
+  const [apiResult, setApiResult] = useState<RunParseResult | null>(null);
+  const [apiError,  setApiError]  = useState<string | null>(null);
+  const [apiDone,   setApiDone]   = useState(false);
+
+  // resultado que se muestra en la fase results
+  const [result, setResult]       = useState<RunParseResult | null>(null);
+  const [error,  setError]        = useState<string | null>(null);
+
+  const [readyToAdvance, setReadyToAdvance] = useState(false);
+  const [showRecords, setShowRecords] = useState(false);
+  const [showLog, setShowLog] = useState(false);
+  const [visibleStepsCount, setVisibleStepsCount] = useState(0);
+
+  const sqlPreview = `EXEC [${dbName}].[dbo].[_TA_PARSE_RESULTS_NHC] @TOP = ${top}, @StatOP = ${stationOP}, @Debug = ${debug ? 1 : 0};`;
+
+  // ── Habilitar "Continuar" cuando la API termina ───────────────────────────
+  useEffect(() => {
+    if (phase !== 'running' || !apiDone) return;
+
+    if (apiError) {
+      setError(apiError);
+      setPhase('config');
+      return;
+    }
+
+    if (apiResult) setReadyToAdvance(true);
+  }, [phase, apiDone, apiResult, apiError]);
+
+  // ── Revelar pasos uno a uno tras recibir resultados ───────────────────────
+  useEffect(() => {
+    if (!readyToAdvance || !apiResult?.steps.length) return;
+    setVisibleStepsCount(0);
+    let count = 0;
+    const total = apiResult.steps.length;
+    const id = setInterval(() => {
+      count++;
+      setVisibleStepsCount(count);
+      if (count >= total) clearInterval(id);
+    }, 110);
+    return () => clearInterval(id);
+  }, [readyToAdvance]);
+
+  // ── Handlers ──────────────────────────────────────────────────────────────
   const handleRun = async () => {
-    setLoading(true);
+    setPhase('running');
+    setApiDone(false);
+    setApiResult(null);
+    setApiError(null);
     setResult(null);
     setError(null);
+    setReadyToAdvance(false);
     setShowRecords(false);
+
     try {
-      const res = await onRun(top, useStatOp ? stationOP : null, debug);
-      setResult(res);
+      const res = await onRun(top, stationOP, debug);
+      setApiResult(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Error desconocido');
+      setApiError(e instanceof Error ? e.message : 'Error desconocido');
     } finally {
-      setLoading(false);
+      setApiDone(true);
     }
   };
 
   const handleClose = () => {
-    if (loading) return;
-    setResult(null);
-    setError(null);
-    setShowRecords(false);
+    if (phase === 'running' && !readyToAdvance) return;
+    setPhase('config');
+    setResult(null); setError(null); setApiResult(null); setApiError(null);
+    setApiDone(false); setReadyToAdvance(false); setShowRecords(false); setShowLog(false);
     onClose();
   };
 
-  const sqlPreview = `EXEC [${dbName}].[dbo].[_TA_PARSE_RESULTS_NHC]\n    @TOP    = ${top},\n    @StatOP = ${useStatOp ? stationOP : 'NULL'},\n    @Debug  = ${debug ? 1 : 0};`;
-
-  const label: CSSProperties = {
-    ...GS,
-    fontSize: 10,
-    fontWeight: 500,
-    color: G.textMuted,
-    letterSpacing: '0.07em',
-    textTransform: 'uppercase',
-    display: 'block',
-    margin: 0,
+  const handleReset = () => {
+    setPhase('config');
+    setResult(null); setError(null); setApiResult(null); setApiError(null);
+    setApiDone(false); setReadyToAdvance(false); setShowRecords(false); setShowLog(false);
   };
 
-  const pill: CSSProperties = {
-    background: G.surface,
-    border: `1px solid ${G.border}`,
-    borderRadius: 10,
-    padding: '12px 16px',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
+  const handleContinue = () => {
+    if (!apiResult) return;
+    setResult(apiResult);
+    setPhase('results');
   };
+
+  const hasSteps    = (result?.steps ?? []).length > 0;
+  const hasPendiente = (result?.steps ?? []).some(s => s.status === 'PENDIENTE');
 
   return (
     <AnimatePresence>
@@ -192,17 +289,7 @@ export default function RunParseModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 80,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 16,
-            background: G.backdrop,
-            backdropFilter: 'blur(6px)',
-          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-md"
           onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}
         >
           <motion.div
@@ -210,387 +297,479 @@ export default function RunParseModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 14 }}
             transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-            style={{
-              ...GS,
-              width: '100%',
-              maxWidth: 540,
-              background: G.card,
-              border: `1px solid rgba(0,0,0,0.09)`,
-              borderRadius: 20,
-              boxShadow: G.shadow,
-              overflow: 'hidden',
-            }}
+            className="w-full max-w-125 bg-white dark:bg-slate-900 rounded-3xl shadow-2xl overflow-hidden border border-black/6 dark:border-white/6"
           >
-            {/* ── Header ── */}
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '18px 24px 16px',
-              borderBottom: `1px solid ${G.border}`,
-              background: G.surface,
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
-                <div style={{
-                  width: 30,
-                  height: 30,
-                  borderRadius: 8,
-                  background: '#fff',
-                  border: `1px solid ${G.border}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                  boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
-                }}>
-                  <GeminiStar size={18} />
+
+            {/* Header */}
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-sky-100 dark:bg-sky-900/30 flex items-center justify-center shrink-0">
+                  <Terminal className="w-5 h-5 text-sky-600" />
                 </div>
                 <div>
-                  <p style={{ ...label, fontSize: 10, letterSpacing: '0.07em', marginBottom: 2 }}>
+                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">
                     Parse Results SP
                   </p>
-                  <h3 style={{
-                    fontSize: 13,
-                    fontWeight: 600,
-                    color: G.textPrimary,
-                    maxWidth: 240,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    margin: 0,
-                  }}>
+                  <h3 className="text-sm font-black tracking-tight text-slate-900 dark:text-white truncate max-w-55">
                     {stationName}
                   </h3>
                 </div>
               </div>
-
               <button
                 onClick={handleClose}
-                disabled={loading}
-                style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: 9999,
-                  background: '#fff',
-                  border: `1px solid ${G.border}`,
-                  color: G.textMuted,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: loading ? 'not-allowed' : 'pointer',
-                  opacity: loading ? 0.4 : 1,
-                  transition: 'all 0.15s',
-                  flexShrink: 0,
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-                }}
-                onMouseEnter={e => { if (!loading) { const b = e.currentTarget as HTMLButtonElement; b.style.background = G.surfaceDeep; b.style.color = G.textPrimary; }}}
-                onMouseLeave={e => { const b = e.currentTarget as HTMLButtonElement; b.style.background = '#fff'; b.style.color = G.textMuted; }}
+                disabled={phase === 'running'}
+                className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl px-4 py-2 text-xs font-bold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <X size={14} />
+                Close
               </button>
             </div>
 
-            {/* ── Body ── */}
-            <div style={{ padding: '20px 24px 0', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <AnimatePresence mode="wait">
 
-              {/* Parameters */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {/* ── CONFIG ── */}
+              {phase === 'config' && (
+                <motion.div
+                  key="config"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  transition={{ duration: 0.18 }}
+                >
+                  <div className="px-5 py-4 flex flex-col gap-4 overflow-y-auto max-h-[66vh]">
 
-                {/* TOP */}
-                <div>
-                  <p style={{ ...label, marginBottom: 6 }}>@TOP — Registros a procesar</p>
-                  <input
-                    type="number"
-                    min={1}
-                    max={500}
-                    value={top}
-                    onChange={(e) => setTop(Math.max(1, Math.min(500, parseInt(e.target.value) || 1)))}
-                    disabled={loading}
-                    style={{
-                      ...GS,
-                      width: '100%',
-                      background: G.surface,
-                      border: `1px solid ${G.border}`,
-                      borderRadius: 9,
-                      padding: '10px 14px',
-                      fontSize: 14,
-                      fontWeight: 600,
-                      color: G.textPrimary,
-                      outline: 'none',
-                      boxSizing: 'border-box',
-                      opacity: loading ? 0.5 : 1,
-                      fontFamily: '"Roboto Mono", "JetBrains Mono", monospace',
-                      transition: 'border-color 0.15s, box-shadow 0.15s',
-                    }}
-                    onFocus={e => { e.currentTarget.style.borderColor = 'rgba(0,0,0,0.3)'; e.currentTarget.style.boxShadow = '0 0 0 3px rgba(13,15,20,0.08)'; }}
-                    onBlur={e => { e.currentTarget.style.borderColor = G.border; e.currentTarget.style.boxShadow = 'none'; }}
-                  />
-                </div>
-
-                {/* StatOP */}
-                <div style={pill}>
-                  <div>
-                    <p style={{ ...label, marginBottom: 4 }}>@StatOP</p>
-                    <p style={{
-                      fontFamily: '"Roboto Mono", "JetBrains Mono", monospace',
-                      fontSize: 13,
-                      fontWeight: 600,
-                      color: useStatOp ? G.blue : G.textSecondary,
-                      margin: 0,
-                    }}>
-                      {useStatOp ? stationOP : 'NULL — todas las estaciones'}
-                    </p>
-                  </div>
-                  <Toggle value={useStatOp} onChange={() => setUseStatOp(v => !v)} disabled={loading} colorActive={G.blue} />
-                </div>
-
-                {/* Debug */}
-                <div style={{
-                  ...pill,
-                  background: debug ? G.amberMuted : G.surface,
-                  border: `1px solid ${debug ? G.amberBorder : G.border}`,
-                  transition: 'all 0.2s',
-                }}>
-                  <div>
-                    <p style={{ ...label, color: debug ? G.amber : G.textMuted, marginBottom: 4 }}>
-                      @Debug — Modo diagnóstico
-                    </p>
-                    <p style={{ fontSize: 12, color: debug ? '#92400E' : G.textMuted, margin: 0 }}>
-                      {debug
-                        ? 'ROLLBACK al final — no escribe datos'
-                        : 'Modo producción — escribe en _TRACEABILITY'}
-                    </p>
-                  </div>
-                  <Toggle value={debug} onChange={() => setDebug(v => !v)} disabled={loading} colorActive={G.amber} />
-                </div>
-              </div>
-
-              {/* SQL Preview — fondo oscuro: el único momento de alto contraste en el modal */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-                <p style={{ ...label, marginBottom: 7 }}>SQL a ejecutar</p>
-                <div style={{
-                  background: G.code,
-                  border: `1px solid ${G.codeBorder}`,
-                  borderRadius: 10,
-                  padding: '14px 18px',
-                  overflow: 'hidden',
-                }}>
-                  <pre style={{
-                    fontFamily: '"Roboto Mono", "JetBrains Mono", "Cascadia Code", monospace',
-                    fontSize: 12,
-                    color: G.codeText,
-                    margin: 0,
-                    whiteSpace: 'pre-wrap',
-                    lineHeight: 1.75,
-                    letterSpacing: '0.01em',
-                  }}>
-                    {sqlPreview}
-                  </pre>
-                </div>
-              </div>
-
-              {/* Result */}
-              <AnimatePresence>
-                {result && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.18 }}
-                    style={{
-                      background: result.debug_mode ? G.amberMuted : G.greenMuted,
-                      border: `1px solid ${result.debug_mode ? G.amberBorder : G.greenBorder}`,
-                      borderRadius: 14,
-                      padding: '14px 16px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 12,
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <CheckCircle2 size={15} style={{ color: result.debug_mode ? G.amber : G.green, flexShrink: 0 }} />
-                      <span style={{ fontSize: 13, fontWeight: 600, color: result.debug_mode ? G.amber : G.green }}>
-                        {result.debug_mode
-                          ? 'Debug OK — ROLLBACK aplicado, sin escritura'
-                          : `${result.processed} registros procesados correctamente`}
-                      </span>
-                    </div>
-
-                    {/* KPIs */}
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
-                      {[
-                        { label: 'Procesados', value: result.processed },
-                        { label: 'Avg ms', value: result.avg_ms.toFixed(0) },
-                        { label: 'Total ms', value: result.total_ms },
-                      ].map(({ label: lbl, value }) => (
-                        <div key={lbl} style={{
-                          background: G.surfaceKpi,
-                          border: `1px solid ${G.border}`,
-                          borderRadius: 8,
-                          padding: '7px 6px',
-                          textAlign: 'center',
-                        }}>
-                          <p style={{ fontSize: 9, fontWeight: 500, color: G.textMuted, marginBottom: 3, letterSpacing: '0.04em', textTransform: 'uppercase' }}>{lbl}</p>
-                          <p style={{
-                            fontFamily: '"Roboto Mono", monospace',
-                            fontSize: 16,
-                            fontWeight: 600,
-                            color: G.textPrimary,
-                            margin: 0,
-                          }}>{value}</p>
+                    {error && (
+                      <div className="bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-700/30 rounded-2xl p-4 flex items-start gap-3">
+                        <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 mb-1">Error al ejecutar</p>
+                          <p className="font-mono text-[11px] text-rose-500 dark:text-rose-400 break-all m-0">{error}</p>
                         </div>
-                      ))}
-                    </div>
-
-                    {result.records.length > 0 && (
-                      <button
-                        onClick={() => setShowRecords(v => !v)}
-                        style={{
-                          ...GS,
-                          background: 'none',
-                          border: 'none',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 4,
-                          fontSize: 12,
-                          color: G.textMuted,
-                          cursor: 'pointer',
-                          padding: '2px 0',
-                          transition: 'color 0.15s',
-                        }}
-                        onMouseEnter={e => (e.currentTarget.style.color = G.textSecondary)}
-                        onMouseLeave={e => (e.currentTarget.style.color = G.textMuted)}
-                      >
-                        {showRecords ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                        {showRecords ? 'Ocultar' : 'Ver'} detalle por registro
-                      </button>
+                      </div>
                     )}
 
-                    <AnimatePresence>
-                      {showRecords && (
-                        <motion.div
-                          initial={{ height: 0, opacity: 0 }}
-                          animate={{ height: 'auto', opacity: 1 }}
-                          exit={{ height: 0, opacity: 0 }}
-                          transition={{ duration: 0.18 }}
-                          style={{ overflow: 'hidden' }}
-                        >
-                          <div style={{ maxHeight: 160, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 3 }}>
-                            {result.records.map((r) => (
-                              <div key={r.idx} style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 10,
-                                background: G.surfaceKpi,
-                                border: `1px solid ${G.border}`,
-                                borderRadius: 8,
-                                padding: '6px 12px',
-                              }}>
-                                <span style={{ fontFamily: 'monospace', fontSize: 11, color: G.textMuted, width: 18 }}>{r.idx}</span>
-                                <span style={{ fontFamily: 'monospace', fontSize: 12, color: G.textSecondary, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {r.serial ?? '—'}
-                                </span>
-                                <span style={{ fontFamily: 'monospace', fontSize: 11, color: G.blue, flexShrink: 0, fontWeight: 600 }}>{r.duration_ms} ms</span>
-                              </div>
-                            ))}
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </motion.div>
-                )}
-
-                {error && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    style={{
-                      background: G.redMuted,
-                      border: `1px solid ${G.redBorder}`,
-                      borderRadius: 12,
-                      padding: '12px 16px',
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: 10,
-                    }}
-                  >
-                    <AlertTriangle size={15} style={{ color: G.red, flexShrink: 0, marginTop: 1 }} />
                     <div>
-                      <p style={{ fontSize: 13, fontWeight: 600, color: G.red, marginBottom: 4 }}>Error al ejecutar</p>
-                      <p style={{ fontFamily: 'monospace', fontSize: 12, color: '#922B21', wordBreak: 'break-all', margin: 0 }}>{error}</p>
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">Parameters</p>
+                      <div className="flex flex-col gap-2">
+
+                        <div className="flex items-center justify-between bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700/50 rounded-xl px-4 py-3">
+                          <div>
+                            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1">@TOP</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Registros a procesar</p>
+                          </div>
+                          <input
+                            type="number" min={1} max={500} value={top}
+                            onChange={(e) => setTop(Math.max(1, Math.min(500, parseInt(e.target.value) || 1)))}
+                            className="w-20 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl px-3 py-2 text-sm font-black text-center text-slate-900 dark:text-white font-mono outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-400 transition-all"
+                          />
+                        </div>
+
+                        <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700/50 rounded-xl px-4 py-3">
+                          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1">@StatOP</p>
+                          <p className="text-xs font-semibold font-mono text-slate-900 dark:text-white">{stationOP}</p>
+                        </div>
+
+                        <div className={`flex items-center justify-between rounded-xl px-4 py-3 border transition-colors ${
+                          debug
+                            ? 'bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-700/30'
+                            : 'bg-slate-50 dark:bg-slate-800/50 border-slate-100 dark:border-slate-700/50'
+                        }`}>
+                          <div>
+                            <p className={`text-[10px] font-bold uppercase tracking-widest mb-1 ${debug ? 'text-amber-500' : 'text-slate-400'}`}>
+                              @Debug — Modo diagnóstico
+                            </p>
+                            <p className={`text-xs ${debug ? 'text-amber-700 dark:text-amber-400' : 'text-slate-400'}`}>
+                              {debug ? 'ROLLBACK al final — no escribe datos' : 'Modo producción — escribe en _TRACEABILITY'}
+                            </p>
+                          </div>
+                          <Toggle value={debug} onChange={() => setDebug(v => !v)} disabled={false} colorOn="bg-amber-500" />
+                        </div>
+                      </div>
                     </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
 
-              {/* Actions — Apple/Xcode style: separator + right-aligned compact buttons */}
-              <div style={{
-                borderTop: `1px solid ${G.border}`,
-                marginTop: 4,
-                padding: '14px 0 18px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                gap: 8,
-              }}>
-                {result && (
-                  <button
-                    onClick={() => { setResult(null); setError(null); setShowRecords(false); }}
-                    style={{
-                      ...GS,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      background: 'none',
-                      border: `1px solid ${G.border}`,
-                      borderRadius: 7,
-                      padding: '7px 16px',
-                      fontSize: 13,
-                      fontWeight: 400,
-                      color: G.textMuted,
-                      cursor: 'pointer',
-                      transition: 'background 0.12s, color 0.12s',
-                    }}
-                    onMouseEnter={e => { const b = e.currentTarget as HTMLButtonElement; b.style.background = G.surface; b.style.color = G.textSecondary; }}
-                    onMouseLeave={e => { const b = e.currentTarget as HTMLButtonElement; b.style.background = 'none'; b.style.color = G.textMuted; }}
-                  >
-                    <RotateCcw size={11} /> Limpiar
-                  </button>
-                )}
+                  </div>
 
-                <button
-                  onClick={handleRun}
-                  disabled={loading}
-                  style={{
-                    ...GS,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    background: loading ? '#555' : G.blue,
-                    border: 'none',
-                    borderRadius: 7,
-                    padding: '8px 20px',
-                    fontSize: 13,
-                    fontWeight: 500,
-                    color: '#fff',
-                    cursor: loading ? 'not-allowed' : 'pointer',
-                    transition: 'background 0.12s, transform 0.1s',
-                    letterSpacing: '0.01em',
-                  }}
-                  onMouseEnter={e => { if (!loading) (e.currentTarget as HTMLButtonElement).style.background = G.blueHover; }}
-                  onMouseLeave={e => { if (!loading) (e.currentTarget as HTMLButtonElement).style.background = G.blue; }}
-                  onMouseDown={e => { if (!loading) (e.currentTarget as HTMLButtonElement).style.transform = 'scale(0.97)'; }}
-                  onMouseUp={e => { (e.currentTarget as HTMLButtonElement).style.transform = 'scale(1)'; }}
+                  <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      onClick={handleRun}
+                      className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Run Parse SP
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+
+              {/* ── RUNNING ── */}
+              {phase === 'running' && (
+                <motion.div
+                  key="running"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  transition={{ duration: 0.18 }}
+                  className="px-5 py-5 flex flex-col gap-4"
                 >
-                  {loading
-                    ? <><Loader2 size={13} className="animate-spin" /> Ejecutando...</>
-                    : <><Play size={13} /> Ejecutar SP</>
-                  }
-                </button>
-              </div>
-            </div>
+                  {/* Spinner */}
+                  <div className="flex flex-col items-center gap-3 py-1">
+                    <div className="relative w-11 h-11">
+                      <AnimatePresence mode="wait">
+                        {readyToAdvance ? (
+                          <motion.div
+                            key="done"
+                            initial={{ scale: 0, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+                            className={`absolute inset-0 rounded-full flex items-center justify-center ${
+                              apiResult?.processed === 0
+                                ? 'bg-amber-500'
+                                : (apiResult?.steps ?? []).some(s => s.status === 'FALLO' || s.status === 'ERROR')
+                                ? 'bg-rose-500'
+                                : 'bg-emerald-500'
+                            }`}
+                          >
+                            {apiResult?.processed === 0
+                              ? <AlertTriangle className="w-5 h-5 text-white" />
+                              : (apiResult?.steps ?? []).some(s => s.status === 'FALLO' || s.status === 'ERROR')
+                              ? <AlertTriangle className="w-5 h-5 text-white" />
+                              : <CheckCircle2 className="w-5 h-5 text-white" />
+                            }
+                          </motion.div>
+                        ) : (
+                          <motion.div key="running" className="absolute inset-0">
+                            <div className="absolute inset-0 rounded-full border-4 border-sky-100 dark:border-sky-900/30" />
+                            <div className="absolute inset-0 rounded-full border-4 border-transparent border-t-sky-600 animate-spin" />
+                            <div className="absolute inset-2 rounded-full bg-sky-50 dark:bg-sky-900/20 flex items-center justify-center">
+                              <Terminal className="w-4 h-4 text-sky-600" />
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                    <div className="text-center">
+                      <AnimatePresence mode="wait">
+                        {readyToAdvance ? (
+                          <motion.p
+                            key="done-text"
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -6 }}
+                            className={`text-sm font-black tracking-tight ${
+                              apiResult?.processed === 0
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : (apiResult?.steps ?? []).some(s => s.status === 'FALLO' || s.status === 'ERROR')
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }`}
+                          >
+                            {apiResult?.processed === 0
+                              ? 'Sin registros'
+                              : (apiResult?.steps ?? []).some(s => s.status === 'FALLO' || s.status === 'ERROR')
+                              ? 'Fallo detectado'
+                              : 'Completado'
+                            }
+                          </motion.p>
+                        ) : (
+                          <motion.p
+                            key="running-text"
+                            initial={{ opacity: 0, y: 6 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -6 }}
+                            className="text-sm font-black tracking-tight text-slate-900 dark:text-white"
+                          >
+                            Ejecutando SP...
+                          </motion.p>
+                        )}
+                      </AnimatePresence>
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">{dbName}</p>
+                    </div>
+                  </div>
+
+                  {/* Indicador de espera (solo mientras ejecuta) */}
+                  <AnimatePresence>
+                    {!readyToAdvance && (
+                      <motion.div
+                        key="waiting"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0, height: 0 }}
+                        transition={{ duration: 0.15 }}
+                        className="flex flex-col items-center gap-3 py-4"
+                      >
+                        <div className="flex items-center gap-2">
+                          {[0, 1, 2].map(i => (
+                            <motion.div
+                              key={i}
+                              className="w-2 h-2 rounded-full bg-sky-400"
+                              animate={{ opacity: [0.3, 1, 0.3], scale: [0.8, 1.1, 0.8] }}
+                              transition={{ duration: 1.2, repeat: Infinity, delay: i * 0.2 }}
+                            />
+                          ))}
+                        </div>
+                        <p className="text-xs text-slate-400 font-semibold">
+                          Ejecutando procedimiento almacenado…
+                        </p>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Pasos progresivos — aparecen uno a uno al finalizar */}
+                  <AnimatePresence>
+                    {readyToAdvance && (apiResult?.steps ?? []).length > 0 && (
+                      <motion.div
+                        key="steps"
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.18 }}
+                        className="overflow-y-auto max-h-64"
+                      >
+                        <div className="bg-slate-50 dark:bg-slate-800/40 rounded-2xl overflow-hidden border border-slate-100 dark:border-slate-700/50">
+                          {(apiResult?.steps ?? []).slice(0, visibleStepsCount).map((step, i) => {
+                            const totalSteps = (apiResult?.steps ?? []).length;
+                            const isRevealing = i === visibleStepsCount - 1 && visibleStepsCount < totalSteps;
+                            const isBypass  = step.step_num === 9 && debug;
+                            const isFallo   = step.status === 'FALLO' || step.status === 'ERROR';
+                            const isOmitido = step.status === 'OMITIDO';
+                            const isOK      = step.status === 'OK';
+                            return (
+                              <motion.div
+                                key={step.step_num}
+                                initial={{ opacity: 0, x: -8 }}
+                                animate={{ opacity: isOmitido && !isRevealing ? 0.45 : 1, x: 0 }}
+                                transition={{ duration: 0.15 }}
+                                className={`flex items-center gap-2.5 px-4 py-2.5 border-b border-slate-100 dark:border-slate-700/40 last:border-0 ${
+                                  isFallo && !isBypass && !isRevealing ? 'bg-rose-50 dark:bg-rose-900/10' : ''
+                                }`}
+                              >
+                                {isRevealing ? (
+                                  <motion.div
+                                    className="w-3.5 h-3.5 rounded-full border-2 border-sky-400 border-t-transparent shrink-0"
+                                    animate={{ rotate: 360 }}
+                                    transition={{ duration: 0.6, repeat: Infinity, ease: 'linear' }}
+                                  />
+                                ) : isBypass ? (
+                                  <MinusCircle className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                ) : isOmitido ? (
+                                  <MinusCircle className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
+                                ) : isOK ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                ) : isFallo ? (
+                                  <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                                ) : (
+                                  <span className="w-3.5 h-3.5 rounded-full border-2 border-amber-400 shrink-0 inline-block" />
+                                )}
+                                <span className="font-mono text-[10px] text-slate-400 w-4 shrink-0">{step.step_num}</span>
+                                <span className={`text-xs flex-1 ${
+                                  isRevealing ? 'text-sky-600 dark:text-sky-400' :
+                                  isBypass    ? 'text-sky-600 dark:text-sky-400' :
+                                  isOmitido   ? 'text-slate-400 dark:text-slate-500' :
+                                  isOK        ? 'text-slate-700 dark:text-slate-300' :
+                                  isFallo     ? 'text-rose-600 dark:text-rose-400 font-semibold' :
+                                                'text-amber-600 dark:text-amber-400'
+                                }`}>{step.step_name}</span>
+                                {!isRevealing && (
+                                  <span className={`text-[9px] font-bold uppercase tracking-widest shrink-0 ${
+                                    isBypass  ? 'text-sky-500' :
+                                    isOmitido ? 'text-slate-400' :
+                                    isOK      ? 'text-emerald-500' :
+                                    isFallo   ? 'text-rose-500' : 'text-amber-400'
+                                  }`}>{isBypass ? 'bypass' : step.status.toLowerCase()}</span>
+                                )}
+                              </motion.div>
+                            );
+                          })}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Panel de log diagnóstico */}
+                  <AnimatePresence>
+                    {readyToAdvance && showLog && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        transition={{ duration: 0.2 }}
+                        className="overflow-hidden"
+                      >
+                        <div className="bg-[#16181D] rounded-xl p-3 overflow-y-auto max-h-48">
+                          {(apiResult?.raw_log ?? []).map((line, i) => (
+                            <p key={i} className="font-mono text-[10px] text-[#9EB4CC] leading-relaxed whitespace-pre-wrap">{line || ' '}</p>
+                          ))}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Footer con botón Continuar */}
+                  <AnimatePresence>
+                    {readyToAdvance && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.2 }}
+                        className="flex items-center justify-between px-5 py-4 border-t border-slate-100 dark:border-slate-800"
+                      >
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => setShowLog(v => !v)}
+                            className="flex items-center gap-1.5 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-full px-4 py-2.5 text-xs font-bold transition-all active:scale-95"
+                          >
+                            <Terminal className="w-3.5 h-3.5" />
+                            Log
+                          </button>
+                          <button
+                            onClick={handleContinue}
+                            className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md"
+                          >
+                            Ver resultados
+                          </button>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </motion.div>
+              )}
+
+              {/* ── RESULTS ── */}
+              {phase === 'results' && result && (
+                <motion.div
+                  key="results"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <div className="overflow-y-auto max-h-[66vh]">
+
+                    {/* Status banner — solo en modo normal */}
+                    {!result.debug_mode && (
+                      <div className="px-5 py-3.5 flex items-center gap-2.5 bg-emerald-50 dark:bg-emerald-900/20 border-b border-emerald-200 dark:border-emerald-700/30">
+                        <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+                        <div className="flex-1 min-w-0">
+                          <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                            {result.processed} registro{result.processed !== 1 ? 's' : ''} procesado{result.processed !== 1 ? 's' : ''} correctamente
+                          </p>
+                          {hasPendiente && (
+                            <p className="text-[10px] text-amber-500 mt-0.5">Algunos pasos en estado PENDIENTE</p>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="px-5 py-4 flex flex-col gap-5">
+
+                      {/* Banner 0 registros */}
+                      {result.processed === 0 && (
+                        <div className="bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-700/30 rounded-2xl px-4 py-3 flex items-start gap-2.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                          <div>
+                            <p className="text-xs font-bold text-amber-700 dark:text-amber-400">Sin registros a procesar</p>
+                            <p className="text-[10px] text-amber-600 dark:text-amber-500 mt-0.5 leading-relaxed">
+                              No hay registros disponibles en <span className="font-mono">TA_BUFFER_TABLE</span> para esta operación.
+                              Posible causa: todos los registros tienen <span className="font-mono">Processing_Error ≠ 0</span> y el SP los omite automáticamente.
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* KPIs */}
+                      <div className="grid grid-cols-3 gap-2">
+                        {([
+                          { label: 'Procesados', value: result.processed },
+                          { label: 'Avg ms',     value: result.avg_ms.toFixed(0) },
+                          { label: 'Total ms',   value: result.total_ms },
+                        ] as { label: string; value: string | number }[]).map(({ label, value }) => (
+                          <div key={label} className="bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700/50 rounded-2xl p-3 text-center">
+                            <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-1">{label}</p>
+                            <p className="font-mono text-lg font-black text-slate-900 dark:text-white leading-none">{value}</p>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Records */}
+                      {result.records.length > 0 && (
+                        <div>
+                          <div className="flex items-center justify-between mb-2">
+                            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                              Registros procesados
+                            </p>
+                            {result.records.length > 1 && (
+                              <button
+                                onClick={() => setShowRecords(v => !v)}
+                                className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-slate-400 hover:text-sky-600 transition-colors bg-transparent border-none cursor-pointer"
+                              >
+                                {showRecords ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                {showRecords ? 'Ocultar' : `Ver ${result.records.length}`}
+                              </button>
+                            )}
+                          </div>
+
+                          <RecordCard record={result.records[0]} index={1} />
+
+                          <AnimatePresence>
+                            {showRecords && result.records.length > 1 && (
+                              <motion.div
+                                initial={{ height: 0, opacity: 0 }}
+                                animate={{ height: 'auto', opacity: 1 }}
+                                exit={{ height: 0, opacity: 0 }}
+                                transition={{ duration: 0.2 }}
+                                className="overflow-hidden"
+                              >
+                                <div className="flex flex-col gap-2 mt-2">
+                                  {result.records.slice(1).map((r, i) => (
+                                    <div key={r.idx}>
+                                      <RecordCard record={r} index={i + 2} />
+                                    </div>
+                                  ))}
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </div>
+                      )}
+
+                      {/* Execution detail */}
+                      {result.detail && (
+                        <ExecutionDetailPanel detail={result.detail} debugMode={result.debug_mode} />
+                      )}
+
+                      {/* Debug notice */}
+                      {result.debug_mode && (
+                        <div className="bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-700/30 rounded-2xl px-4 py-3 flex items-start gap-2.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                          <p className="text-xs text-amber-700 dark:text-amber-400">
+                            <span className="font-bold">DEBUG MODE — </span>
+                            ROLLBACK aplicado. Ningún dato fue escrito en base de datos.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Footer */}
+                  <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      onClick={handleReset}
+                      className="flex items-center gap-1.5 bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Nueva ejecución
+                    </button>
+                    <button
+                      onClick={handleRun}
+                      className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Ejecutar de nuevo
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+
+            </AnimatePresence>
           </motion.div>
         </motion.div>
       )}

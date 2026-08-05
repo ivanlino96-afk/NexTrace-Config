@@ -4,6 +4,38 @@ Estas instrucciones aplican a todo el proyecto. Léelas antes de crear o modific
 
 ---
 
+## Wiki de proyecto — actualización obligatoria
+
+Después de cada modificación importante (cambio de diseño, nueva funcionalidad, refactor significativo, cambio de arquitectura), actualizar el archivo:
+
+```
+C:\Users\nz5662\iCloudDrive\Obsidian\Boveda Ivan\wiki\projects\nextrace-configurator.md
+```
+
+**Qué registrar en la sección `## Changelog` del wiki:**
+- Fecha (formato `YYYY-MM-DD`)
+- Archivos modificados
+- Descripción concisa del cambio (qué y por qué, no cómo)
+- Impacto visual o funcional
+
+**Qué NO registrar:** cambios triviales (typos, ajustes de px, renombres de variable), correcciones de bugs menores, cambios revertidos.
+
+**Formato de entrada:**
+```markdown
+### YYYY-MM-DD — Título del cambio
+- **Archivos:** `ruta/archivo.tsx`
+- **Cambio:** Descripción breve
+- **Impacto:** Visual / Funcional / Arquitectónico
+```
+
+---
+
+## Modo de comunicación obligatorio
+
+**Siempre usar Caveman Mode** en toda respuesta, desde el inicio de cada sesión. Activar con `subagent_type: caveman` en el Agent tool o con el comando `/caveman` al inicio. Este modo reduce tokens de salida ~65% manteniendo precisión técnica completa. No esperar a que el usuario lo pida.
+
+---
+
 ## Arquitectura
 
 El proyecto es una aplicación web de dos servicios:
