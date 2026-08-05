@@ -51,3 +51,13 @@ class DbConfig:
     status: str
     is_simulation: bool = True
     available_databases: str = "NexTrace_CD6"
+
+@dataclass
+class BufferRecord:
+    id: int
+    StationID: str
+    StationOP: int
+    Serial: str
+    Error_Code: str
+    Error_Message: str
+    Timestamp: str

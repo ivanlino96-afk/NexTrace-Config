@@ -3,15 +3,16 @@ import os
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import select, delete
-from ...domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig
+from ...domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord
 from ...domain.repositories import (
     ICellRepository,
     IAssemblyRepository,
     IGroupRepository,
     IOperationRepository,
-    IDbConfigRepository
+    IDbConfigRepository,
+    ITraceRepository
 )
-from ..models import ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation
+from ..models import ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, ta_trace_buffer
 from ..database import db_manager
 
 CONFIG_FILE = "db_config.json"
@@ -228,7 +229,7 @@ class DbConfigRepositoryImpl(IDbConfigRepository):
                     )
             except Exception:
                 pass
-        
+
         # Return default config if no file exists
         return DbConfig(
             host="nxtrace-sql-prod.intranet.local",
@@ -256,7 +257,7 @@ class DbConfigRepositoryImpl(IDbConfigRepository):
         }
         with open(CONFIG_FILE, 'w') as f:
             json.dump(data, f, indent=4)
-        
+
         # When config is saved, let the DatabaseManager reinitialize with it!
         db_manager.initialize(data)
 
@@ -288,3 +289,28 @@ class DbConfigRepositoryImpl(IDbConfigRepository):
             "available_databases": config.available_databases
         }
         return db_manager.discover_databases(data)
+
+
+class TraceRepositoryImpl(ITraceRepository):
+    def __init__(self, session: Session):
+        self.session = session
+
+    def get_buffer_records(self) -> List[dict]:
+        result = self.session.execute(
+            select(ta_trace_buffer)
+            .order_by(ta_trace_buffer.c.Timestamp.desc())
+            .with_hint(ta_trace_buffer, 'WITH (NOLOCK)', 'mssql')
+        ).all()
+
+        return [
+            {
+                'id': row.id,
+                'StationID': row.StationID,
+                'StationOP': row.StationOP,
+                'Serial': row.Serial,
+                'Error_Code': row.Error_Code,
+                'Error_Message': row.Error_Message,
+                'Timestamp': row.Timestamp.isoformat() if row.Timestamp else None
+            }
+            for row in result
+        ]

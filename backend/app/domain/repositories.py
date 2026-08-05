@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from typing import List, Optional
-from .entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig
+from .entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord
 
 class ICellRepository(ABC):
     @abstractmethod
@@ -81,4 +81,10 @@ class IDbConfigRepository(ABC):
 
     @abstractmethod
     def discover_databases(self, config: DbConfig) -> List[str]:
+        pass
+
+
+class ITraceRepository(ABC):
+    @abstractmethod
+    def get_buffer_records(self) -> List[dict]:
         pass

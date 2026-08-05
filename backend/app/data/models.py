@@ -1,4 +1,4 @@
-from sqlalchemy import MetaData, Table, Column, Integer, String, ForeignKey
+from sqlalchemy import MetaData, Table, Column, Integer, String, ForeignKey, DateTime
 
 metadata = MetaData()
 
@@ -57,4 +57,16 @@ station_blacklist = Table(
     Column('Reason', String(250), nullable=True),
     Column('CreatedBy', String(100), default="nxtrace_app_user"),
     Column('CreatedAt', String(50), nullable=True)
+)
+
+ta_trace_buffer = Table(
+    'TA_TRACE_BUFFER',
+    metadata,
+    Column('id', Integer, primary_key=True, autoincrement=True),
+    Column('StationID', String(50), nullable=False),
+    Column('StationOP', Integer, nullable=False),
+    Column('Serial', String(255), nullable=False),
+    Column('Error_Code', String(50), nullable=False),
+    Column('Error_Message', String(500), nullable=False),
+    Column('Timestamp', DateTime, nullable=False)
 )
