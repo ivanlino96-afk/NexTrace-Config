@@ -5,7 +5,8 @@ from ..domain.repositories import (
     IAssemblyRepository,
     IGroupRepository,
     IOperationRepository,
-    IDbConfigRepository
+    IDbConfigRepository,
+    ITraceRepository
 )
 
 class CellsUseCase:
@@ -132,3 +133,12 @@ class DbConfigUseCase:
 
     def discover_databases(self, config: DbConfig) -> List[str]:
         return self.repo.discover_databases(config)
+
+
+class TraceAuditUseCase:
+    def __init__(self, repository: ITraceRepository):
+        self.repository = repository
+
+    def get_buffer_records(self) -> List[dict]:
+        """Get all records from trace buffer with error information"""
+        return self.repository.get_buffer_records()

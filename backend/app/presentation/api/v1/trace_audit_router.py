@@ -1,11 +1,33 @@
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, List
 import re as _re
 
-from ....data.database import db_manager
+from ....data.database import db_manager, get_db_session
+from ....data.repositories.sql_repositories import TraceRepositoryImpl
+from ....usecases.hierarchy_usecases import TraceAuditUseCase
+from ....presentation.schemas.hierarchy_schemas import TraceBufferRecord
+from sqlalchemy.orm import Session
 
 router = APIRouter()
+
+# Dependency factory for TraceAuditUseCase
+def get_trace_audit_usecase(session: Session = Depends(get_db_session)) -> TraceAuditUseCase:
+    repo = TraceRepositoryImpl(session)
+    return TraceAuditUseCase(repo)
+
+
+# ── GET /buffer-records ────────────────────────────────────────────────────────
+
+@router.get("/buffer-records", response_model=List[TraceBufferRecord])
+def get_buffer_records(use_case: TraceAuditUseCase = Depends(get_trace_audit_usecase)):
+    """Get all records from trace buffer with error information"""
+    try:
+        records = use_case.get_buffer_records()
+        return [TraceBufferRecord(**record) for record in records]
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 
 def _get_pyodbc_conn(autocommit: bool = True):
     engine = db_manager.engine
