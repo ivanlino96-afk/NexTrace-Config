@@ -8,6 +8,7 @@ from ....data.repositories.sql_repositories import TraceRepositoryImpl
 from ....usecases.hierarchy_usecases import TraceAuditUseCase
 from ....presentation.schemas.hierarchy_schemas import TraceBufferRecord
 from sqlalchemy.orm import Session
+from .endpoints import handle_exception
 
 router = APIRouter()
 
@@ -26,7 +27,7 @@ def get_buffer_records(use_case: TraceAuditUseCase = Depends(get_trace_audit_use
         records = use_case.get_buffer_records()
         return [TraceBufferRecord(**record) for record in records]
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 def _get_pyodbc_conn(autocommit: bool = True):
@@ -88,7 +89,7 @@ def get_traceability_count():
         conn.close()
         return {"count": row[0] if row else 0}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── GET /totals ────────────────────────────────────────────────────────────────
@@ -118,7 +119,7 @@ def get_buffer_totals():
             "oldest_error": str(row[3]) if row[3] else None,
         }
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── GET /by-station ────────────────────────────────────────────────────────────
@@ -146,7 +147,7 @@ def get_buffer_by_station():
         conn.close()
         return rows
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── GET /error-codes ──────────────────────────────────────────────────────────
@@ -171,7 +172,7 @@ def get_error_codes():
         conn.close()
         return rows
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── GET /active-errors/{station_op} ───────────────────────────────────────────
@@ -199,7 +200,7 @@ def get_active_errors(station_op: int):
         conn.close()
         return rows
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── POST /analyze-mapping ──────────────────────────────────────────────────────
@@ -249,7 +250,7 @@ def analyze_mapping(req: AnalyzeMappingRequest):
             "group_id": group_id,
         }
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── GET /data-raw/{record_id} ──────────────────────────────────────────────────
@@ -265,7 +266,7 @@ def get_data_raw(record_id: int):
         conn.close()
         return {"data": str(row[0]) if row and row[0] else ""}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── GET /error-samples/{station_op}/{error_code} ───────────────────────────────
@@ -290,7 +291,7 @@ def get_error_samples(station_op: int, error_code: int):
         conn.close()
         return rows
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── POST /run-sql ──────────────────────────────────────────────────────────────
@@ -318,7 +319,7 @@ def run_sql(req: RunSqlRequest):
         conn.close()
         return {"success": True, "rows_affected": affected}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── GET /mapping/{group_id} ────────────────────────────────────────────────────
@@ -342,7 +343,7 @@ def get_mapping_for_group(group_id: int):
         conn.close()
         return rows
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── GET /groups ────────────────────────────────────────────────────────────────
@@ -366,7 +367,7 @@ def get_groups_with_mapping():
         conn.close()
         return rows
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
 
 
 # ── GET /next-position/{group_id} ─────────────────────────────────────────────
@@ -387,4 +388,4 @@ def get_next_position(group_id: int):
         maxval = row[0] if row and row[0] is not None else -1
         return {"next_position": maxval + 1}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        handle_exception(e)
