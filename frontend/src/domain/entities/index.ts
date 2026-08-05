@@ -482,3 +482,13 @@ export interface TraceErrorCodeSummary {
   Error_Code: number;
   Records: number;
 }
+
+export interface TraceBufferRecord {
+  id: number;
+  StationID: string;
+  StationOP: string;
+  Serial: string;
+  Error_Code: number | null;
+  Error_Message: string | null;
+  Timestamp: string;
+}
