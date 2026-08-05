@@ -10,7 +10,8 @@ import { ApiService } from '../../data/datasources/api';
 import {
   TraceBufferTotals, TraceBufferByStation, TraceActiveError,
   TraceMappingAnalysis, TraceDataRow, TraceErrorSample,
-  TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary
+  TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary,
+  TraceBufferRecord
 } from '../../domain/entities';
 import { ToastType } from '../components/Toast';
 
@@ -308,6 +309,9 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
   const [loadingStations, setLoadingStations] = useState(false);
   const [errorCodes, setErrorCodes] = useState<TraceErrorCodeSummary[]>([]);
   const [loadingCodes, setLoadingCodes] = useState(false);
+  const [bufferRecords, setBufferRecords] = useState<TraceBufferRecord[]>([]);
+  const [loadingRecords, setLoadingRecords] = useState(false);
+  const [selectedErrorCode, setSelectedErrorCode] = useState<number | null | 'all'>('all');
 
   // Tab 2 — Audit
   const [searchOp, setSearchOp] = useState('');
@@ -365,6 +369,32 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
     }
   }, [onToast]);
 
+  const loadBufferRecords = useCallback(async () => {
+    setLoadingRecords(true);
+    try {
+      const records = await ApiService.getTraceBufferRecords();
+      setBufferRecords(records);
+    } catch (e: unknown) {
+      onToast((e as Error).message, 'error');
+    } finally {
+      setLoadingRecords(false);
+    }
+  }, [onToast]);
+
+  const uniqueCodes = useMemo(() => {
+    const codes = new Set(bufferRecords.map(r => r.Error_Code).filter(c => c !== null) as number[]);
+    return Array.from(codes).sort((a, b) => a - b);
+  }, [bufferRecords]);
+
+  const filteredRecords = useMemo(() => {
+    if (selectedErrorCode === 'all') return bufferRecords;
+    return bufferRecords.filter(r => r.Error_Code === selectedErrorCode);
+  }, [bufferRecords, selectedErrorCode]);
+
+  const handleErrorCodeFilter = useCallback((code: number | null | 'all') => {
+    setSelectedErrorCode(code);
+  }, []);
+
   // Load totals on first tab render
   const [tabInited, setTabInited] = useState<Record<TabKey, boolean>>({
     dashboard: false, audit: false, mapping_config: false,
@@ -374,7 +404,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
     setTab(t);
     if (!tabInited[t]) {
       setTabInited(prev => ({ ...prev, [t]: true }));
-      if (t === 'dashboard') { loadTotals(); loadErrorCodes(); loadStations(); }
+      if (t === 'dashboard') { loadTotals(); loadErrorCodes(); loadStations(); loadBufferRecords(); }
       if (t === 'mapping_config') loadGroupsForTab3();
     }
   };
@@ -386,6 +416,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
       loadTotals();
       loadErrorCodes();
       loadStations();
+      loadBufferRecords();
     }
   }, []);
 
