@@ -711,7 +711,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
               )}
 
               {/* Registros del Buffer */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-sm border border-slate-200 dark:border-slate-700">
+              <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 p-5">
                 <div className="flex items-center gap-2 mb-2">
                   <Database className="w-5 h-5 text-blue-600 dark:text-blue-400" />
                   <h2 className="text-[15px] font-semibold text-neutral-800 dark:text-neutral-100">
@@ -719,7 +719,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                   </h2>
                 </div>
 
-                <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+                <p className="text-xs text-neutral-400 dark:text-neutral-500 mb-4">
                   Total: {filteredRecords.length} / {bufferRecords.length} registros
                 </p>
 
@@ -733,7 +733,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                         else if (val === 'none') handleErrorCodeFilter(null);
                         else handleErrorCodeFilter(parseInt(val));
                       }}
-                      className="w-full px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-sm font-semibold text-slate-900 dark:text-white appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="w-full px-4 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-sm font-semibold text-neutral-800 dark:text-neutral-100 appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
                       <option value="all">Todos los códigos</option>
                       <option value="none">Sin error</option>
@@ -743,13 +743,13 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                         </option>
                       ))}
                     </select>
-                    <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <ChevronDown className="w-4 h-4 text-neutral-400 dark:text-neutral-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   </div>
 
                   <button
                     onClick={loadBufferRecords}
                     disabled={loadingRecords}
-                    className="bg-sky-600 hover:bg-sky-700 disabled:bg-slate-400 text-white rounded-full px-4 py-2 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
+                    className="bg-sky-600 hover:bg-sky-700 disabled:bg-neutral-400 dark:disabled:bg-neutral-600 text-white rounded-full px-4 py-2 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
                   >
                     {loadingRecords ? (
                       <>
@@ -768,12 +768,12 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                 {loadingRecords && (
                   <div className="flex items-center justify-center py-8 gap-2">
                     <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                    <span className="text-sm text-slate-600 dark:text-slate-400">Cargando registros...</span>
+                    <span className="text-sm text-neutral-600 dark:text-neutral-400">Cargando registros...</span>
                   </div>
                 )}
 
                 {!loadingRecords && filteredRecords.length === 0 && bufferRecords.length > 0 && (
-                  <div className="text-center py-8 text-slate-500 dark:text-slate-400">
+                  <div className="text-center py-8 text-neutral-500 dark:text-neutral-400">
                     <AlertCircle className="w-5 h-5 mx-auto mb-2 opacity-50" />
                     <p className="text-sm">No hay registros con este código</p>
                   </div>
@@ -783,17 +783,17 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
-                        <tr className="border-b border-slate-200 dark:border-slate-700">
-                          <th className="text-left py-3 px-4 font-bold text-slate-700 dark:text-slate-300 uppercase tracking-widest">
+                        <tr className="border-b border-neutral-200 dark:border-neutral-800">
+                          <th className="text-left py-3 px-4 font-bold text-neutral-700 dark:text-neutral-300 uppercase tracking-widest">
                             Estación
                           </th>
-                          <th className="text-left py-3 px-4 font-bold text-slate-700 dark:text-slate-300 uppercase tracking-widest">
+                          <th className="text-left py-3 px-4 font-bold text-neutral-700 dark:text-neutral-300 uppercase tracking-widest">
                             Serial
                           </th>
-                          <th className="text-left py-3 px-4 font-bold text-slate-700 dark:text-slate-300 uppercase tracking-widest">
+                          <th className="text-left py-3 px-4 font-bold text-neutral-700 dark:text-neutral-300 uppercase tracking-widest">
                             Código
                           </th>
-                          <th className="text-left py-3 px-4 font-bold text-slate-700 dark:text-slate-300 uppercase tracking-widest">
+                          <th className="text-left py-3 px-4 font-bold text-neutral-700 dark:text-neutral-300 uppercase tracking-widest">
                             Mensaje
                           </th>
                         </tr>
@@ -802,14 +802,14 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                         {filteredRecords.map((record, idx) => (
                           <tr
                             key={record.id}
-                            className={`border-b border-slate-100 dark:border-slate-700 ${
-                              idx % 2 === 0 ? 'bg-slate-50 dark:bg-slate-800/30' : ''
-                            } hover:bg-blue-50 dark:hover:bg-slate-700/50 transition-colors`}
+                            className={`border-b border-neutral-100 dark:border-neutral-800 ${
+                              idx % 2 === 0 ? 'bg-neutral-50 dark:bg-neutral-800/30' : ''
+                            } hover:bg-neutral-50 dark:hover:bg-neutral-800/50 transition-colors`}
                           >
-                            <td className="py-3 px-4 text-slate-900 dark:text-slate-100 font-mono">
+                            <td className="py-3 px-4 text-neutral-900 dark:text-neutral-100 font-mono">
                               {record.StationID}
                             </td>
-                            <td className="py-3 px-4 text-slate-900 dark:text-slate-100 font-mono">
+                            <td className="py-3 px-4 text-neutral-900 dark:text-neutral-100 font-mono">
                               {record.Serial}
                             </td>
                             <td className="py-3 px-4">
@@ -818,10 +818,10 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                                   Error {record.Error_Code}
                                 </span>
                               ) : (
-                                <span className="text-slate-400 dark:text-slate-500">—</span>
+                                <span className="text-neutral-400 dark:text-neutral-500">—</span>
                               )}
                             </td>
-                            <td className="py-3 px-4 text-slate-700 dark:text-slate-300 max-w-xs truncate">
+                            <td className="py-3 px-4 text-neutral-700 dark:text-neutral-300 max-w-xs truncate">
                               {record.Error_Message || '—'}
                             </td>
                           </tr>
@@ -832,7 +832,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                 )}
 
                 {!loadingRecords && bufferRecords.length === 0 && (
-                  <div className="text-center py-8 text-slate-500 dark:text-slate-400">
+                  <div className="text-center py-8 text-neutral-500 dark:text-neutral-400">
                     <Database className="w-5 h-5 mx-auto mb-2 opacity-50" />
                     <p className="text-sm">Carga los registros para ver el buffer</p>
                   </div>
