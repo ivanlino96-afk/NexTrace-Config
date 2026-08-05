@@ -49,12 +49,57 @@ export interface DbConfig {
   availableDatabases: string;
 }
 
+export interface ParseStep {
+  status: 'OK' | 'FALLO' | 'OMITIDO' | 'PENDIENTE' | 'ERROR' | string;
+  step_num: number;
+  step_name: string;
+}
+
+export interface TraceabilityInsertInfo {
+  traceability_id: number | null;
+  is_simulated: boolean;
+  ftq_result: string | null;
+  ftq_desc: string | null;
+  ftq_error_group: string | null;
+  ftq_utt: string | null;
+  ftc: number | null;
+  sql_preview: string | null;
+}
+
+export interface GenealogyInfo {
+  assembly_id: number | null;
+  data_id: number | null;
+  parent_data_id: number | null;
+}
+
+export interface BufferMoveInfo {
+  moved: boolean;
+  processing_error: number | null;
+}
+
+export interface PlantUser {
+  id: string;
+  full_name: string;
+  email: string;
+  position: string;
+  plant: string;
+  photo_base64?: string | null;
+}
+
+export interface ExecutionDetail {
+  traceability: TraceabilityInsertInfo | null;
+  genealogy: GenealogyInfo | null;
+  buffer_move: BufferMoveInfo | null;
+}
+
 export interface RunParseRecord {
   idx: number;
   id: number;
   duration_ms: number;
   station_id: string | null;
   serial: string | null;
+  timestamp: string | null;
+  data_function: string | null;
 }
 
 export interface RunParseResult {
@@ -63,6 +108,9 @@ export interface RunParseResult {
   total_ms: number;
   records: RunParseRecord[];
   debug_mode: boolean;
+  steps: ParseStep[];
+  detail: ExecutionDetail | null;
+  raw_log: string[];
 }
 
 export interface RecordPullSource {
@@ -340,4 +388,97 @@ export interface AssistantResponse {
   action?: string;
   data?: Record<string, unknown>;
   lang: 'es' | 'en';
+}
+
+// ─── Trace Audit Entities ─────────────────────────────────────────────────────
+
+export interface TraceBufferTotals {
+  total: number;
+  with_error: number;
+  no_error: number;
+  oldest_error: string | null;
+}
+
+export interface TraceabilityCount {
+  count: number;
+}
+
+export interface TraceBufferByStation {
+  StationOP: string;
+  StationID: string;
+  With_Error: number;
+  Oldest: string;
+  Most_Recent: string;
+}
+
+export interface TraceActiveError {
+  Error_Code: number;
+  Records: number;
+  Oldest_ID: number;
+  Date_From: string;
+  Date_To: string;
+}
+
+export interface TraceMappingDiff {
+  Name: string | null;
+  Num: number | null;
+  Status: string | null;
+}
+
+export interface TraceMappingAnalysis {
+  diff: TraceMappingDiff[];
+  message: string | null;
+  station_op: number | null;
+  operation_id: number | null;
+  group_id: number | null;
+}
+
+export interface TraceDataRow {
+  pos: number;
+  header: string;
+  value: string;
+  is_numeric: boolean;
+  issue: string | null;
+}
+
+export interface TraceErrorSample {
+  ID: number;
+  Serial: string | null;
+  Error_Code: number;
+  Error: string | null;
+  Timestamp: string;
+}
+
+export interface TraceMappingRow {
+  ID: number;
+  NAME_IN_HEADER: string;
+  NAME_IN_TABLE: string;
+  DISPLAY_NAME: string | null;
+  POSITION: number | null;
+  FTC: number | null;
+  TYPE: string | null;
+  FTQ_Error: number | null;
+  FTQ_ErrorGroup: string | null;
+  FTQ_TestOrder: number | null;
+  Report: number | null;
+  AssemblyName: string | null;
+  Numeric: number | null;
+  Multiplier: number | null;
+  UOMCode: string | null;
+  Y_Axis: number | null;
+  X_Axis: number | null;
+}
+
+export interface TraceAuditGroup {
+  id: number;
+  OP: number;
+  Description: string;
+  AssemblyName: string;
+  isAsmOP_or_FTC: number;
+  Mapped_Columns: number;
+}
+
+export interface TraceErrorCodeSummary {
+  Error_Code: number;
+  Records: number;
 }

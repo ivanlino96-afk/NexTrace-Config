@@ -1,4 +1,4 @@
-import { DbConfig, DashboardMetrics, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult } from '../../domain/entities';
+import { DbConfig, DashboardMetrics, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, TraceMappingAnalysis, TraceErrorSample, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, PlantUser } from '../../domain/entities';
 
 const API_BASE_URL = '/api/v1';
 
@@ -381,6 +381,78 @@ export class ApiService {
       method: 'POST',
       body: JSON.stringify({ top, stat_op: statOp, debug }),
     });
+  }
+
+  // ── Trace Audit ──────────────────────────────────────────────────────────────
+
+  static getTraceBufferTotals(): Promise<TraceBufferTotals> {
+    return this.request<TraceBufferTotals>('/trace-audit/totals');
+  }
+
+  static getTraceabilityCount(): Promise<TraceabilityCount> {
+    return this.request<TraceabilityCount>('/trace-audit/traceability-count');
+  }
+
+  static getTraceBufferByStation(): Promise<TraceBufferByStation[]> {
+    return this.request<TraceBufferByStation[]>('/trace-audit/by-station');
+  }
+
+  static getTraceErrorCodeSummary(): Promise<TraceErrorCodeSummary[]> {
+    return this.request<TraceErrorCodeSummary[]>('/trace-audit/error-codes');
+  }
+
+  static getTraceActiveErrors(stationOp: number): Promise<TraceActiveError[]> {
+    return this.request<TraceActiveError[]>(`/trace-audit/active-errors/${stationOp}`);
+  }
+
+  static analyzeTraceMapping(recordId: number): Promise<TraceMappingAnalysis> {
+    return this.request<TraceMappingAnalysis>('/trace-audit/analyze-mapping', {
+      method: 'POST',
+      body: JSON.stringify({ record_id: recordId }),
+    });
+  }
+
+  static getTraceDataRaw(recordId: number): Promise<{ data: string }> {
+    return this.request<{ data: string }>(`/trace-audit/data-raw/${recordId}`);
+  }
+
+  static getTraceErrorSamples(stationOp: number, errorCode: number): Promise<TraceErrorSample[]> {
+    return this.request<TraceErrorSample[]>(`/trace-audit/error-samples/${stationOp}/${errorCode}`);
+  }
+
+  static runTraceAuditSql(sql: string): Promise<{ success: boolean; rows_affected: number }> {
+    return this.request<{ success: boolean; rows_affected: number }>('/trace-audit/run-sql', {
+      method: 'POST',
+      body: JSON.stringify({ sql }),
+    });
+  }
+
+  static getTraceMappingForGroup(groupId: number): Promise<TraceMappingRow[]> {
+    return this.request<TraceMappingRow[]>(`/trace-audit/mapping/${groupId}`);
+  }
+
+  static getTraceAuditGroups(): Promise<TraceAuditGroup[]> {
+    return this.request<TraceAuditGroup[]>('/trace-audit/groups');
+  }
+
+  static getTraceNextPosition(groupId: number): Promise<{ next_position: number }> {
+    return this.request<{ next_position: number }>(`/trace-audit/next-position/${groupId}`);
+  }
+
+  // Plant Users
+  static getUsers(): Promise<PlantUser[]> {
+    return this.request<PlantUser[]>('/users');
+  }
+
+  static createUser(user: Omit<PlantUser, 'id'>): Promise<PlantUser> {
+    return this.request<PlantUser>('/users', {
+      method: 'POST',
+      body: JSON.stringify(user),
+    });
+  }
+
+  static deleteUser(id: string): Promise<void> {
+    return this.request<void>(`/users/${id}`, { method: 'DELETE' });
   }
 }
 

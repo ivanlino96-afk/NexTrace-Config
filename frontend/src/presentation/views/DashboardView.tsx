@@ -45,7 +45,7 @@ import {
   ImageIcon,
   Maximize2,
 } from 'lucide-react';
-import { LineCell, LineGroup, AssemblyDef, LineOperation, PlantUser } from '../../domain/entities';
+import { LineCell, LineGroup, AssemblyDef, LineOperation, PlantUser, TraceBufferTotals } from '../../domain/entities';
 import { useDatabase } from '../context/DatabaseContext';
 import { ApiService } from '../../data/datasources/api';
 
@@ -214,6 +214,14 @@ export default function Dashboard({
   const [plantUsers, setPlantUsers] = useState<PlantUser[]>([]);
   useEffect(() => {
     ApiService.getUsers().then(setPlantUsers).catch(() => {});
+  }, []);
+
+  // Buffer + traceability live counters
+  const [bufferTotals, setBufferTotals] = useState<TraceBufferTotals | null>(null);
+  const [traceabilityCount, setTraceabilityCount] = useState<number | null>(null);
+  useEffect(() => {
+    ApiService.getTraceBufferTotals().then(setBufferTotals).catch(() => {});
+    ApiService.getTraceabilityCount().then(r => setTraceabilityCount(r.count)).catch(() => {});
   }, []);
 
   // Create folder wizard inputs state
@@ -432,27 +440,41 @@ export default function Dashboard({
                   <div>
                     <h3 className="text-[17px] font-semibold text-neutral-900 dark:text-neutral-100 leading-snug">Buffer table transit</h3>
                     <div className="mt-4">
-                      <div className="flex h-2.5 rounded-full overflow-hidden bg-neutral-100 dark:bg-neutral-800">
-                        <div className="bg-[#34a853]" style={{ width: '55%' }} />
-                        <div className="bg-[#4285f4]" style={{ width: '20%' }} />
-                        <div className="bg-neutral-300 dark:bg-neutral-600" style={{ width: '25%' }} />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-2.5">
-                        {[
-                          { label: 'Total de datos',           pct: 55, dot: 'bg-[#34a853]' },
-                          { label: 'Total de datos con error', pct: 20, dot: 'bg-[#4285f4]' },
-                          { label: 'Total sin error',          pct: 25, dot: 'bg-neutral-300' },
-                        ].map((p) => (
-                          <span key={p.label} className="flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
-                            <span className={`w-2 h-2 rounded-full ${p.dot}`} />
-                            {p.label} <span className="font-semibold text-neutral-700 dark:text-neutral-200">{p.pct}%</span>
-                          </span>
-                        ))}
-                      </div>
+                      {bufferTotals ? (() => {
+                        const total = bufferTotals.total || 1;
+                        const noErrPct  = Math.round((bufferTotals.no_error  / total) * 100);
+                        const errPct    = Math.round((bufferTotals.with_error / total) * 100);
+                        return (
+                          <>
+                            <div className="flex h-2.5 rounded-full overflow-hidden bg-neutral-100 dark:bg-neutral-800">
+                              <div className="bg-[#34a853] transition-all duration-700" style={{ width: `${noErrPct}%` }} />
+                              <div className="bg-rose-500 transition-all duration-700"   style={{ width: `${errPct}%` }} />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-2.5">
+                              <span className="flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                                <span className="w-2 h-2 rounded-full bg-[#34a853]" />
+                                Sin error <span className="font-semibold text-neutral-700 dark:text-neutral-200">{bufferTotals.no_error.toLocaleString()}</span>
+                              </span>
+                              <span className="flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                                <span className="w-2 h-2 rounded-full bg-rose-500" />
+                                Con error <span className="font-semibold text-rose-600 dark:text-rose-400">{bufferTotals.with_error.toLocaleString()}</span>
+                              </span>
+                            </div>
+                            <div className="mt-4">
+                              <p className="text-[26px] font-semibold text-neutral-900 dark:text-neutral-100 tracking-tight leading-none">{bufferTotals.total.toLocaleString()}</p>
+                              <p className="text-[12px] text-neutral-400 dark:text-neutral-500 mt-1.5">Registros en buffer</p>
+                            </div>
+                          </>
+                        );
+                      })() : (
+                        <div className="h-2.5 rounded-full bg-neutral-100 dark:bg-neutral-800 animate-pulse" />
+                      )}
                     </div>
-                    <div className="mt-4">
-                      <p className="text-[26px] font-semibold text-neutral-900 dark:text-neutral-100 tracking-tight leading-none">12,450</p>
-                      <p className="text-[12px] text-neutral-400 mt-1.5">Traceability records</p>
+                    <div className="mt-5 pt-4 border-t border-neutral-100 dark:border-neutral-800">
+                      <p className="text-[22px] font-semibold text-neutral-900 dark:text-neutral-100 tracking-tight leading-none">
+                        {traceabilityCount !== null ? traceabilityCount.toLocaleString() : '—'}
+                      </p>
+                      <p className="text-[12px] text-neutral-400 dark:text-neutral-500 mt-1">Traceability records</p>
                     </div>
                   </div>
                   <div className="space-y-1">
