@@ -49,6 +49,7 @@ interface ParsedStation {
   groupKey: string;
   traceabilityFields?: { index: number; description: string }[];
   mappingError?: string;
+  parentAssemblyWarning?: string;
   goodStatuses?: { code: number; description: string }[];
   rejectStatuses?: { code: number; description: string }[];
 }
@@ -225,6 +226,21 @@ export default function TraceInputAnalizer({
       map[key].totalCoverage += p.coveragePercent;
       map[key].roadmapMachines += p.totalMachines;
       map[key].configuredMachines += Math.round((p.phases?.phase3 ?? 0) / 100 * p.totalMachines);
+    });
+    return map;
+  }, [projects]);
+
+  const labelStats = useMemo(() => {
+    const map: Record<string, { count: number; totalImpl: number; totalMachines: number; configuredMachines: number; completed: number }> = {};
+    projects.forEach(p => {
+      const key = p.area?.trim() || '';
+      if (!key) return;
+      if (!map[key]) map[key] = { count: 0, totalImpl: 0, totalMachines: 0, configuredMachines: 0, completed: 0 };
+      map[key].count++;
+      map[key].totalImpl += p.implementationPercent ?? 0;
+      map[key].totalMachines += p.totalMachines;
+      map[key].configuredMachines += Math.round((p.phases?.phase3 ?? 0) / 100 * p.totalMachines);
+      if ((p.implementationPercent ?? 0) === 100) map[key].completed++;
     });
     return map;
   }, [projects]);
@@ -780,6 +796,8 @@ export default function TraceInputAnalizer({
         let parentAssembly = '';
         const childComponents: string[] = [];
         let isAsmOP_or_FTC = 0;
+        let parentAssemblyWarning: string | undefined;
+        let parentFound = false;
 
         const ref = ws['!ref'];
         if (ref) {
@@ -815,7 +833,12 @@ export default function TraceInputAnalizer({
                 const typeVal = cCell ? String(cCell.w || cCell.v || '').trim().toLowerCase() : '';
 
                 if (typeVal.includes('parent')) {
-                  parentAssembly = val;
+                  if (!parentFound) {
+                    parentAssembly = val;
+                    parentFound = true;
+                  } else {
+                    parentAssemblyWarning = "Multiple rows with TYPE containing 'parent' found — first occurrence used, verify manually";
+                  }
                 } else if (typeVal.includes('child')) {
                   childComponents.push(val);
                   isAsmOP_or_FTC = 1;
@@ -827,6 +850,7 @@ export default function TraceInputAnalizer({
 
         if (!parentAssembly) {
           parentAssembly = 'T_BUSH';
+          parentAssemblyWarning = "No 'Parent' component row detected — defaulted to T_BUSH, verify manually";
         }
 
         const componentsList = [parentAssembly, ...childComponents];
@@ -1055,6 +1079,7 @@ export default function TraceInputAnalizer({
             groupKey,
             traceabilityFields,
             mappingError,
+            parentAssemblyWarning,
             goodStatuses,
             rejectStatuses
           });
@@ -1593,14 +1618,14 @@ export default function TraceInputAnalizer({
               Report
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl">
-              Cobertura de genealogía por planta · casos levantados · análisis de roadmap.
+              Genealogy coverage by plant · logged cases · roadmap analysis.
             </p>
           </div>
           <button
             onClick={() => setCreateProjectOpen(true)}
             className="shrink-0 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
           >
-            <FolderPlus className="w-4 h-4" /> Crear proyecto
+            <FolderPlus className="w-4 h-4" /> New Project
           </button>
         </div>
 
@@ -1612,13 +1637,13 @@ export default function TraceInputAnalizer({
               <div className="space-y-2">
                 <div className="flex items-center gap-3">
                   <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 flex-1">
-                    Avance por planta
+                    Progress by Plant
                     {selectedPlantId && (
                       <button
                         onClick={() => setSelectedPlantId(null)}
                         className="ml-3 text-sky-500 hover:text-sky-700 normal-case tracking-normal font-semibold"
                       >
-                        (Ver todos)
+                        (View all)
                       </button>
                     )}
                   </p>
@@ -1626,7 +1651,7 @@ export default function TraceInputAnalizer({
                     onClick={() => setCreatePlantOpen(true)}
                     className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-3 py-1 text-[10px] font-bold transition-all active:scale-95 shadow-sm"
                   >
-                    <Plus className="w-3 h-3" /> Nueva planta
+                    <Plus className="w-3 h-3" /> New Plant
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-3">
@@ -1675,7 +1700,7 @@ export default function TraceInputAnalizer({
                           style={{ color: '#94A3B8', backgroundColor: '#F1F5F9' }}
                           onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; e.currentTarget.style.backgroundColor = '#FEF2F2'; }}
                           onMouseLeave={e => { e.currentTarget.style.color = '#94A3B8'; e.currentTarget.style.backgroundColor = '#F1F5F9'; }}
-                          title="Eliminar planta"
+                          title="Delete plant"
                         >
                           <X style={{ width: 10, height: 10 }} />
                         </button>
@@ -1739,7 +1764,7 @@ export default function TraceInputAnalizer({
                                   {configured}
                                 </span>
                                 <span style={{ fontSize: 11, fontWeight: 600, color: '#94A3B8' }}>
-                                  / {plantTarget} máq.
+                                  / {plantTarget} mach.
                                 </span>
                               </div>
                               <div style={{ height: 4, backgroundColor: '#F1F5F9', borderRadius: 9999, overflow: 'hidden', marginBottom: 5 }}>
@@ -1748,14 +1773,14 @@ export default function TraceInputAnalizer({
                             </>
                           ) : (
                             <p style={{ fontSize: 12, fontWeight: 600, color: '#CBD5E1', margin: '8px 0 5px' }}>
-                              Sin máquinas definidas
+                              No machines defined
                             </p>
                           )}
 
                           <p style={{ fontSize: 10, fontWeight: 600, color: '#CBD5E1', margin: 0 }}>
                             {count > 0
-                              ? `${count} proy. · impl ${avgImpl}%`
-                              : 'Sin proyectos asignados'}
+                              ? `${count} proj. · impl ${avgImpl}%`
+                              : 'No projects assigned'}
                           </p>
                         </div>
                       </div>
@@ -1769,14 +1794,14 @@ export default function TraceInputAnalizer({
             {plants.length === 0 && (
               <div className="flex items-center justify-between bg-slate-50 dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl px-5 py-4">
                 <div>
-                  <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Crea tu primera planta</p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">Agrupa proyectos por planta para ver el avance por instalación</p>
+                  <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Create your first plant</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">Group projects by plant to track progress per facility</p>
                 </div>
                 <button
                   onClick={() => setCreatePlantOpen(true)}
                   className="shrink-0 flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-4 py-2 text-[10px] font-bold transition-all active:scale-95 shadow-sm"
                 >
-                  <Plus className="w-3 h-3" /> Nueva planta
+                  <Plus className="w-3 h-3" /> New Plant
                 </button>
               </div>
             )}
@@ -1784,7 +1809,7 @@ export default function TraceInputAnalizer({
             {/* ── Etiquetas de área ── */}
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
-                Etiquetas
+                Labels
               </span>
               {areaLabels.map(label => (
                 <span
@@ -1798,7 +1823,7 @@ export default function TraceInputAnalizer({
                     style={{ color: '#94A3B8', background: 'none', border: 'none', cursor: 'pointer', display: 'flex', padding: 0 }}
                     onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; }}
                     onMouseLeave={e => { e.currentTarget.style.color = '#94A3B8'; }}
-                    title="Eliminar etiqueta"
+                    title="Delete label"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -1815,21 +1840,104 @@ export default function TraceInputAnalizer({
                       if (e.key === 'Enter') handleAddLabel();
                       if (e.key === 'Escape') { setShowLabelInput(false); setNewLabelValue(''); }
                     }}
-                    placeholder="Nueva etiqueta..."
+                    placeholder="New label..."
                     className="bg-slate-50 dark:bg-slate-950 border border-sky-300 dark:border-sky-700 rounded-full px-3 py-1 text-[10px] font-bold text-slate-800 dark:text-slate-200 focus:outline-none w-32"
                   />
-                  <button onClick={handleAddLabel} className="text-[10px] font-bold text-sky-600 hover:text-sky-800 dark:hover:text-sky-400">Agregar</button>
-                  <button onClick={() => { setShowLabelInput(false); setNewLabelValue(''); }} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">Cancelar</button>
+                  <button onClick={handleAddLabel} className="text-[10px] font-bold text-sky-600 hover:text-sky-800 dark:hover:text-sky-400">Add</button>
+                  <button onClick={() => { setShowLabelInput(false); setNewLabelValue(''); }} className="text-[10px] font-bold text-slate-400 hover:text-slate-600">Cancel</button>
                 </div>
               ) : (
                 <button
                   onClick={() => setShowLabelInput(true)}
                   className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
                 >
-                  <Plus className="w-3 h-3" /> Nueva etiqueta
+                  <Plus className="w-3 h-3" /> New Label
                 </button>
               )}
             </div>
+
+            {/* ── Progress by label ── */}
+            {areaLabels.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
+                  Progress by Label
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  {areaLabels.map(label => {
+                    const stats  = labelStats[label];
+                    const count  = stats?.count ?? 0;
+                    const avgImpl = count > 0 ? Math.round(stats.totalImpl / count) : 0;
+                    const configured = stats?.configuredMachines ?? 0;
+                    const totalMach  = stats?.totalMachines ?? 0;
+                    const completed  = stats?.completed ?? 0;
+                    const coveragePct = totalMach > 0
+                      ? Math.min(100, Math.round((configured / totalMach) * 100))
+                      : avgImpl;
+                    const arcColor = '#0284C7';
+                    const r       = 30;
+                    const circ    = 2 * Math.PI * r;
+                    const arcFull = circ * 0.75;
+                    const arcFill = arcFull * (avgImpl / 100);
+                    return (
+                      <div
+                        key={label}
+                        style={{
+                          backgroundColor: 'white',
+                          borderRadius: 16,
+                          padding: '18px 20px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 16,
+                          minWidth: 240,
+                          border: '1px solid #E2E8F0',
+                          boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
+                          opacity: count === 0 ? 0.55 : 1,
+                        }}
+                      >
+                        {/* Arc gauge */}
+                        <div style={{ position: 'relative', flexShrink: 0 }}>
+                          <svg width="80" height="80" viewBox="0 0 80 80">
+                            <circle cx="40" cy="40" r={r} fill="none" stroke="#F1F5F9" strokeWidth={7} strokeLinecap="round"
+                              strokeDasharray={`${arcFull} ${circ - arcFull}`} transform="rotate(135 40 40)" />
+                            <circle cx="40" cy="40" r={r} fill="none" stroke={arcColor} strokeWidth={7} strokeLinecap="round"
+                              strokeDasharray={`${arcFill} ${circ - arcFill}`} transform="rotate(135 40 40)"
+                              style={{ transition: 'stroke-dasharray 0.6s ease-out' }} />
+                          </svg>
+                          <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                            <span style={{ fontSize: 16, fontWeight: 900, color: arcColor, lineHeight: 1 }}>{avgImpl}%</span>
+                          </div>
+                        </div>
+
+                        {/* Info */}
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <p style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase', color: '#64748B', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {label}
+                          </p>
+                          {totalMach > 0 ? (
+                            <>
+                              <div style={{ display: 'flex', alignItems: 'baseline', gap: 3, margin: '8px 0 5px' }}>
+                                <span style={{ fontSize: 22, fontWeight: 900, color: '#0F172A', lineHeight: 1 }}>{configured}</span>
+                                <span style={{ fontSize: 11, fontWeight: 600, color: '#94A3B8' }}>/ {totalMach} mach.</span>
+                              </div>
+                              <div style={{ height: 4, backgroundColor: '#F1F5F9', borderRadius: 9999, overflow: 'hidden', marginBottom: 5 }}>
+                                <div style={{ width: `${coveragePct}%`, height: '100%', backgroundColor: arcColor, borderRadius: 9999, transition: 'width 0.6s ease-out' }} />
+                              </div>
+                            </>
+                          ) : (
+                            <p style={{ fontSize: 12, fontWeight: 600, color: '#CBD5E1', margin: '8px 0 5px' }}>
+                              {count === 0 ? 'No projects' : 'No machines defined'}
+                            </p>
+                          )}
+                          <p style={{ fontSize: 10, fontWeight: 600, color: '#CBD5E1', margin: 0 }}>
+                            {count > 0 ? `${count} proj. · ${completed} completed` : 'No projects assigned'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Project list */}
             <div id="report-projects" />
@@ -1860,12 +1968,12 @@ export default function TraceInputAnalizer({
                       gap: 10,
                     }}>
                       {[
-                        { label: selectedPlant ? `Proyectos · ${selectedPlant.name}` : 'Proyectos', value: String(visibleProjects.length), color: '#0F172A', sub: 'total registrados' },
-                        { label: 'Impl. promedio',  value: `${avgImpl}%`,           color: avgImpl >= 80 ? '#10B981' : avgImpl >= 25 ? '#0090FF' : '#94A3B8', sub: 'avance de implementación' },
-                        { label: 'Completados',     value: String(completed),       color: '#10B981',  sub: 'implementación 100%'  },
-                        { label: 'En progreso',     value: String(inProgress),      color: '#0090FF',  sub: '≥25% implementado'    },
-                        { label: 'Sin iniciar',     value: String(notStarted),      color: '#94A3B8',  sub: 'menos de 25%'         },
-                        { label: 'Casos',           value: String(totalCases),      color: openCases > 0 ? '#F87171' : '#34D399', sub: openCases > 0 ? `${openCases} abierto${openCases !== 1 ? 's' : ''}` : 'sin abiertos' },
+                        { label: selectedPlant ? `Projects · ${selectedPlant.name}` : 'Projects', value: String(visibleProjects.length), color: '#0F172A', sub: 'total registered' },
+                        { label: 'Avg. Impl.',      value: `${avgImpl}%`,           color: avgImpl >= 80 ? '#10B981' : avgImpl >= 25 ? '#0090FF' : '#94A3B8', sub: 'implementation progress' },
+                        { label: 'Completed',       value: String(completed),       color: '#10B981',  sub: '100% implementation'  },
+                        { label: 'In Progress',     value: String(inProgress),      color: '#0090FF',  sub: '≥25% implemented'    },
+                        { label: 'Not Started',     value: String(notStarted),      color: '#94A3B8',  sub: 'under 25%'         },
+                        { label: 'Cases',           value: String(totalCases),      color: openCases > 0 ? '#F87171' : '#34D399', sub: openCases > 0 ? `${openCases} open` : 'none open' },
                       ].map(({ label, value, color, sub }) => (
                         <div key={label} style={{
                           background: 'white', border: '1px solid #E2E8F0',
@@ -1890,7 +1998,7 @@ export default function TraceInputAnalizer({
                         backgroundColor: '#F1F5F9',
                         padding: '10px 16px 10px 19px',
                       }}>
-                        {['Proyecto', 'Impl.', 'Máquinas', 'Estado', 'Creado', ''].map(h => (
+                        {['Project', 'Impl.', 'Machines', 'Status', 'Created', ''].map(h => (
                           <span key={h} style={{
                             fontSize: 9, fontWeight: 700, color: '#94A3B8',
                             letterSpacing: '0.12em', textTransform: 'uppercase',
@@ -1914,8 +2022,8 @@ export default function TraceInputAnalizer({
                         <div style={{ padding: '40px 16px', textAlign: 'center' }}>
                           <p style={{ fontSize: 12, color: '#CBD5E1', fontWeight: 600 }}>
                             {selectedPlant
-                              ? `No hay proyectos en la planta "${selectedPlant.name}"`
-                              : 'No hay proyectos guardados'
+                              ? `No projects in plant "${selectedPlant.name}"`
+                              : 'No saved projects'
                             }
                           </p>
                         </div>
@@ -1931,11 +2039,11 @@ export default function TraceInputAnalizer({
                           padding: '10px 16px 10px 19px',
                         }}>
                           <span style={{ fontSize: 9, fontWeight: 800, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                            Resumen · {visibleProjects.length} proyectos{selectedPlant ? ` · ${selectedPlant.name}` : ''}
+                            Summary · {visibleProjects.length} projects{selectedPlant ? ` · ${selectedPlant.name}` : ''}
                           </span>
                           <div>
                             <p style={{ fontSize: 20, fontWeight: 900, color: avgImpl >= 25 ? '#0090FF' : '#94A3B8', margin: 0, lineHeight: 1 }}>{avgImpl}%</p>
-                            <p style={{ fontSize: 9, color: '#CBD5E1', margin: '3px 0 0', fontWeight: 700, textTransform: 'uppercase' }}>promedio</p>
+                            <p style={{ fontSize: 9, color: '#CBD5E1', margin: '3px 0 0', fontWeight: 700, textTransform: 'uppercase' }}>average</p>
                           </div>
                           <div style={{ display: 'flex', gap: 5 }}>
                             {[
@@ -1957,12 +2065,12 @@ export default function TraceInputAnalizer({
                             )}
                             {inProgress > 0 && (
                               <span style={{ fontSize: 9, fontWeight: 700, color: '#0090FF', backgroundColor: '#EFF6FF', borderRadius: 9999, padding: '3px 9px' }}>
-                                {inProgress} en progreso
+                                {inProgress} in progress
                               </span>
                             )}
                             {notStarted > 0 && (
                               <span style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', backgroundColor: '#F8FAFC', borderRadius: 9999, padding: '3px 9px' }}>
-                                {notStarted} sin iniciar
+                                {notStarted} not started
                               </span>
                             )}
                           </div>
@@ -2366,6 +2474,17 @@ export default function TraceInputAnalizer({
                 <div>
                   <span className="font-extrabold text-[12px] text-rose-300 block mb-0.5">Mapping Warning</span>
                   {selectedParsedStation.mappingError}
+                </div>
+              </div>
+            )}
+
+            {/* Warning Callout for Parent Assembly Detection Problems */}
+            {selectedParsedStation.parentAssemblyWarning && (
+              <div className="bg-amber-950/20 border border-amber-900/50 rounded-2xl p-4 text-[11px] text-amber-200 leading-relaxed flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-extrabold text-[12px] text-amber-300 block mb-0.5">Parent Assembly Warning</span>
+                  {selectedParsedStation.parentAssemblyWarning}
                 </div>
               </div>
             )}
@@ -3242,23 +3361,109 @@ export default function TraceInputAnalizer({
                             );
                           }
 
-                          return selectedStations.map((station, stIdx) => {
-                            const opNum = batchCustomOps[station.stationId] ?? station.opNumber;
+                          type OpGroupRow = { opNum: number; stations: ParsedStation[] };
+                          const opOrder: number[] = [];
+                          const opGroupsMap = new Map<number, ParsedStation[]>();
+                          selectedStations.forEach(s => {
+                            const sOp = batchCustomOps[s.stationId] ?? s.opNumber;
+                            if (!opGroupsMap.has(sOp)) { opGroupsMap.set(sOp, []); opOrder.push(sOp); }
+                            opGroupsMap.get(sOp)!.push(s);
+                          });
+                          const opGroups: OpGroupRow[] = opOrder.map(sOp => ({ opNum: sOp, stations: opGroupsMap.get(sOp)! }));
+
+                          const migrateGroupConfig = (
+                            setter: React.Dispatch<React.SetStateAction<Record<number, any>>>,
+                            fallback: any,
+                            oldOp: number,
+                            newOp: number,
+                            keepOld: boolean,
+                            mergesIntoExisting: boolean
+                          ) => {
+                            setter(prev => {
+                              const next = { ...prev };
+                              if (!mergesIntoExisting) next[newOp] = prev[oldOp] ?? fallback;
+                              if (!keepOld) delete next[oldOp];
+                              return next;
+                            });
+                          };
+
+                          // Moves a single station out of its current group (splits it off); joins newOp's
+                          // existing config without overwriting it if that OP is already configured.
+                          const moveStationToOp = (station: ParsedStation, oldOp: number, newOp: number) => {
+                            if (newOp === oldOp) return;
+                            const oldOpStillUsed = selectedStations.some(s2 => s2.stationId !== station.stationId && (batchCustomOps[s2.stationId] ?? s2.opNumber) === oldOp);
+                            const newOpAlreadyUsed = selectedStations.some(s2 => s2.stationId !== station.stationId && (batchCustomOps[s2.stationId] ?? s2.opNumber) === newOp);
+
+                            setBatchCustomOps(prev => ({ ...prev, [station.stationId]: newOp }));
+                            migrateGroupConfig(setBatchGroupAsm, 'T_BUSH', oldOp, newOp, oldOpStillUsed, newOpAlreadyUsed);
+                            migrateGroupConfig(setBatchGroupDesc, '', oldOp, newOp, oldOpStillUsed, newOpAlreadyUsed);
+                            migrateGroupConfig(setBatchGroupIsAsm, 1, oldOp, newOp, oldOpStillUsed, newOpAlreadyUsed);
+                            migrateGroupConfig(setBatchGroupForceUtt, 0, oldOp, newOp, oldOpStillUsed, newOpAlreadyUsed);
+                            migrateGroupConfig(setBatchGroupForceEmpty, 0, oldOp, newOp, oldOpStillUsed, newOpAlreadyUsed);
+                            setBatchManualOverrideOps(prev => new Set([...prev, station.stationId]));
+                          };
+
+                          // Moves an entire OP-group (all its stations together) to a new OP. When isFirstGroup,
+                          // cascades a "+5" suggestion to subsequent non-overridden groups.
+                          const moveGroupToOp = (movingGroup: OpGroupRow, newOp: number, isFirstGroup: boolean) => {
+                            const oldOp = movingGroup.opNum;
+                            if (newOp === oldOp) return;
+                            const movingIds = new Set(movingGroup.stations.map(s => s.stationId));
+                            const mergesIntoExisting = selectedStations.some(s2 => !movingIds.has(s2.stationId) && (batchCustomOps[s2.stationId] ?? s2.opNumber) === newOp);
+
+                            setBatchCustomOps(prev => {
+                              const next = { ...prev };
+                              movingGroup.stations.forEach(st => { next[st.stationId] = newOp; });
+                              return next;
+                            });
+                            migrateGroupConfig(setBatchGroupAsm, 'T_BUSH', oldOp, newOp, false, mergesIntoExisting);
+                            migrateGroupConfig(setBatchGroupDesc, '', oldOp, newOp, false, mergesIntoExisting);
+                            migrateGroupConfig(setBatchGroupIsAsm, 1, oldOp, newOp, false, mergesIntoExisting);
+                            migrateGroupConfig(setBatchGroupForceUtt, 0, oldOp, newOp, false, mergesIntoExisting);
+                            migrateGroupConfig(setBatchGroupForceEmpty, 0, oldOp, newOp, false, mergesIntoExisting);
+
+                            if (isFirstGroup) {
+                              opGroups.forEach((g, i) => {
+                                if (i === 0) return;
+                                const groupOverridden = g.stations.some(st => batchManualOverrideOps.has(st.stationId));
+                                if (!groupOverridden) moveGroupToOp(g, newOp + i * 5, false);
+                              });
+                            } else {
+                              setBatchManualOverrideOps(prev => {
+                                const next = new Set(prev);
+                                movingGroup.stations.forEach(st => next.add(st.stationId));
+                                return next;
+                              });
+                            }
+                          };
+
+                          return opGroups.map((group, groupIdx) => {
+                            const opNum = group.opNum;
                             const existingGrp = groups.find(g => g.id_CELL === Number(batchCellId) && g.OP === opNum);
                             const currentAsm = batchGroupAsm[opNum] || '';
                             const isAsmVal = batchGroupIsAsm[opNum] ?? 1;
                             const forceUttVal = batchGroupForceUtt[opNum] ?? 0;
                             const forceEmptyVal = batchGroupForceEmpty[opNum] ?? 0;
-                            const isSuggested = stIdx > 0 && !batchManualOverrideOps.has(station.stationId);
+                            const isSuggested = groupIdx > 0 && !group.stations.some(st => batchManualOverrideOps.has(st.stationId));
 
                             return (
-                              <div key={station.stationId} className="py-4 space-y-3 first:pt-0 last:pb-0">
+                              <div key={opNum} className="py-4 space-y-3 first:pt-0 last:pb-0">
                                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                                  {/* Left: Station ID + OP input + Assembly + Description */}
+                                  {/* Left: Station ID(s) + OP input + Assembly + Description */}
                                   <div className="flex items-center gap-3 flex-wrap">
-                                    <span className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-black px-2 py-0.5 rounded-lg font-mono">
-                                      {station.stationId}
-                                    </span>
+                                    {group.stations.length === 1 ? (
+                                      <span className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-black px-2 py-0.5 rounded-lg font-mono">
+                                        {group.stations[0].stationId}
+                                      </span>
+                                    ) : (
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {group.stations.map(st => (
+                                          <span key={st.stationId} className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-black px-2 py-0.5 rounded-lg font-mono">
+                                            {st.stationId}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
                                     <div className="flex items-center gap-1.5">
                                       <span className="text-[10px] font-bold text-slate-400 font-mono uppercase">OP</span>
                                       {isSuggested && (
@@ -3267,88 +3472,7 @@ export default function TraceInputAnalizer({
                                       <BatchOpInput
                                         opNum={opNum}
                                         disabled={!!existingGrp}
-                                        onCommit={(val) => {
-                                          const oldOp = batchCustomOps[station.stationId] ?? station.opNumber;
-                                          if (stIdx === 0) {
-                                            setBatchCustomOps(prev => {
-                                              const next = { ...prev, [station.stationId]: val };
-                                              selectedStations.forEach((s2, i) => {
-                                                if (i > 0 && !batchManualOverrideOps.has(s2.stationId)) {
-                                                  next[s2.stationId] = val + i * 5;
-                                                }
-                                              });
-                                              return next;
-                                            });
-                                            setBatchGroupAsm(prev => {
-                                              const next = { ...prev };
-                                              if (val !== oldOp) { next[val] = prev[oldOp] || 'T_BUSH'; delete next[oldOp]; }
-                                              selectedStations.forEach((s2, i) => {
-                                                if (i > 0 && !batchManualOverrideOps.has(s2.stationId)) {
-                                                  const oldOpI = batchCustomOps[s2.stationId] ?? s2.opNumber;
-                                                  const newOpI = val + i * 5;
-                                                  if (oldOpI !== newOpI) { next[newOpI] = prev[oldOpI] || 'T_BUSH'; delete next[oldOpI]; }
-                                                }
-                                              });
-                                              return next;
-                                            });
-                                            setBatchGroupDesc(prev => {
-                                              const next = { ...prev };
-                                              if (val !== oldOp) { next[val] = prev[oldOp] || ''; delete next[oldOp]; }
-                                              selectedStations.forEach((s2, i) => {
-                                                if (i > 0 && !batchManualOverrideOps.has(s2.stationId)) {
-                                                  const oldOpI = batchCustomOps[s2.stationId] ?? s2.opNumber;
-                                                  const newOpI = val + i * 5;
-                                                  if (oldOpI !== newOpI) { next[newOpI] = prev[oldOpI] || ''; delete next[oldOpI]; }
-                                                }
-                                              });
-                                              return next;
-                                            });
-                                            setBatchGroupIsAsm(prev => {
-                                              const next = { ...prev };
-                                              if (val !== oldOp) { next[val] = prev[oldOp] ?? 1; delete next[oldOp]; }
-                                              selectedStations.forEach((s2, i) => {
-                                                if (i > 0 && !batchManualOverrideOps.has(s2.stationId)) {
-                                                  const oldOpI = batchCustomOps[s2.stationId] ?? s2.opNumber;
-                                                  const newOpI = val + i * 5;
-                                                  if (oldOpI !== newOpI) { next[newOpI] = prev[oldOpI] ?? 1; delete next[oldOpI]; }
-                                                }
-                                              });
-                                              return next;
-                                            });
-                                            setBatchGroupForceUtt(prev => {
-                                              const next = { ...prev };
-                                              if (val !== oldOp) { next[val] = prev[oldOp] ?? 0; delete next[oldOp]; }
-                                              selectedStations.forEach((s2, i) => {
-                                                if (i > 0 && !batchManualOverrideOps.has(s2.stationId)) {
-                                                  const oldOpI = batchCustomOps[s2.stationId] ?? s2.opNumber;
-                                                  const newOpI = val + i * 5;
-                                                  if (oldOpI !== newOpI) { next[newOpI] = prev[oldOpI] ?? 0; delete next[oldOpI]; }
-                                                }
-                                              });
-                                              return next;
-                                            });
-                                            setBatchGroupForceEmpty(prev => {
-                                              const next = { ...prev };
-                                              if (val !== oldOp) { next[val] = prev[oldOp] ?? 0; delete next[oldOp]; }
-                                              selectedStations.forEach((s2, i) => {
-                                                if (i > 0 && !batchManualOverrideOps.has(s2.stationId)) {
-                                                  const oldOpI = batchCustomOps[s2.stationId] ?? s2.opNumber;
-                                                  const newOpI = val + i * 5;
-                                                  if (oldOpI !== newOpI) { next[newOpI] = prev[oldOpI] ?? 0; delete next[oldOpI]; }
-                                                }
-                                              });
-                                              return next;
-                                            });
-                                          } else {
-                                            setBatchCustomOps(prev => ({ ...prev, [station.stationId]: val }));
-                                            setBatchGroupAsm(prev => { const next = { ...prev }; next[val] = prev[oldOp] || 'T_BUSH'; if (val !== oldOp) delete next[oldOp]; return next; });
-                                            setBatchGroupDesc(prev => { const next = { ...prev }; next[val] = prev[oldOp] || ''; if (val !== oldOp) delete next[oldOp]; return next; });
-                                            setBatchGroupIsAsm(prev => { const next = { ...prev }; next[val] = prev[oldOp] ?? 1; if (val !== oldOp) delete next[oldOp]; return next; });
-                                            setBatchGroupForceUtt(prev => { const next = { ...prev }; next[val] = prev[oldOp] ?? 0; if (val !== oldOp) delete next[oldOp]; return next; });
-                                            setBatchGroupForceEmpty(prev => { const next = { ...prev }; next[val] = prev[oldOp] ?? 0; if (val !== oldOp) delete next[oldOp]; return next; });
-                                            setBatchManualOverrideOps(prev => new Set([...prev, station.stationId]));
-                                          }
-                                        }}
+                                        onCommit={(val) => moveGroupToOp(group, val, groupIdx === 0)}
                                       />
                                     </div>
 
@@ -3428,6 +3552,23 @@ export default function TraceInputAnalizer({
                                       />
                                       Force Empty Serials
                                     </label>
+                                  </div>
+                                )}
+
+                                {/* Per-station reassignment: split a station off this group into another OP */}
+                                {group.stations.length > 1 && (
+                                  <div className="flex flex-wrap items-center gap-3 pl-1">
+                                    <span className="text-[10px] font-bold text-slate-400 font-mono uppercase">Move to another OP:</span>
+                                    {group.stations.map(st => (
+                                      <div key={st.stationId} className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950/40 rounded-lg px-2 py-1 border border-slate-100 dark:border-slate-800">
+                                        <span className="text-[10px] font-mono font-bold text-slate-600 dark:text-slate-300">{st.stationId}</span>
+                                        <BatchOpInput
+                                          opNum={opNum}
+                                          disabled={!!existingGrp}
+                                          onCommit={(val) => moveStationToOp(st, opNum, val)}
+                                        />
+                                      </div>
+                                    ))}
                                   </div>
                                 )}
                               </div>
@@ -3723,9 +3864,9 @@ function CreatePlantModal({ onSave, onClose }: CreatePlantModalProps) {
               <FolderPlus className="w-5 h-5 text-sky-600 dark:text-sky-400" />
             </div>
             <div>
-              <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 tracking-tight">Nueva planta</h3>
+              <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 tracking-tight">New Plant</h3>
               <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-widest mt-0.5">
-                Configurar instalación de producción
+                Configure production facility
               </p>
             </div>
           </div>
@@ -3740,45 +3881,45 @@ function CreatePlantModal({ onSave, onClose }: CreatePlantModalProps) {
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <div className="space-y-1.5">
             <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
-              Nombre de la planta *
+              Plant name *
             </label>
             <input
               autoFocus
               type="text"
               value={name}
               onChange={e => setName(e.target.value)}
-              placeholder="Ej. Planta Querétaro"
+              placeholder="e.g. Querétaro Plant"
               className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all placeholder:text-slate-300 dark:placeholder:text-slate-700"
             />
           </div>
 
           <div className="space-y-1.5">
             <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
-              Descripción
+              Description
             </label>
             <input
               type="text"
               value={description}
               onChange={e => setDesc(e.target.value)}
-              placeholder="Ej. Línea de ensamble de dirección"
+              placeholder="e.g. Steering assembly line"
               className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all placeholder:text-slate-300 dark:placeholder:text-slate-700"
             />
           </div>
 
           <div className="space-y-1.5">
             <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
-              Máquinas totales (target)
+              Total machines (target)
             </label>
             <input
               type="number"
               min="0"
               value={totalMachines}
               onChange={e => setTotal(e.target.value)}
-              placeholder="Ej. 48"
+              placeholder="e.g. 48"
               className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all placeholder:text-slate-300 dark:placeholder:text-slate-700"
             />
             <p className="text-[9px] text-slate-400 dark:text-slate-600 leading-snug">
-              Número esperado de máquinas configuradas en NexTrace para esta planta.
+              Expected number of machines configured in NexTrace for this plant.
             </p>
           </div>
 
@@ -3788,14 +3929,14 @@ function CreatePlantModal({ onSave, onClose }: CreatePlantModalProps) {
               onClick={onClose}
               className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-800 dark:hover:border-slate-500 text-slate-600 dark:text-slate-300 px-4 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95"
             >
-              Cancelar
+              Cancel
             </button>
             <button
               type="submit"
               disabled={!name.trim()}
               className="bg-sky-600 hover:bg-sky-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-5 py-2.5 text-xs font-bold rounded-full transition-all active:scale-95 shadow-md flex items-center gap-1.5"
             >
-              <FolderPlus className="w-3.5 h-3.5" /> Crear planta
+              <FolderPlus className="w-3.5 h-3.5" /> Create Plant
             </button>
           </div>
         </form>
@@ -3806,15 +3947,15 @@ function CreatePlantModal({ onSave, onClose }: CreatePlantModalProps) {
 
 // ── Metadatos de findings (replicados desde ProjectDetailModal para uso local) ──
 const _SEV: Record<string, { label: string; color: string; bg: string }> = {
-  low:      { label: 'Baja',    color: '#10B981', bg: '#ECFDF5' },
-  medium:   { label: 'Media',   color: '#F59E0B', bg: '#FFFBEB' },
-  high:     { label: 'Alta',    color: '#F97316', bg: '#FFF7ED' },
-  critical: { label: 'Crítica', color: '#F87171', bg: '#FEF2F2' },
+  low:      { label: 'Low',      color: '#10B981', bg: '#ECFDF5' },
+  medium:   { label: 'Medium',   color: '#F59E0B', bg: '#FFFBEB' },
+  high:     { label: 'High',     color: '#F97316', bg: '#FFF7ED' },
+  critical: { label: 'Critical', color: '#F87171', bg: '#FEF2F2' },
 };
 const _STS: Record<string, { label: string; color: string }> = {
-  open:      { label: 'Abierto',     color: '#F87171' },
-  in_review: { label: 'En revisión', color: '#F59E0B' },
-  resolved:  { label: 'Resuelto',    color: '#10B981' },
+  open:      { label: 'Open',      color: '#F87171' },
+  in_review: { label: 'In Review', color: '#F59E0B' },
+  resolved:  { label: 'Resolved',  color: '#10B981' },
 };
 
 function BatchOpInput({ opNum, disabled, onCommit }: { opNum: number; disabled: boolean; onCommit: (val: number) => void }) {
@@ -3851,9 +3992,9 @@ function BatchOpInput({ opNum, disabled, onCommit }: { opNum: number; disabled: 
 }
 const _CAT: Record<string, { label: string }> = {
   trace_input:   { label: 'Trace Input' },
-  database:      { label: 'Base de datos' },
-  configuration: { label: 'Configuración' },
-  other:         { label: 'Otro' },
+  database:      { label: 'Database' },
+  configuration: { label: 'Configuration' },
+  other:         { label: 'Other' },
 };
 
 interface FlatFinding extends Finding {
@@ -3913,23 +4054,23 @@ function AllFindingsPanel({ projects, onOpenProject, selectedPlantName }: AllFin
             <FileText className="w-4 h-4 text-rose-500" />
           </div>
           <div className="text-left">
-            <p className="text-xs font-black text-slate-900 dark:text-slate-50 tracking-tight">Casos Levantados</p>
+            <p className="text-xs font-black text-slate-900 dark:text-slate-50 tracking-tight">Logged Cases</p>
             <p className="text-[10px] text-slate-400 font-medium mt-0.5">
               {allFindings.length === 0
-                ? 'Sin casos registrados aún'
-                : `${allFindings.length} ${allFindings.length === 1 ? 'caso' : 'casos'} en ${projects.filter(p => (p.findings ?? []).length > 0).length} proyectos${selectedPlantName ? ` · ${selectedPlantName}` : ''}`}
+                ? 'No cases logged yet'
+                : `${allFindings.length} ${allFindings.length === 1 ? 'case' : 'cases'} in ${projects.filter(p => (p.findings ?? []).length > 0).length} projects${selectedPlantName ? ` · ${selectedPlantName}` : ''}`}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2">
           {totalCritical > 0 && (
             <span style={{ fontSize: 9, fontWeight: 800, color: '#F87171', backgroundColor: '#FEF2F2', borderRadius: 9999, padding: '2px 8px' }}>
-              {totalCritical} crítico{totalCritical !== 1 ? 's' : ''}
+              {totalCritical} critical
             </span>
           )}
           {totalOpen > 0 && (
             <span style={{ fontSize: 9, fontWeight: 800, color: 'white', backgroundColor: '#F87171', borderRadius: 9999, padding: '2px 8px' }}>
-              {totalOpen} abierto{totalOpen !== 1 ? 's' : ''}
+              {totalOpen} open
             </span>
           )}
           <ChevronUp className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${collapsed ? 'rotate-180' : ''}`} />
@@ -3948,7 +4089,7 @@ function AllFindingsPanel({ projects, onOpenProject, selectedPlantName }: AllFin
                 type="text"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                placeholder="Buscar casos..."
+                placeholder="Search cases..."
                 style={{ width: '100%', paddingLeft: 30, paddingRight: 10, paddingTop: 7, paddingBottom: 7, fontSize: 11, fontWeight: 500, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, background: '#F8FAFC', outline: 'none', boxSizing: 'border-box' }}
               />
             </div>
@@ -3956,10 +4097,10 @@ function AllFindingsPanel({ projects, onOpenProject, selectedPlantName }: AllFin
             {/* Status filter chips */}
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {([
-                { key: 'all'      as const, label: 'Todos',       count: allFindings.length,                                   color: '#64748B' },
-                { key: 'open'     as const, label: 'Abiertos',    count: allFindings.filter(f => f.status === 'open').length,       color: '#F87171' },
-                { key: 'in_review'as const, label: 'En revisión', count: allFindings.filter(f => f.status === 'in_review').length,  color: '#F59E0B' },
-                { key: 'resolved' as const, label: 'Resueltos',   count: allFindings.filter(f => f.status === 'resolved').length,   color: '#10B981' },
+                { key: 'all'      as const, label: 'All',        count: allFindings.length,                                   color: '#64748B' },
+                { key: 'open'     as const, label: 'Open',       count: allFindings.filter(f => f.status === 'open').length,       color: '#F87171' },
+                { key: 'in_review'as const, label: 'In Review',  count: allFindings.filter(f => f.status === 'in_review').length,  color: '#F59E0B' },
+                { key: 'resolved' as const, label: 'Resolved',   count: allFindings.filter(f => f.status === 'resolved').length,   color: '#10B981' },
               ] as { key: FindingStatus | 'all'; label: string; count: number; color: string }[]).map(({ key, label, count, color }) => (
                 <button
                   key={key}
@@ -3987,11 +4128,11 @@ function AllFindingsPanel({ projects, onOpenProject, selectedPlantName }: AllFin
               onChange={e => setFilterSeverity(e.target.value as FindingSeverity | 'all')}
               style={{ fontSize: 10, fontWeight: 700, color: '#64748B', border: '1.5px solid #E2E8F0', borderRadius: 9999, padding: '4px 10px', background: 'transparent', outline: 'none', cursor: 'pointer' }}
             >
-              <option value="all">Severidad: Todas</option>
-              <option value="critical">Crítica</option>
-              <option value="high">Alta</option>
-              <option value="medium">Media</option>
-              <option value="low">Baja</option>
+              <option value="all">Severity: All</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
             </select>
           </div>
 
@@ -4002,18 +4143,18 @@ function AllFindingsPanel({ projects, onOpenProject, selectedPlantName }: AllFin
                 <div style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: '#F8FAFC', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 12px' }}>
                   <FileText style={{ width: 20, height: 20, color: '#CBD5E1' }} />
                 </div>
-                <p style={{ fontSize: 12, fontWeight: 700, color: '#CBD5E1', margin: 0 }}>Sin casos registrados</p>
-                <p style={{ fontSize: 11, color: '#E2E8F0', margin: '5px 0 0' }}>Abre un proyecto y ve a "Levantamiento de casos" para agregar findings.</p>
+                <p style={{ fontSize: 12, fontWeight: 700, color: '#CBD5E1', margin: 0 }}>No cases logged</p>
+                <p style={{ fontSize: 11, color: '#E2E8F0', margin: '5px 0 0' }}>Open a project and go to the Findings section to add cases.</p>
               </div>
             ) : visible.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '32px 0' }}>
-                <p style={{ fontSize: 12, fontWeight: 600, color: '#CBD5E1', margin: 0 }}>No hay casos que coincidan con los filtros</p>
+                <p style={{ fontSize: 12, fontWeight: 600, color: '#CBD5E1', margin: 0 }}>No cases match the filters</p>
               </div>
             ) : visible.map(f => {
               const sev = _SEV[f.severity] ?? _SEV.medium;
               const sts = _STS[f.status]   ?? _STS.open;
               const cat = _CAT[f.category] ?? _CAT.other;
-              const fdate = new Date(f.createdAt).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' });
+              const fdate = new Date(f.createdAt).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' });
               return (
                 <div
                   key={f.id + f.projectId}

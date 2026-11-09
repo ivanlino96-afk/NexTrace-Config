@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig } from '../../domain/entities';
 import {
   getCellsUseCase,
@@ -11,11 +11,12 @@ import {
 } from '../../di';
 import { ApiService } from '../../data/datasources/api';
 import { ToastType } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 
-type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow' | 'trace_audit';
+type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow' | 'area_flow' | 'trace_audit' | 'lookup_tool';
 
 const ALWAYS_VISIBLE: AppView[] = ['dashboard', 'settings'];
-const ALL_VIEWS: AppView[] = ['dashboard', 'settings', 'trace_analyzer', 'audit', 'trace_input', 'workflow', 'trace_audit'];
+const ALL_VIEWS: AppView[] = ['dashboard', 'settings', 'trace_analyzer', 'audit', 'trace_input', 'workflow', 'area_flow', 'trace_audit', 'lookup_tool'];
 const VISIBLE_VIEWS_KEY = 'nhc_visible_views';
 
 function loadVisibleViews(): AppView[] {
@@ -41,10 +42,12 @@ export function useAppViewModel() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   
-  const [userRole, setUserRole] = useState<'admin' | 'engineer'>('engineer');
+  const { isAdmin } = useAuth();
+  const userRole: 'admin' | 'engineer' = isAdmin ? 'admin' : 'engineer';
   const [activeView, setActiveView] = useState<AppView>('dashboard');
   const [visibleViews, setVisibleViews] = useState<AppView[]>(loadVisibleViews);
   const [currentStep, setCurrentStep] = useState<number | null>(null); // null means dashboard/settings
+  const [pendingWorkflowProjectId, setPendingWorkflowProjectId] = useState<string | null>(null);
   const [mappingStep, setMappingStep] = useState<number | null>(null);
   const [mappingOp, setMappingOp] = useState<LineOperation | null>(null);
   const [isEditingMapping, setIsEditingMapping] = useState(false);
@@ -100,6 +103,35 @@ export function useAppViewModel() {
     refreshData();
   }, [refreshData]);
 
+  // Auto-reconnect: poll GET /api/v1 every 5s while backend is unreachable
+  const reconnectRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  useEffect(() => {
+    if (!error) {
+      if (reconnectRef.current !== null) {
+        clearInterval(reconnectRef.current);
+        reconnectRef.current = null;
+      }
+      return;
+    }
+    if (reconnectRef.current !== null) return;
+    reconnectRef.current = setInterval(async () => {
+      try {
+        const res = await fetch('/api/v1');
+        if (res.ok) {
+          clearInterval(reconnectRef.current!);
+          reconnectRef.current = null;
+          refreshData();
+        }
+      } catch {}
+    }, 5000);
+    return () => {
+      if (reconnectRef.current !== null) {
+        clearInterval(reconnectRef.current);
+        reconnectRef.current = null;
+      }
+    };
+  }, [error, refreshData]);
+
   const handleDeleteOperation = useCallback(async (id: number) => {
     showToast('Delete operations disabled. This application only permits queries (SELECT) and insertions (INSERT).', 'error');
   }, [showToast]);
@@ -153,13 +185,14 @@ export function useAppViewModel() {
     loading,
     error,
     userRole,
-    setUserRole,
     activeView,
     setActiveView,
     visibleViews,
     toggleViewVisibility,
     currentStep,
     setCurrentStep,
+    pendingWorkflowProjectId,
+    setPendingWorkflowProjectId,
     mappingStep,
     setMappingStep,
     mappingOp,

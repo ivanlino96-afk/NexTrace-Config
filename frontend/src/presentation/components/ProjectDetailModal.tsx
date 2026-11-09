@@ -26,32 +26,32 @@ const PHASES: {
   color: string;
   prefilled?: boolean;
 }[] = [
-  { key: 'phase1', number: 1, name: 'Trace Input',               shortName: 'Trace Input', description: 'Se solicita al ing. de trazabilidad los parámetros de entrada para la configuración del sistema.', color: '#818CF8' },
-  { key: 'phase2', number: 2, name: 'Validación de trace input', shortName: 'Validación',  description: 'Verificación de que los datos de entrada son correctos y completos para continuar con la configuración.', color: '#22C55E' },
-  { key: 'phase3', number: 3, name: 'Configuración de genealogía', shortName: 'Genealogía', description: 'Se registra la jerarquía de componentes de la pieza en base de datos según los parámetros definidos. El valor inicial se calcula desde el análisis de roadmap pero puede ajustarse manualmente.', color: '#0090FF', prefilled: true },
-  { key: 'phase4', number: 4, name: 'Mapeo de información',       shortName: 'Mapeo',       description: 'Se mapean los datos de entrada y se validan las transacciones del sistema NexTrace.', color: '#F59E0B' },
-  { key: 'phase5', number: 5, name: 'Data Pull Completed',        shortName: 'Data Pull',   description: 'Toda la información es jalada desde la base de datos de trazabilidad hacia NexTrace con todos los errores resueltos.', color: '#10B981' },
+  { key: 'phase1', number: 1, name: 'Trace Input',               shortName: 'Trace Input', description: 'The traceability engineer is asked for the input parameters needed to configure the system.', color: '#818CF8' },
+  { key: 'phase2', number: 2, name: 'Trace Input Validation',    shortName: 'Validation',  description: 'Verification that the input data is correct and complete before continuing with the configuration.', color: '#22C55E' },
+  { key: 'phase3', number: 3, name: 'Genealogy Configuration',   shortName: 'Genealogy',   description: 'The component hierarchy of the part is registered in the database according to the defined parameters. The initial value is calculated from the roadmap analysis but can be adjusted manually.', color: '#0090FF', prefilled: true },
+  { key: 'phase4', number: 4, name: 'Information Mapping',       shortName: 'Mapping',     description: 'Input data is mapped and NexTrace system transactions are validated.', color: '#F59E0B' },
+  { key: 'phase5', number: 5, name: 'Data Pull Completed',       shortName: 'Data Pull',   description: 'All information is pulled from the traceability database into NexTrace with all errors resolved.', color: '#10B981' },
 ];
 
 // ── Finding metadata ───────────────────────────────────────────────────────────
 const CATEGORY_META: Record<FindingCategory, { label: string; color: string; bg: string; Icon: React.FC<{ style?: React.CSSProperties }> }> = {
   trace_input:   { label: 'Trace Input',   color: '#818CF8', bg: '#EEF2FF', Icon: ({ style }) => <FileText   style={style} /> },
-  database:      { label: 'Base de datos', color: '#0090FF', bg: '#EFF6FF', Icon: ({ style }) => <Database   style={style} /> },
-  configuration: { label: 'Configuración', color: '#64748B', bg: '#F8FAFC', Icon: ({ style }) => <Settings   style={style} /> },
-  other:         { label: 'Otro',          color: '#94A3B8', bg: '#F8FAFC', Icon: ({ style }) => <HelpCircle style={style} /> },
+  database:      { label: 'Database',      color: '#0090FF', bg: '#EFF6FF', Icon: ({ style }) => <Database   style={style} /> },
+  configuration: { label: 'Configuration', color: '#64748B', bg: '#F8FAFC', Icon: ({ style }) => <Settings   style={style} /> },
+  other:         { label: 'Other',         color: '#94A3B8', bg: '#F8FAFC', Icon: ({ style }) => <HelpCircle style={style} /> },
 };
 
 const SEVERITY_META: Record<FindingSeverity, { label: string; color: string; bg: string }> = {
-  low:      { label: 'Baja',     color: '#10B981', bg: '#ECFDF5' },
-  medium:   { label: 'Media',    color: '#F59E0B', bg: '#FFFBEB' },
-  high:     { label: 'Alta',     color: '#F97316', bg: '#FFF7ED' },
-  critical: { label: 'Crítica',  color: '#F87171', bg: '#FEF2F2' },
+  low:      { label: 'Low',      color: '#10B981', bg: '#ECFDF5' },
+  medium:   { label: 'Medium',   color: '#F59E0B', bg: '#FFFBEB' },
+  high:     { label: 'High',     color: '#F97316', bg: '#FFF7ED' },
+  critical: { label: 'Critical', color: '#F87171', bg: '#FEF2F2' },
 };
 
 const STATUS_META: Record<FindingStatus, { label: string; color: string; next: FindingStatus }> = {
-  open:      { label: 'Abierto',     color: '#F87171', next: 'in_review' },
-  in_review: { label: 'En revisión', color: '#F59E0B', next: 'resolved'  },
-  resolved:  { label: 'Resuelto',    color: '#10B981', next: 'open'      },
+  open:      { label: 'Open',      color: '#F87171', next: 'in_review' },
+  in_review: { label: 'In Review', color: '#F59E0B', next: 'resolved'  },
+  resolved:  { label: 'Resolved',  color: '#10B981', next: 'open'      },
 };
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -107,12 +107,12 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
   const resultColor  = impl === 100 ? '#10B981' : impl >= 80 ? '#15803D' : impl >= 25 ? '#1D4ED8' : '#DC2626';
   const resultBg     = impl === 100 ? '#ECFDF5' : impl >= 80 ? '#F0FDF4' : impl >= 25 ? '#EFF6FF' : '#FEF2F2';
   const resultBorder = impl === 100 ? '#6EE7B7' : impl >= 80 ? '#BBF7D0' : impl >= 25 ? '#BFDBFE' : '#FECACA';
-  const resultTitle  = impl === 100 ? 'Completado' : impl >= 80 ? 'Implementación avanzada' : impl >= 25 ? 'In Progress' : 'Sin iniciar / Crítico';
+  const resultTitle  = impl === 100 ? 'Completed' : impl >= 80 ? 'Advanced Implementation' : impl >= 25 ? 'In Progress' : 'Not Started / Critical';
   const resultMsg    = impl === 100
-    ? 'Todas las fases completadas. Implementación finalizada en NexTrace.'
-    : impl >= 80 ? 'Visualización completa de pieza en NexTrace próxima.'
-    : impl >= 25 ? 'La implementación está en curso. Actualiza el avance por fase.'
-    : 'Inicia el proceso actualizando el avance de cada fase manualmente.';
+    ? 'All phases completed. Implementation finished in NexTrace.'
+    : impl >= 80 ? 'Full part visualization in NexTrace coming soon.'
+    : impl >= 25 ? 'Implementation is in progress. Update the progress per phase.'
+    : 'Start the process by manually updating the progress of each phase.';
 
   const handleInputChange = (key: keyof typeof inputStr, raw: string) => {
     const digits = raw.replace(/\D/g, '');
@@ -183,7 +183,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
     ? findings
     : findings.filter(f => f.status === filterStatus);
 
-  const date = new Date(project.createdAt).toLocaleDateString('es-MX', {
+  const date = new Date(project.createdAt).toLocaleDateString('en-US', {
     day: '2-digit', month: 'short', year: 'numeric',
   });
 
@@ -191,9 +191,9 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
   const criticalCount = findings.filter(f => f.severity === 'critical').length;
 
   const TABS = [
-    { key: 'impl'     as const, label: 'Implementación' },
-    { key: 'meta'     as const, label: 'Proyecto' },
-    { key: 'findings' as const, label: 'Levantamiento de casos', badge: openCount > 0 ? String(openCount) : undefined },
+    { key: 'impl'     as const, label: 'Implementation' },
+    { key: 'meta'     as const, label: 'Project' },
+    { key: 'findings' as const, label: 'Findings Log', badge: openCount > 0 ? String(openCount) : undefined },
   ];
 
   return (
@@ -286,7 +286,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
               {/* Left — Phase list */}
               <div style={{ padding: '24px', borderRight: '1px solid #F1F5F9', overflowY: 'auto' }}>
                 <p style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.12em', textTransform: 'uppercase', margin: '0 0 20px' }}>
-                  Proceso de implementación
+                  Implementation Process
                 </p>
 
                 {PHASES.map((phase, i) => {
@@ -310,7 +310,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                         <p style={{ fontSize: 11, color: '#64748B', margin: '5px 0 8px', lineHeight: 1.55 }}>{phase.description}</p>
                         {phase.prefilled && (
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 6, padding: '2px 8px', marginBottom: 8 }}>
-                            <span style={{ fontSize: 9, fontWeight: 700, color: '#0090FF', letterSpacing: '0.04em' }}>Pre-llenado desde análisis de roadmap · editable</span>
+                            <span style={{ fontSize: 9, fontWeight: 700, color: '#0090FF', letterSpacing: '0.04em' }}>Pre-filled from roadmap analysis · editable</span>
                           </div>
                         )}
                         <div style={{ height: 4, backgroundColor: '#F1F5F9', borderRadius: 9999, overflow: 'hidden' }}>
@@ -331,13 +331,13 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
               <div style={{ backgroundColor: '#F8FAFC', overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
                 <div style={{ padding: '24px', flex: 1, display: 'flex', flexDirection: 'column' }}>
                   <p style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.12em', textTransform: 'uppercase', margin: '0 0 16px' }}>
-                    Avance general
+                    Overall Progress
                   </p>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     {PHASES.map(phase => (
                       <div key={phase.key}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
-                          <span style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>Fase {phase.number}</span>
+                          <span style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>Phase {phase.number}</span>
                           <span style={{ fontSize: 11, fontWeight: 800, color: localPhases[phase.key] > 0 ? '#0F172A' : '#CBD5E1' }}>{localPhases[phase.key]}%</span>
                         </div>
                         <div style={{ height: 6, backgroundColor: '#E2E8F0', borderRadius: 9999, overflow: 'hidden' }}>
@@ -347,14 +347,14 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                     ))}
                   </div>
                   <div style={{ marginTop: 20, paddingTop: 18, borderTop: '1px solid #E2E8F0', textAlign: 'center' }}>
-                    <p style={{ fontSize: 10, color: '#94A3B8', margin: '0 0 6px' }}>Total implementado</p>
+                    <p style={{ fontSize: 10, color: '#94A3B8', margin: '0 0 6px' }}>Total Implemented</p>
                     <p style={{ fontSize: 42, fontWeight: 900, color: '#0F172A', margin: 0, lineHeight: 1 }}>{impl}%</p>
                     <p style={{ fontSize: 10, color: '#94A3B8', margin: '6px 0 0' }}>
-                      {impl === 0 ? 'Sin iniciar' : impl === 100 ? 'Completado ✓' : `${impl}% completado`}
+                      {impl === 0 ? 'Not started' : impl === 100 ? 'Completed ✓' : `${impl}% completed`}
                     </p>
                   </div>
                   <div style={{ marginTop: 18, paddingTop: 18, borderTop: '1px solid #E2E8F0' }}>
-                    <p style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.12em', textTransform: 'uppercase', margin: '0 0 14px' }}>Ajustar avance</p>
+                    <p style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.12em', textTransform: 'uppercase', margin: '0 0 14px' }}>Adjust Progress</p>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                       {PHASES.map(phase => (
                         <div key={phase.key} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -383,7 +383,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                         style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: saved ? '#16A34A' : '#0B192C', color: 'white', border: 'none', borderRadius: 12, padding: '10px 16px', cursor: 'pointer', fontSize: 12, fontWeight: 700, width: '100%', transition: 'background-color 0.3s ease', marginTop: 4 }}
                       >
                         <Save style={{ width: 12, height: 12 }} />
-                        {saved ? 'Guardado ✓' : 'Guardar cambios'}
+                        {saved ? 'Saved ✓' : 'Save changes'}
                       </button>
                     </div>
                   </div>
@@ -405,13 +405,13 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
               style={{ flex: 1, overflowY: 'auto', padding: '32px 40px' }}
             >
               <p style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.12em', textTransform: 'uppercase', margin: '0 0 28px' }}>
-                Información del proyecto
+                Project Information
               </p>
               <div style={{ maxWidth: 480, display: 'flex', flexDirection: 'column', gap: 22 }}>
                 {/* Plant */}
                 <div>
                   <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>
-                    Planta
+                    Plant
                   </label>
                   <select
                     value={localPlant}
@@ -420,7 +420,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                     onFocus={e => { e.currentTarget.style.borderColor = '#0090FF'; }}
                     onBlur={e => { e.currentTarget.style.borderColor = '#E2E8F0'; }}
                   >
-                    <option value="">Sin planta</option>
+                    <option value="">No plant</option>
                     {plants.map(p => (
                       <option key={p.id} value={p.name}>
                         {p.name}{p.description ? ` — ${p.description}` : ''}
@@ -428,14 +428,14 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                     ))}
                   </select>
                   <p style={{ fontSize: 10, color: '#94A3B8', margin: '6px 0 0', lineHeight: 1.4 }}>
-                    Planta a la que pertenece este proyecto en la jerarquía.
+                    Plant this project belongs to in the hierarchy.
                   </p>
                 </div>
 
                 {/* Area */}
                 <div>
                   <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>
-                    Etiqueta / Área
+                    Label / Area
                   </label>
                   <select
                     value={localArea}
@@ -444,11 +444,11 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                     onFocus={e => { e.currentTarget.style.borderColor = '#0090FF'; }}
                     onBlur={e => { e.currentTarget.style.borderColor = '#E2E8F0'; }}
                   >
-                    <option value="">Sin etiqueta</option>
+                    <option value="">No label</option>
                     {areaLabels.map(l => <option key={l} value={l}>{l}</option>)}
                   </select>
                   <p style={{ fontSize: 10, color: '#94A3B8', margin: '6px 0 0', lineHeight: 1.4 }}>
-                    Categoría de área para clasificar el proyecto dentro de la planta.
+                    Area category to classify the project within the plant.
                   </p>
                 </div>
 
@@ -457,7 +457,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                   style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: saved ? '#16A34A' : '#0B192C', color: 'white', border: 'none', borderRadius: 12, padding: '11px 20px', cursor: 'pointer', fontSize: 12, fontWeight: 700, transition: 'background-color 0.3s ease', width: 'fit-content' }}
                 >
                   <Save style={{ width: 13, height: 13 }} />
-                  {saved ? 'Guardado ✓' : 'Guardar cambios'}
+                  {saved ? 'Saved ✓' : 'Save changes'}
                 </button>
               </div>
             </motion.div>
@@ -479,10 +479,10 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                 {/* Stats chips */}
                 <div style={{ display: 'flex', gap: 8, flex: 1, flexWrap: 'wrap' }}>
                   {[
-                    { key: 'all'      as const, label: 'Todos',       count: findings.length,                                  color: '#64748B' },
-                    { key: 'open'     as const, label: 'Abiertos',    count: findings.filter(f => f.status === 'open').length,      color: '#F87171' },
-                    { key: 'in_review'as const, label: 'En revisión', count: findings.filter(f => f.status === 'in_review').length, color: '#F59E0B' },
-                    { key: 'resolved' as const, label: 'Resueltos',   count: findings.filter(f => f.status === 'resolved').length,  color: '#10B981' },
+                    { key: 'all'      as const, label: 'All',       count: findings.length,                                  color: '#64748B' },
+                    { key: 'open'     as const, label: 'Open',      count: findings.filter(f => f.status === 'open').length,      color: '#F87171' },
+                    { key: 'in_review'as const, label: 'In Review', count: findings.filter(f => f.status === 'in_review').length, color: '#F59E0B' },
+                    { key: 'resolved' as const, label: 'Resolved',  count: findings.filter(f => f.status === 'resolved').length,  color: '#10B981' },
                   ].map(({ key, label, count, color }) => (
                     <button
                       key={key}
@@ -506,7 +506,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                   {criticalCount > 0 && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, color: '#F87171', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 9999, padding: '4px 10px' }}>
                       <AlertTriangle style={{ width: 10, height: 10 }} />
-                      {criticalCount} crítico{criticalCount !== 1 ? 's' : ''}
+                      {criticalCount} critical
                     </div>
                   )}
                 </div>
@@ -517,7 +517,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                   style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}
                 >
                   <Plus style={{ width: 13, height: 13 }} />
-                  Nuevo finding
+                  New finding
                 </button>
               </div>
 
@@ -533,7 +533,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                   >
                     <div style={{ padding: '20px 24px', backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0' }}>
                       <p style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', letterSpacing: '0.12em', textTransform: 'uppercase', margin: '0 0 14px' }}>
-                        Registrar finding
+                        Log finding
                       </p>
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                         {/* Title */}
@@ -541,7 +541,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                           <input
                             autoFocus
                             type="text"
-                            placeholder="Título del finding *"
+                            placeholder="Finding title *"
                             value={form.title}
                             onChange={e => setForm(p => ({ ...p, title: e.target.value }))}
                             onKeyDown={e => { if (e.key === 'Enter') handleAddFinding(); if (e.key === 'Escape') setShowForm(false); }}
@@ -553,7 +553,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                         {/* Description */}
                         <div style={{ gridColumn: '1 / -1' }}>
                           <textarea
-                            placeholder="Descripción del hallazgo (opcional)"
+                            placeholder="Finding description (optional)"
                             value={form.description}
                             onChange={e => setForm(p => ({ ...p, description: e.target.value }))}
                             rows={2}
@@ -564,30 +564,30 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                         </div>
                         {/* Category */}
                         <div>
-                          <label style={{ display: 'block', fontSize: 9, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 6 }}>Categoría</label>
+                          <label style={{ display: 'block', fontSize: 9, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 6 }}>Category</label>
                           <select
                             value={form.category}
                             onChange={e => setForm(p => ({ ...p, category: e.target.value as FindingCategory }))}
                             style={{ width: '100%', fontSize: 12, fontWeight: 600, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 10px', background: 'white', outline: 'none', cursor: 'pointer' }}
                           >
                             <option value="trace_input">Trace Input</option>
-                            <option value="database">Base de datos</option>
-                            <option value="configuration">Configuración</option>
-                            <option value="other">Otro</option>
+                            <option value="database">Database</option>
+                            <option value="configuration">Configuration</option>
+                            <option value="other">Other</option>
                           </select>
                         </div>
                         {/* Severity */}
                         <div>
-                          <label style={{ display: 'block', fontSize: 9, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 6 }}>Severidad</label>
+                          <label style={{ display: 'block', fontSize: 9, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: 6 }}>Severity</label>
                           <select
                             value={form.severity}
                             onChange={e => setForm(p => ({ ...p, severity: e.target.value as FindingSeverity }))}
                             style={{ width: '100%', fontSize: 12, fontWeight: 600, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 10px', background: 'white', outline: 'none', cursor: 'pointer' }}
                           >
-                            <option value="low">Baja</option>
-                            <option value="medium">Media</option>
-                            <option value="high">Alta</option>
-                            <option value="critical">Crítica</option>
+                            <option value="low">Low</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                            <option value="critical">Critical</option>
                           </select>
                         </div>
                       </div>
@@ -597,7 +597,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                           onClick={() => { setShowForm(false); setForm(EMPTY_FORM); }}
                           style={{ fontSize: 12, fontWeight: 700, color: '#94A3B8', background: 'transparent', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 16px', cursor: 'pointer' }}
                         >
-                          Cancelar
+                          Cancel
                         </button>
                         <button
                           onClick={handleAddFinding}
@@ -605,7 +605,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                           className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md"
                           style={{ opacity: form.title.trim() ? 1 : 0.4, cursor: form.title.trim() ? 'pointer' : 'not-allowed' }}
                         >
-                          Registrar finding
+                          Log finding
                         </button>
                       </div>
                     </div>
@@ -627,10 +627,10 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                         <FileText style={{ width: 22, height: 22, color: '#CBD5E1' }} />
                       </div>
                       <p style={{ fontSize: 13, fontWeight: 700, color: '#CBD5E1', margin: 0 }}>
-                        {filterStatus === 'all' ? 'Sin findings registrados' : `Sin findings "${STATUS_META[filterStatus as FindingStatus]?.label}"`}
+                        {filterStatus === 'all' ? 'No findings logged' : `No findings "${STATUS_META[filterStatus as FindingStatus]?.label}"`}
                       </p>
                       <p style={{ fontSize: 11, color: '#E2E8F0', margin: '6px 0 0' }}>
-                        {filterStatus === 'all' ? 'Agrega hallazgos del trace input o la base de datos.' : 'Cambia el filtro para ver otros estados.'}
+                        {filterStatus === 'all' ? 'Add findings from the trace input or the database.' : 'Change the filter to see other statuses.'}
                       </p>
                     </motion.div>
                   ) : (
@@ -638,7 +638,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                       const cat = CATEGORY_META[finding.category];
                       const sev = SEVERITY_META[finding.severity];
                       const sts = STATUS_META[finding.status];
-                      const fdate = new Date(finding.createdAt).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' });
+                      const fdate = new Date(finding.createdAt).toLocaleDateString('en-US', { day: '2-digit', month: 'short', year: 'numeric' });
                       return (
                         <motion.div
                           key={finding.id}
@@ -693,7 +693,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                             {/* Status chip — clickable to cycle */}
                             <button
                               onClick={() => handleCycleStatus(finding.id)}
-                              title="Clic para cambiar estado"
+                              title="Click to change status"
                               style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 9, fontWeight: 700, color: sts.color, backgroundColor: sts.color + '15', border: `1px solid ${sts.color}40`, borderRadius: 9999, padding: '2px 9px', cursor: 'pointer', letterSpacing: '0.04em', textTransform: 'uppercase', transition: 'all 0.15s' }}
                             >
                               <Circle style={{ width: 5, height: 5, fill: sts.color, stroke: 'none' }} />

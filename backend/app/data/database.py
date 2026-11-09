@@ -5,11 +5,14 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker, Session
 from .models import metadata, ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, station_blacklist
+from .nhc_models import nhc_metadata
 
 class DatabaseManager:
     def __init__(self):
         self.engine: Optional[Engine] = None
         self.SessionLocal: Optional[sessionmaker] = None
+        self.nhc_engine: Optional[Engine] = None
+        self.NHCSessionLocal: Optional[sessionmaker] = None
         self.is_simulation: bool = True
         self.current_config: Dict[str, Any] = {
             "host": "localhost",
@@ -62,6 +65,7 @@ class DatabaseManager:
                 self.current_config["status"] = "connected"
                 port_log_str = f":{port}" if port else ""
                 print(f"Connected to Production SQL Server at {host}{port_log_str}")
+                self._init_nhc_engine()
                 return True
             except Exception as e:
                 print(f"Failed to connect to SQL Server: {e}. Falling back to Simulation Mode.")
@@ -79,6 +83,7 @@ class DatabaseManager:
         # Create tables and seed mock data
         metadata.create_all(bind=self.engine)
         self._seed_mock_data()
+        self._init_nhc_engine()
         return False
 
     def test_connection(self, config: Dict[str, Any]) -> tuple[bool, str]:
@@ -153,6 +158,30 @@ class DatabaseManager:
         if not self.SessionLocal:
             self.initialize()
         return self.SessionLocal()
+
+    def _init_nhc_engine(self):
+        """Engine fijo a la BD 'NexTrace' (esquema dbo.NHC_*), independiente de la BD Settings-activa."""
+        if self.is_simulation:
+            db_path = "simulation_nhc.db"
+            self.nhc_engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+            self.NHCSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.nhc_engine)
+            nhc_metadata.create_all(bind=self.nhc_engine)
+        else:
+            cfg = self.current_config
+            self.nhc_engine = self._build_remote_engine(
+                server=cfg.get("host", ""),
+                db="NexTrace",
+                user=cfg.get("user", ""),
+                password=cfg.get("pass", ""),
+                driver=cfg.get("driver", "ODBC Driver 17 for SQL Server"),
+                port=cfg.get("port", ""),
+            )
+            self.NHCSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.nhc_engine)
+
+    def get_nhc_session(self) -> Session:
+        if not self.NHCSessionLocal:
+            self._init_nhc_engine()
+        return self.NHCSessionLocal()
 
     # ── Record Pull Sources ──────────────────────────────────────────────────
 
@@ -259,19 +288,18 @@ class DatabaseManager:
         raw_conn = engine.raw_connection()
         try:
             cursor = raw_conn.cursor()
+            cursor.execute("SET NOCOUNT ON")
             cursor.execute(
                 "INSERT INTO [NexTrace].[dbo].[RecordPullSources] "
                 "([Server], [Database], [Schema], [Table], IsStatus, IsNameData, "
                 "NumNameDataColumns, NameDataColumnsString, Username, [Password], [External]) "
+                "OUTPUT INSERTED.ID "
                 "VALUES (?, ?, ?, ?, 1, 0, ?, ?, '', '', 0)",
                 (server, database, schema, table, num_name_cols, name_data_cols_string)
             )
-            print(f"[DEBUG] INSERT rowcount={cursor.rowcount}")
-            cursor.execute("SELECT MAX(ID) FROM [NexTrace].[dbo].[RecordPullSources]")
             row = cursor.fetchone()
-            print(f"[DEBUG] SELECT MAX(ID) row={row}")
-            if row is None or row[0] is None:
-                raise ValueError("No se pudo recuperar el ID insertado en RecordPullSources")
+            if cursor.rowcount != 1 or row is None or row[0] is None:
+                raise ValueError(f"El INSERT en RecordPullSources no afectó ninguna fila (rowcount={cursor.rowcount})")
             new_id = int(row[0])
             cursor.close()
             raw_conn.commit()
@@ -300,24 +328,24 @@ class DatabaseManager:
             engine.dispose()
 
     def insert_record_pull_group(self, description: str, data_functions: str,
-                                  num_recs_pull: str, source_id: int, freq_sec: int) -> int:
+                                  num_recs_pull: str, source_id: int, freq_sec: int,
+                                  destination_id: int = 1) -> int:
         engine = self._nexttrace_engine()
         raw_conn = engine.raw_connection()
         try:
             cursor = raw_conn.cursor()
+            cursor.execute("SET NOCOUNT ON")
             cursor.execute(
                 "INSERT INTO [NexTrace].[dbo].[RecordPullGroups] "
                 "([Description], [DataFunctions], [NumRecsPull], [SourceID], [DestinationID], "
                 "[Enabled], [FreqSec], [useModel]) "
-                "VALUES (?, ?, ?, ?, 1, 0, ?, 0)",
-                (description, data_functions, num_recs_pull, source_id, freq_sec)
-            )
-            cursor.execute(
-                "SELECT MAX(ID) FROM [NexTrace].[dbo].[RecordPullGroups]"
+                "OUTPUT INSERTED.ID "
+                "VALUES (?, ?, ?, ?, ?, 0, ?, 0)",
+                (description, data_functions, num_recs_pull, source_id, destination_id, freq_sec)
             )
             row = cursor.fetchone()
-            if row is None or row[0] is None:
-                raise ValueError("No se pudo recuperar el ID insertado")
+            if cursor.rowcount != 1 or row is None or row[0] is None:
+                raise ValueError(f"El INSERT en RecordPullGroups no afectó ninguna fila (rowcount={cursor.rowcount})")
             new_id = int(row[0])
             cursor.close()
             raw_conn.commit()
@@ -349,16 +377,17 @@ class DatabaseManager:
         raw_conn = engine.raw_connection()
         try:
             cursor = raw_conn.cursor()
+            cursor.execute("SET NOCOUNT ON")
             cursor.execute(
                 "INSERT INTO [NexTrace].[dbo].[RecordPullStations] "
                 "([RecordPullGroupsID], [StationID], [Enabled]) "
+                "OUTPUT INSERTED.ID "
                 "VALUES (?, ?, ?)",
                 (group_id, station_id, enabled)
             )
-            cursor.execute("SELECT MAX(ID) FROM [NexTrace].[dbo].[RecordPullStations]")
             row = cursor.fetchone()
-            if row is None or row[0] is None:
-                raise ValueError("No se pudo recuperar el ID insertado")
+            if cursor.rowcount != 1 or row is None or row[0] is None:
+                raise ValueError(f"El INSERT en RecordPullStations no afectó ninguna fila (rowcount={cursor.rowcount})")
             new_id = int(row[0])
             cursor.close()
             raw_conn.commit()
@@ -369,6 +398,19 @@ class DatabaseManager:
         finally:
             raw_conn.close()
             engine.dispose()
+
+    def _check_sp_result_error(self, result_sets: list) -> None:
+        """Raises if the SP's final result set reports an error via its [error]/[MSG] columns."""
+        if not result_sets:
+            return
+        last_set = result_sets[-1]
+        error_col = next((c for c in last_set["columns"] if c.lower() == "error"), None)
+        if error_col is None:
+            return
+        msg_col = next((c for c in last_set["columns"] if c.lower() == "msg"), None)
+        for row in last_set["rows"]:
+            if row.get(error_col) not in (None, "0", "0.0", ""):
+                raise ValueError(row.get(msg_col) if msg_col else f"El SP reportó error (campo [error]={row.get(error_col)})")
 
     def execute_sp_record_pull_debug(self, group_id: int, debug: int = 1) -> dict:
         def _ser(v):
@@ -401,6 +443,7 @@ class DatabaseManager:
                     result_sets.append({"columns": columns, "rows": rows})
                 if not cursor.nextset():
                     break
+            self._check_sp_result_error(result_sets)
             return {"result_sets": result_sets}
         except Exception as e:
             print(f"SP debug error: {e}")
@@ -408,6 +451,113 @@ class DatabaseManager:
             raise e
         finally:
             raw_conn.close()  # return connection to pool; do NOT dispose()
+
+    def get_record_pull_pending_counts(self, group_id: int) -> dict:
+        def _ser(v):
+            if v is None:
+                return None
+            if isinstance(v, bool):
+                return '1' if v else '0'
+            return str(v)
+
+        engine = self._get_nexttrace_engine()
+        raw_conn = engine.raw_connection()
+        try:
+            cursor = raw_conn.cursor()
+            cursor.execute("SET ARITHABORT ON")
+            cursor.execute(
+                "EXEC [dbo].[sp_Pre_Proc_Count_Pending_By_Station] @Input_RecordPullGroupsID=?",
+                (group_id,)
+            )
+            columns = [
+                (desc[0] if desc[0] else f"col_{i}")
+                for i, desc in enumerate(cursor.description or [])
+            ]
+            rows = [
+                {col: _ser(v) for col, v in zip(columns, row)}
+                for row in cursor.fetchall()
+            ]
+            return {"columns": columns, "rows": rows}
+        except Exception as e:
+            print(f"Pending counts by station error: {e}")
+            self._nexttrace_engine_cache = None
+            raise e
+        finally:
+            raw_conn.close()
+
+    def execute_sp_record_pull_manual(self, group_id: int, station_id: str,
+                                       from_rec_id: int = None, debug: int = 0) -> dict:
+        def _ser(v):
+            if v is None:
+                return None
+            if isinstance(v, bool):
+                return '1' if v else '0'
+            return str(v)
+
+        engine = self._get_nexttrace_engine()
+        raw_conn = engine.raw_connection()
+        try:
+            cursor = raw_conn.cursor()
+            cursor.execute("SET ARITHABORT ON")
+            cursor.execute(
+                "EXEC [dbo].[sp_Pre_Proc_Pull_Recs_By_Station_Manual] "
+                "@Input_RecordPullGroupsID=?, @Input_StationID=?, @Input_FromRecID=?, @Input_Debug=?",
+                (group_id, station_id, from_rec_id, debug)
+            )
+            result_sets = []
+            while True:
+                if cursor.description:
+                    columns = [
+                        (desc[0] if desc[0] else f"col_{i}")
+                        for i, desc in enumerate(cursor.description)
+                    ]
+                    rows = [
+                        {col: _ser(v) for col, v in zip(columns, row)}
+                        for row in cursor.fetchall()
+                    ]
+                    result_sets.append({"columns": columns, "rows": rows})
+                if not cursor.nextset():
+                    break
+            self._check_sp_result_error(result_sets)
+            return {"result_sets": result_sets}
+        except Exception as e:
+            print(f"Manual station pull error: {e}")
+            self._nexttrace_engine_cache = None
+            raise e
+        finally:
+            raw_conn.close()
+
+    def commit_record_pull_group_cursor(self, group_id: int, last_rec_id: int) -> dict:
+        engine = self._nexttrace_engine()
+        raw_conn = engine.raw_connection()
+        try:
+            cursor = raw_conn.cursor()
+            cursor.execute(
+                "SELECT LastRecID FROM [NexTrace].[dbo].[RecordPullGroups] WHERE ID = ?",
+                (group_id,)
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise ValueError(f"RecordPullGroups ID {group_id} no existe")
+            current_last_rec_id = row[0] if row[0] is not None else 0
+            if last_rec_id < current_last_rec_id:
+                raise ValueError(
+                    f"last_rec_id ({last_rec_id}) no puede ser menor al LastRecID actual ({current_last_rec_id})"
+                )
+            cursor.execute(
+                "UPDATE [NexTrace].[dbo].[RecordPullGroups] "
+                "SET LastRecID = ?, LastRunTime = GETDATE() WHERE ID = ?",
+                (last_rec_id, group_id)
+            )
+            cursor.close()
+            raw_conn.commit()
+            return {"group_id": group_id, "last_rec_id": last_rec_id}
+        except Exception:
+            raw_conn.rollback()
+            raise
+        finally:
+            raw_conn.close()
+            engine.dispose()
 
     def get_record_pull_models(self) -> list:
         engine = self._nexttrace_engine()
@@ -429,16 +579,67 @@ class DatabaseManager:
         raw_conn = engine.raw_connection()
         try:
             cursor = raw_conn.cursor()
+            cursor.execute("SET NOCOUNT ON")
             cursor.execute(
                 "INSERT INTO [NexTrace].[dbo].[RecordPullModels] "
                 "([Model], [DestinationID]) "
+                "OUTPUT INSERTED.ID "
                 "VALUES (?, ?)",
                 (model, destination_id)
             )
-            cursor.execute("SELECT MAX(ID) FROM [NexTrace].[dbo].[RecordPullModels]")
             row = cursor.fetchone()
-            if row is None or row[0] is None:
-                raise ValueError("No se pudo recuperar el ID insertado")
+            if cursor.rowcount != 1 or row is None or row[0] is None:
+                raise ValueError(f"El INSERT en RecordPullModels no afectó ninguna fila (rowcount={cursor.rowcount})")
+            new_id = int(row[0])
+            cursor.close()
+            raw_conn.commit()
+            return new_id
+        except Exception:
+            raw_conn.rollback()
+            raise
+        finally:
+            raw_conn.close()
+            engine.dispose()
+
+    def get_nexttrace_server_name(self) -> str:
+        engine = self._nexttrace_engine()
+        try:
+            with engine.connect() as conn:
+                return conn.execute(text("SELECT @@SERVERNAME")).scalar()
+        finally:
+            engine.dispose()
+
+    def get_record_pull_destinations(self) -> list:
+        engine = self._nexttrace_engine()
+        try:
+            with engine.connect() as conn:
+                res = conn.execute(text(
+                    "SELECT ID, [Server], [Database], [Schema], [Table] "
+                    "FROM [NexTrace].[dbo].[RecordPullDestinations] WITH (NOLOCK) ORDER BY ID"
+                )).fetchall()
+                return [dict(row._mapping) for row in res]
+        except Exception as e:
+            print(f"RecordPullDestinations read error: {e}")
+            raise e
+        finally:
+            engine.dispose()
+
+    def insert_record_pull_destination(self, server: str, database: str, schema_name: str, table: str) -> int:
+        engine = self._nexttrace_engine()
+        raw_conn = engine.raw_connection()
+        try:
+            cursor = raw_conn.cursor()
+            cursor.execute("SET NOCOUNT ON")
+            cursor.execute(
+                "INSERT INTO [NexTrace].[dbo].[RecordPullDestinations] "
+                "([Server], [Database], [Schema], [Table]) "
+                "OUTPUT INSERTED.ID "
+                "VALUES (?, ?, ?, ?)",
+                (server, database, schema_name, table)
+            )
+            row = cursor.fetchone()
+            if cursor.rowcount != 1 or row is None or row[0] is None:
+                raise ValueError(f"El INSERT en RecordPullDestinations no afectó ninguna fila (rowcount={cursor.rowcount})")
             new_id = int(row[0])
             cursor.close()
             raw_conn.commit()
@@ -470,25 +671,46 @@ class DatabaseManager:
             )
             enabled_int = 1 if enabled else 0
             cursor.execute("""
+                BEGIN TRANSACTION
+                DECLARE @ReturnCode INT = 0
                 DECLARE @jobId BINARY(16)
+
                 IF NOT EXISTS (SELECT name FROM msdb.dbo.syscategories
                                WHERE name=N'Data Collector' AND category_class=1)
-                    EXEC msdb.dbo.sp_add_category
+                BEGIN
+                    EXEC @ReturnCode = msdb.dbo.sp_add_category
                          @class=N'JOB', @type=N'LOCAL', @name=N'Data Collector'
-                EXEC msdb.dbo.sp_add_job
+                    IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+                END
+
+                EXEC @ReturnCode = msdb.dbo.sp_add_job
                      @job_name=?, @enabled=?,
                      @category_name=N'Data Collector', @job_id=@jobId OUTPUT
-                EXEC msdb.dbo.sp_add_jobstep
+                IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+
+                EXEC @ReturnCode = msdb.dbo.sp_add_jobstep
                      @job_id=@jobId, @step_name=?, @step_id=1,
                      @on_success_action=1, @on_fail_action=2,
                      @subsystem=N'TSQL', @command=?, @database_name=N'NexTrace'
-                EXEC msdb.dbo.sp_add_jobschedule
+                IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+
+                EXEC @ReturnCode = msdb.dbo.sp_add_jobschedule
                      @job_id=@jobId, @name=?, @enabled=1,
                      @freq_type=4, @freq_interval=1,
                      @freq_subday_type=?, @freq_subday_interval=?,
                      @active_start_time=?
-                EXEC msdb.dbo.sp_add_jobserver
+                IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+
+                EXEC @ReturnCode = msdb.dbo.sp_add_jobserver
                      @job_id=@jobId, @server_name=N'(local)'
+                IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+
+                COMMIT TRANSACTION
+                RETURN
+
+                QuitWithRollback:
+                    IF (@@TRANCOUNT > 0) ROLLBACK TRANSACTION
+                    RAISERROR('create_sql_agent_job failed: @ReturnCode=%d', 16, 1, @ReturnCode)
             """, (
                 job_name, enabled_int,
                 f"{job_name} - Step 1",
@@ -799,6 +1021,7 @@ class DatabaseManager:
         except Exception as e:
             session.rollback()
             print(f"Error seeding mock data: {e}")
+            raise
         finally:
             session.close()
 
@@ -1046,6 +1269,51 @@ class DatabaseManager:
             "blacklist_count": len(blacklist_stations)
         }
 
+    def get_dashboard_kpi_snapshot(
+        self,
+        db_name: str,
+        cells_count: int,
+        groups_count: int,
+        machines_count: int,
+        active_pct: float,
+        mapped_pct: float,
+    ) -> dict:
+        """
+        Lee el snapshot KPI cacheado previo (si existe) y sobreescribe el cache con el
+        snapshot actual. Mismo patrón read-then-write que get_audit_comparison.
+        """
+        import json
+        import re
+        from datetime import datetime, timezone
+
+        safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', db_name.strip())
+        cache_filename = f"dashboard_kpi_cache_{safe_name}.json"
+
+        previous = None
+        if os.path.exists(cache_filename):
+            try:
+                with open(cache_filename, "r") as cf:
+                    previous = json.load(cf)
+            except Exception as ce:
+                print(f"Error reading dashboard KPI cache file: {ce}")
+
+        current = {
+            "cellsCount": cells_count,
+            "groupsCount": groups_count,
+            "machinesCount": machines_count,
+            "activePct": active_pct,
+            "mappedPct": mapped_pct,
+            "capturedAt": datetime.now(timezone.utc).isoformat(),
+        }
+
+        try:
+            with open(cache_filename, "w") as cf:
+                json.dump(current, cf, indent=4)
+        except Exception as ce:
+            print(f"Error writing dashboard KPI cache file: {ce}")
+
+        return {"previous": previous, "current": current}
+
     def add_to_blacklist(self, station_ids: list[str], db_context: str, reason: str) -> bool:
         """
         Inserts one or more StationIDs into the centralized StationBlacklist table.
@@ -1070,7 +1338,7 @@ class DatabaseManager:
             except Exception as e:
                 session.rollback()
                 print(f"Error adding to blacklist (simulation): {e}")
-                return False
+                raise e
             finally:
                 session.close()
         else:
@@ -1110,17 +1378,19 @@ class DatabaseManager:
                     except Exception as table_creation_err:
                         print(f"Could not check or create table NexTrace.dbo.StationBlacklist dynamically: {table_creation_err}")
 
+                    check_sql = "SELECT 1 FROM [NexTrace].[dbo].[StationBlacklist] WITH (NOLOCK) WHERE [StationID] = :station_id;"
+                    insert_sql = """
+                    INSERT INTO [NexTrace].[dbo].[StationBlacklist]
+                    ([StationID], [DatabaseContext], [Reason], [CreatedBy], [CreatedAt])
+                    VALUES
+                    (:station_id, :db_context, :reason, SUSER_SNAME(), GETDATE());
+                    """
                     for st in station_ids:
-                        check_sql = f"SELECT 1 FROM [NexTrace].[dbo].[StationBlacklist] WITH (NOLOCK) WHERE [StationID] = '{st}';"
-                        row = conn.execute(text(check_sql)).first()
+                        row = conn.execute(text(check_sql), {"station_id": st}).first()
                         if not row:
-                            insert_sql = f"""
-                            INSERT INTO [NexTrace].[dbo].[StationBlacklist] 
-                            ([StationID], [DatabaseContext], [Reason], [CreatedBy], [CreatedAt])
-                            VALUES 
-                            ('{st}', '{db_context}', '{reason}', SUSER_SNAME(), GETDATE());
-                            """
-                            conn.execute(text(insert_sql))
+                            result = conn.execute(text(insert_sql), {"station_id": st, "db_context": db_context, "reason": reason})
+                            if result.rowcount != 1:
+                                raise ValueError(f"El INSERT en StationBlacklist no afectó ninguna fila para StationID '{st}' (rowcount={result.rowcount})")
                     conn.commit()
                 return True
             except Exception as e:
@@ -1160,7 +1430,10 @@ class DatabaseManager:
 
         try:
             with self.engine.connect() as conn:
-                conn.execute(text(sql))
+                result = conn.execute(text(sql))
+                if result.rowcount != len(rows):
+                    conn.rollback()
+                    raise ValueError(f"El INSERT afectó {result.rowcount} fila(s), se esperaban {len(rows)}")
                 conn.commit()
             return {"success": True, "inserted": len(rows)}
         except Exception as e:
@@ -1219,13 +1492,108 @@ class DatabaseManager:
             print(f"Error in fetch_last_station_record: {e}")
             return {"success": False, "error": str(e)}
 
+    def fetch_schema_variants(self, db_name: str, station_id: str, sample_size: int = 2000) -> list[dict]:
+        import re
+        name_re = re.compile(r'^Name\d{3}$', re.IGNORECASE)
+
+        if self.is_simulation:
+            return [
+                {
+                    "variant_id": 0,
+                    "headers": ["Torque", "Angle", "RundownTime", "FinalTorque"],
+                    "col_keys": ["Name000", "Name001", "Name002", "Name003"],
+                    "first_seen": "2025-04-12 06:00:00",
+                    "last_seen": "2025-07-18 07:42:11",
+                    "record_count": 1204,
+                    "sample_row": {
+                        "Name000": "Torque", "Data000": "15.23",
+                        "Name001": "Angle", "Data001": "127.5",
+                        "Name002": "RundownTime", "Data002": "0.842",
+                        "Name003": "FinalTorque", "Data003": "15.21",
+                    },
+                },
+                {
+                    "variant_id": 1,
+                    "headers": ["Torque", "Angle", "RundownTime"],
+                    "col_keys": ["Name000", "Name001", "Name002"],
+                    "first_seen": "2024-01-01 00:00:00",
+                    "last_seen": "2025-04-11 23:59:59",
+                    "record_count": 3891,
+                    "sample_row": {
+                        "Name000": "Torque", "Data000": "14.98",
+                        "Name001": "Angle", "Data001": "125.1",
+                        "Name002": "RundownTime", "Data002": "0.791",
+                    },
+                },
+            ]
+
+        table_name = "_status_backup"
+        try:
+            query_sql = (
+                f"SELECT TOP {sample_size} * FROM [{db_name}].[dbo].[{table_name}] WITH (NOLOCK) "
+                f"WHERE [StationID] = '{station_id}' AND [Status] = '9999' ORDER BY [ID] DESC;"
+            )
+            with self.engine.connect() as conn:
+                result = conn.execute(text(query_sql))
+                columns = list(result.keys())
+                rows_raw = result.fetchall()
+
+            name_cols = [c for c in columns if name_re.match(c)]
+
+            groups: dict[tuple, dict] = {}
+            for row_raw in rows_raw:
+                row = {col: (str(val) if val is not None else None) for col, val in zip(columns, row_raw)}
+                sig = tuple(sorted(
+                    (col, row[col]) for col in name_cols if row.get(col)
+                ))
+                if sig not in groups:
+                    ts = row.get("DateTime") or row.get("Timestamp")
+                    groups[sig] = {
+                        "sig": sig,
+                        "count": 0,
+                        "first_seen": ts,
+                        "last_seen": ts,
+                        "sample_row": row,
+                    }
+                g = groups[sig]
+                g["count"] += 1
+                ts = row.get("DateTime") or row.get("Timestamp")
+                if ts:
+                    if g["first_seen"] is None or ts < g["first_seen"]:
+                        g["first_seen"] = ts
+                    if g["last_seen"] is None or ts > g["last_seen"]:
+                        g["last_seen"] = ts
+
+            sorted_groups = sorted(groups.values(), key=lambda g: g["last_seen"] or "", reverse=True)
+
+            result_list = []
+            for i, g in enumerate(sorted_groups):
+                sig = g["sig"]
+                col_keys = [k for k, _ in sig]
+                headers = [v for _, v in sig]
+                result_list.append({
+                    "variant_id": i,
+                    "headers": headers,
+                    "col_keys": col_keys,
+                    "first_seen": g["first_seen"],
+                    "last_seen": g["last_seen"],
+                    "record_count": g["count"],
+                    "sample_row": g["sample_row"],
+                })
+
+            return result_list
+
+        except Exception as e:
+            print(f"Error in fetch_schema_variants: {e}")
+            return []
+
     def get_mapped_group_ids(self) -> list[int]:
         if self.is_simulation:
             return []
         sql = "SELECT DISTINCT [id_GROUP] FROM [dbo].[TA_LINE_OPERATION_MAP] WITH (NOLOCK)"
         with self.engine.connect() as conn:
             rows = conn.execute(text(sql)).fetchall()
-        return [row[0] for row in rows]
+        return [int(row[0]) for row in rows if row[0] is not None]
 
     def get_mapping_headers_for_group(self, group_id: int) -> list[str]:
         if self.is_simulation:
@@ -1254,6 +1622,14 @@ db_manager = DatabaseManager()
 # Dependency to get session in routers
 def get_db_session():
     db = db_manager.get_session()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# Dependency to get a session fixed to the "NexTrace" database (dbo.NHC_* schema)
+def get_nhc_session():
+    db = db_manager.get_nhc_session()
     try:
         yield db
     finally:

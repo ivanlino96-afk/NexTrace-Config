@@ -1,0 +1,54 @@
+{
+  "generated_at": "2026-08-27T14:15:01.808005+00:00",
+  "nodes": {
+    "frontend_src_presentation_components_quickcreatemodal": {
+      "code_fingerprint": "63230a4ae04d474f2b9bf2ba4dc3666cbfa9f4c86fb7850c71443a5d170a9e1c",
+      "label": "QuickCreateModal.tsx",
+      "last": "2026-08-27T14:09:44.701486+00:00",
+      "provenance": [
+        {
+          "date": "2026-08-27T14:09:44.701486+00:00",
+          "outcome": "useful",
+          "q": "Al crear un nuevo componente en Fix Error Wizard etapa 3, actualizar dropdowns COLPE y Assembly sin recargar ni perder avance"
+        }
+      ],
+      "score": 0.999915204,
+      "source_file": "frontend/src/presentation/components/QuickCreateModal.tsx",
+      "status": "tentative",
+      "uses": 1
+    },
+    "frontend_src_presentation_viewmodels_usemappingwizardviewmodel": {
+      "code_fingerprint": "26666f2c23f2155783472e8c972d6e61e5ef9d8f3a3986123767895cec8ae002",
+      "label": "useMappingWizardViewModel.ts",
+      "last": "2026-08-27T14:09:44.701486+00:00",
+      "provenance": [
+        {
+          "date": "2026-08-27T14:09:44.701486+00:00",
+          "outcome": "useful",
+          "q": "Al crear un nuevo componente en Fix Error Wizard etapa 3, actualizar dropdowns COLPE y Assembly sin recargar ni perder avance"
+        }
+      ],
+      "score": 0.999915204,
+      "source_file": "frontend/src/presentation/viewmodels/useMappingWizardViewModel.ts",
+      "status": "tentative",
+      "uses": 1
+    },
+    "frontend_src_presentation_views_mappingwizardview_mappingwizardview": {
+      "code_fingerprint": "9dabe0c1abd4dc9154abfda852b3f6ab1ac78b8c840eee4642ff829fcab9b3ce",
+      "label": "MappingWizardView()",
+      "last": "2026-08-27T14:09:44.701486+00:00",
+      "provenance": [
+        {
+          "date": "2026-08-27T14:09:44.701486+00:00",
+          "outcome": "useful",
+          "q": "Al crear un nuevo componente en Fix Error Wizard etapa 3, actualizar dropdowns COLPE y Assembly sin recargar ni perder avance"
+        }
+      ],
+      "score": 0.999915204,
+      "source_file": "frontend/src/presentation/views/MappingWizardView.tsx",
+      "status": "tentative",
+      "uses": 1
+    }
+  },
+  "version": 1
+}

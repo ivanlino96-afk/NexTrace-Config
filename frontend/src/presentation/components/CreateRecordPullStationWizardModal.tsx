@@ -131,7 +131,7 @@ VALUES
       onSuccess();
       setPhase('success');
     } catch (err: any) {
-      setErrorMsg(err.message ?? 'Error al registrar las estaciones');
+      setErrorMsg(err.message ?? 'Error registering stations');
       setPhase('error');
     }
   };
@@ -159,7 +159,7 @@ VALUES
               <MapPin className="w-5 h-5 text-sky-600 dark:text-sky-400" />
             </div>
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Nueva estación</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">New station</p>
               <h2 className="text-sm font-black tracking-tight text-slate-900 dark:text-slate-100">Record Pull Station</h2>
             </div>
           </div>
@@ -209,17 +209,17 @@ VALUES
 
                 <div className="text-center space-y-1">
                   <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Registrando estaciones…
+                    Registering stations…
                   </p>
                   <p className="text-[10px] text-slate-400 font-semibold">
-                    Ejecutando INSERTs en{' '}
+                    Running INSERTs on{' '}
                     <span className="font-mono text-slate-600 dark:text-slate-300">[NexTrace].[dbo].[RecordPullStations]</span>
                   </p>
                 </div>
 
                 <div className="w-full space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Progreso</span>
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Progress</span>
                     <span className="text-[10px] font-mono font-bold text-slate-600 dark:text-slate-300">
                       {execProgress} / {form.stationIds.length}
                     </span>
@@ -244,7 +244,7 @@ VALUES
                     {execProgress > 0 && (
                       <p className="text-[10px] font-mono text-emerald-400 leading-relaxed">
                         <span className="text-emerald-600">✓</span>{' '}
-                        <span className="text-slate-400">Última:</span>{' '}
+                        <span className="text-slate-400">Last:</span>{' '}
                         <span className="text-amber-400">'{form.stationIds[execProgress - 1]}'</span>
                         {' → '}OK
                       </p>
@@ -260,7 +260,7 @@ VALUES
                     {form.stationIds.length - execProgress > 1 && (
                       <p className="text-[10px] font-mono text-slate-700 leading-relaxed">
                         <span className="text-slate-700">…</span>{' '}
-                        {form.stationIds.length - execProgress - 1} pendiente{form.stationIds.length - execProgress - 1 !== 1 ? 's' : ''}
+                        {form.stationIds.length - execProgress - 1} pending
                       </p>
                     )}
                   </div>
@@ -289,8 +289,8 @@ VALUES
                 <div className="text-center space-y-1">
                   <p className="text-sm font-black text-slate-900 dark:text-slate-100">
                     {form.stationIds.length === 1
-                      ? '1 estación registrada'
-                      : `${form.stationIds.length} estaciones registradas`}
+                      ? '1 station registered'
+                      : `${form.stationIds.length} stations registered`}
                   </p>
                   <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                     Group ID {form.groupId} · {selectedGroup?.Description}
@@ -335,10 +335,10 @@ VALUES
                 </motion.div>
                 <div className="text-center space-y-1">
                   <p className="text-sm font-black text-slate-900 dark:text-slate-100">
-                    Error al registrar las estaciones
+                    Error registering stations
                   </p>
                   <p className="text-[10px] text-slate-400 font-semibold">
-                    {execProgress} / {form.stationIds.length} insertadas antes del error
+                    {execProgress} / {form.stationIds.length} inserted before the error
                   </p>
                 </div>
                 <div className="w-full rounded-xl overflow-hidden border border-rose-100 dark:border-rose-900/30">
@@ -365,7 +365,7 @@ VALUES
                 className="space-y-5"
               >
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Paso 1 de {TOTAL_STEPS} — Grupo, celda y estaciones
+                  Step 1 of {TOTAL_STEPS} — Group, cell and stations
                 </p>
 
                 {/* RecordPullGroup */}
@@ -376,7 +376,7 @@ VALUES
                   </label>
                   {pullGroups.length === 0 ? (
                     <div className="text-[10px] text-rose-500 font-bold p-3 bg-rose-50 dark:bg-rose-950/20 border border-rose-100 dark:border-rose-900/30 rounded-xl">
-                      No hay grupos configurados. Crea un Record Pull Group primero.
+                      No groups configured. Create a Record Pull Group first.
                     </div>
                   ) : (
                     <div className="max-h-36 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
@@ -414,17 +414,17 @@ VALUES
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 flex items-center gap-1.5">
                     <Building2 className="w-3.5 h-3.5" />
-                    Celda
-                    <span className="ml-1 text-slate-300 normal-case font-normal">(filtra las estaciones disponibles)</span>
+                    Cell
+                    <span className="ml-1 text-slate-300 normal-case font-normal">(filters available stations)</span>
                   </label>
                   {loadingData ? (
                     <div className="flex items-center gap-2 text-slate-400 text-xs font-semibold py-2">
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      Cargando celdas…
+                      Loading cells…
                     </div>
                   ) : cells.length === 0 ? (
                     <div className="text-[10px] text-amber-600 font-bold p-3 bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/30 rounded-xl">
-                      No se encontraron celdas configuradas.
+                      No configured cells found.
                     </div>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
@@ -437,7 +437,7 @@ VALUES
                             : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
                         }`}
                       >
-                        Todas
+                        All
                       </button>
                       {cells.map(cell => (
                         <button
@@ -464,7 +464,7 @@ VALUES
                       Station IDs
                       {form.stationIds.length > 0 && (
                         <span className="ml-2 px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/40 text-sky-700 dark:text-sky-400 normal-case font-bold">
-                          {form.stationIds.length} seleccionadas
+                          {form.stationIds.length} selected
                         </span>
                       )}
                     </label>
@@ -475,8 +475,8 @@ VALUES
                         className="flex items-center gap-1 text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 transition-colors cursor-pointer"
                       >
                         {allSelected
-                          ? <><CheckSquare className="w-3.5 h-3.5" />Deseleccionar todo</>
-                          : <><Square className="w-3.5 h-3.5" />Seleccionar todo</>
+                          ? <><CheckSquare className="w-3.5 h-3.5" />Deselect all</>
+                          : <><Square className="w-3.5 h-3.5" />Select all</>
                         }
                       </button>
                     )}
@@ -485,13 +485,13 @@ VALUES
                   {loadingData ? (
                     <div className="flex items-center gap-2 text-slate-400 text-xs font-semibold py-2">
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      Cargando estaciones…
+                      Loading stations…
                     </div>
                   ) : filteredStationIds.length === 0 ? (
                     <div className="text-[10px] text-amber-600 font-bold p-3 bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/30 rounded-xl">
                       {form.cellId !== ''
-                        ? 'No hay estaciones en esta celda.'
-                        : 'No se encontraron estaciones configuradas.'}
+                        ? 'No stations in this cell.'
+                        : 'No configured stations found.'}
                     </div>
                   ) : (
                     <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
@@ -534,19 +534,19 @@ VALUES
                 className="space-y-4"
               >
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Paso 2 de {TOTAL_STEPS} — Estado de carga
+                  Step 2 of {TOTAL_STEPS} — Load status
                 </p>
 
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Define si las estaciones seleccionadas estarán activas para la extracción de registros.
-                  Este valor se aplicará a las <span className="font-bold text-slate-700 dark:text-slate-300">{form.stationIds.length}</span> estaciones seleccionadas.
+                  Defines whether the selected stations will be active for record extraction.
+                  This value will apply to the <span className="font-bold text-slate-700 dark:text-slate-300">{form.stationIds.length}</span> selected stations.
                 </p>
 
                 <div className="space-y-2">
                   {([
-                    { value: null,  label: 'NULL',              sub: 'Sin definir (comportamiento por defecto)', color: 'slate'   },
-                    { value: false, label: '0 — Deshabilitado', sub: "Don't load records",                       color: 'rose'    },
-                    { value: true,  label: '1 — Habilitado',    sub: 'Load records activamente',                 color: 'emerald' },
+                    { value: null,  label: 'NULL',           sub: 'Not defined (default behavior)', color: 'slate'   },
+                    { value: false, label: '0 — Disabled',   sub: "Don't load records",             color: 'rose'    },
+                    { value: true,  label: '1 — Enabled',    sub: 'Actively load records',           color: 'emerald' },
                   ] as const).map(opt => {
                     const isSelected = form.enabled === opt.value;
                     const dotColor =
@@ -590,14 +590,14 @@ VALUES
                 className="space-y-4"
               >
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Paso 3 de {TOTAL_STEPS} — Revisar y confirmar
+                  Step 3 of {TOTAL_STEPS} — Review and confirm
                 </p>
 
                 <div className="grid grid-cols-2 gap-2">
                   {[
-                    { label: 'Grupo',     value: `${selectedGroup?.Description ?? '—'} (ID ${form.groupId})` },
+                    { label: 'Group',     value: `${selectedGroup?.Description ?? '—'} (ID ${form.groupId})` },
                     { label: 'Enabled',   value: enabledSql },
-                    { label: 'Estaciones', value: `${form.stationIds.length} seleccionada${form.stationIds.length !== 1 ? 's' : ''}` },
+                    { label: 'Stations', value: `${form.stationIds.length} selected` },
                     { label: 'Inserts',   value: `${form.stationIds.length} query${form.stationIds.length !== 1 ? 's' : ''}` },
                   ].map(({ label, value }) => (
                     <div key={label} className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-2.5 border border-slate-100 dark:border-slate-700">
@@ -639,8 +639,8 @@ VALUES
                       className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg transition-all cursor-pointer text-slate-400 hover:text-white hover:bg-white/10 active:scale-90"
                     >
                       {copied
-                        ? <><ClipboardCheck className="w-3 h-3 text-emerald-400" /><span className="text-emerald-400">Copiado</span></>
-                        : <><Copy className="w-3 h-3" /><span>Copiar</span></>
+                        ? <><ClipboardCheck className="w-3 h-3 text-emerald-400" /><span className="text-emerald-400">Copied</span></>
+                        : <><Copy className="w-3 h-3" /><span>Copy</span></>
                       }
                     </button>
                   </div>
@@ -664,7 +664,7 @@ VALUES
                 className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
-                {step === 1 ? 'Cancelar' : 'Atrás'}
+                {step === 1 ? 'Cancel' : 'Back'}
               </button>
 
               {step < TOTAL_STEPS ? (
@@ -674,7 +674,7 @@ VALUES
                   onClick={() => setStep(s => s + 1)}
                   className="bg-sky-600 hover:bg-sky-700 disabled:bg-slate-200 dark:disabled:bg-slate-700 disabled:text-slate-400 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
                 >
-                  Siguiente
+                  Next
                   <ChevronRight className="w-4 h-4" />
                 </button>
               ) : (
@@ -684,7 +684,7 @@ VALUES
                   className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  Confirmar y Guardar ({form.stationIds.length})
+                  Confirm and Save ({form.stationIds.length})
                 </button>
               )}
             </>
@@ -692,7 +692,7 @@ VALUES
 
           {phase === 'executing' && (
             <p className="text-[10px] text-slate-400 font-semibold mx-auto">
-              Procesando, por favor espera…
+              Processing, please wait…
             </p>
           )}
 
@@ -702,7 +702,7 @@ VALUES
               onClick={onClose}
               className="ml-auto bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
             >
-              Cerrar
+              Close
             </button>
           )}
 
@@ -714,14 +714,14 @@ VALUES
                 className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
-                Intentar de nuevo
+                Try again
               </button>
               <button
                 type="button"
                 onClick={onClose}
                 className="bg-rose-600 hover:bg-rose-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
               >
-                Cerrar
+                Close
               </button>
             </>
           )}

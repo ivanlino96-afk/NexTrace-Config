@@ -1,0 +1,1298 @@
+<title>NHC Design System — Nexteer Theme</title>
+<style>
+  /* ── TOKENS ─────────────────────────────────────────────── */
+  :root {
+    --red:       #DC0202;
+    --red-dark:  #AA0202;
+    --red-soft:  #fff0f0;
+    --red-border:#ffb3b3;
+    --navy:      #0B192C;
+    --navy-mid:  #15253F;
+    --blue:      #0284C7;
+    --slate:     #64748B;
+    --slate-lt:  #94A3B8;
+    --emerald:   #34D399;
+    --amber:     #FBBF24;
+    --rose:      #F87171;
+
+    --bg:        #F8F8F9;
+    --bg-card:   #FFFFFF;
+    --bg-sidebar:#FFFFFF;
+    --border:    #E4E6EA;
+    --text-pri:  #0E1117;
+    --text-sec:  var(--slate);
+    --text-muted:var(--slate-lt);
+
+    --nav-w: 210px;
+    --r-card: 14px;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:        #0E1117;
+      --bg-card:   #161B24;
+      --bg-sidebar:#111520;
+      --border:    #1F2937;
+      --text-pri:  #F0F2F5;
+      --text-sec:  #94A3B8;
+      --text-muted:#4B5563;
+      --red-soft:  #200505;
+      --red-border:#5a0808;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --bg:        #0E1117;
+    --bg-card:   #161B24;
+    --bg-sidebar:#111520;
+    --border:    #1F2937;
+    --text-pri:  #F0F2F5;
+    --text-sec:  #94A3B8;
+    --text-muted:#4B5563;
+    --red-soft:  #200505;
+    --red-border:#5a0808;
+  }
+
+  :root[data-theme="light"] {
+    --bg:        #F8F8F9;
+    --bg-card:   #FFFFFF;
+    --bg-sidebar:#FFFFFF;
+    --border:    #E4E6EA;
+    --text-pri:  #0E1117;
+    --text-sec:  #64748B;
+    --text-muted:#94A3B8;
+    --red-soft:  #fff0f0;
+    --red-border:#ffb3b3;
+  }
+
+  /* ── RESET / BASE ────────────────────────────────────────── */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    font-family: system-ui, -apple-system, 'Segoe UI', Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--text-pri);
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ── LAYOUT ─────────────────────────────────────────────── */
+  .shell {
+    display: flex;
+    min-height: 100vh;
+    max-width: 1100px;
+    margin: 0 auto;
+  }
+
+  /* ── SIDEBAR ─────────────────────────────────────────────── */
+  .sidebar {
+    width: var(--nav-w);
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border);
+    padding: 32px 0 40px;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .sidebar-brand {
+    padding: 0 20px 28px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 20px;
+  }
+
+  .sidebar-brand .wordmark {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+
+  .brand-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--red);
+    flex-shrink: 0;
+  }
+
+  .sidebar-brand .name {
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    font-weight: 800;
+    font-size: 13px;
+    letter-spacing: -0.01em;
+    color: var(--text-pri);
+  }
+
+  .sidebar-brand .sub {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-muted);
+    padding-left: 18px;
+  }
+
+  .nav-label {
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--text-muted);
+    padding: 0 20px 6px;
+    margin-top: 8px;
+  }
+
+  .nav-link {
+    display: block;
+    padding: 7px 20px;
+    font-size: 12.5px;
+    color: var(--text-sec);
+    text-decoration: none;
+    border-left: 2px solid transparent;
+    transition: color 0.15s, border-color 0.15s, background 0.15s;
+  }
+
+  .nav-link:hover {
+    color: var(--red);
+    background: var(--red-soft);
+    border-left-color: var(--red);
+  }
+
+  .sidebar-footer {
+    margin-top: auto;
+    padding: 20px 20px 0;
+    border-top: 1px solid var(--border);
+    font-size: 10px;
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+
+  /* ── THEME TOGGLE ────────────────────────────────────────── */
+  .theme-btn {
+    position: fixed;
+    top: 16px;
+    right: 20px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 5px 12px;
+    font-size: 11px;
+    color: var(--text-sec);
+    cursor: pointer;
+    font-family: inherit;
+    transition: all 0.15s;
+    z-index: 100;
+  }
+  .theme-btn:hover { border-color: var(--red); color: var(--red); }
+
+  /* ── MAIN ────────────────────────────────────────────────── */
+  main {
+    flex: 1;
+    padding: 48px 52px 80px;
+    min-width: 0;
+  }
+
+  /* ── SECTION ─────────────────────────────────────────────── */
+  .section {
+    margin-bottom: 64px;
+  }
+
+  .section-eyebrow {
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.14em;
+    color: var(--red);
+    margin-bottom: 6px;
+  }
+
+  .section-title {
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    font-weight: 800;
+    font-size: 22px;
+    letter-spacing: -0.03em;
+    color: var(--text-pri);
+    text-wrap: balance;
+    margin-bottom: 4px;
+    line-height: 1.2;
+  }
+
+  .section-desc {
+    font-size: 13px;
+    color: var(--text-sec);
+    margin-bottom: 28px;
+    max-width: 560px;
+  }
+
+  .divider {
+    height: 1px;
+    background: var(--border);
+    margin: 48px 0;
+  }
+
+  /* ── DOC HEADER ──────────────────────────────────────────── */
+  .doc-header {
+    margin-bottom: 56px;
+    padding-bottom: 32px;
+    border-bottom: 2px solid var(--red);
+  }
+
+  .doc-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--red);
+    background: var(--red-soft);
+    border: 1px solid var(--red-border);
+    border-radius: 20px;
+    padding: 3px 10px;
+    margin-bottom: 16px;
+  }
+
+  .doc-title {
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    font-weight: 900;
+    font-size: 38px;
+    letter-spacing: -0.04em;
+    line-height: 1.05;
+    color: var(--text-pri);
+    text-wrap: balance;
+    margin-bottom: 12px;
+  }
+
+  .doc-title span {
+    color: var(--red);
+  }
+
+  .doc-meta {
+    display: flex;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+
+  .meta-item {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .meta-item strong {
+    color: var(--text-sec);
+    font-weight: 600;
+  }
+
+  /* ── STACK TABLE ─────────────────────────────────────────── */
+  .stack-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 10px;
+  }
+
+  .stack-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-card);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .stack-card:hover {
+    border-color: var(--red-border);
+  }
+
+  .stack-layer {
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-muted);
+  }
+
+  .stack-name {
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    font-weight: 800;
+    font-size: 14px;
+    color: var(--text-pri);
+    letter-spacing: -0.02em;
+  }
+
+  .stack-version {
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 11px;
+    color: var(--red);
+    font-weight: 500;
+  }
+
+  /* ── COLOR SWATCHES ──────────────────────────────────────── */
+  .palette-section-label {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-muted);
+    margin-bottom: 12px;
+    margin-top: 24px;
+  }
+
+  .swatch-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .swatch {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100px;
+  }
+
+  .swatch-chip {
+    height: 52px;
+    border-radius: 10px;
+    border: 1px solid rgba(0,0,0,0.08);
+    position: relative;
+  }
+
+  .swatch-chip.has-stripe::after {
+    content: '';
+    position: absolute;
+    bottom: 0; left: 0; right: 0;
+    height: 12px;
+    border-radius: 0 0 9px 9px;
+    opacity: 0.5;
+  }
+
+  .swatch-info .hex {
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 10.5px;
+    color: var(--text-pri);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .swatch-info .label {
+    font-size: 10px;
+    color: var(--text-sec);
+    line-height: 1.3;
+  }
+
+  .swatch-info .role {
+    font-size: 9px;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+
+  /* ── RULE CARD ───────────────────────────────────────────── */
+  .rule-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    background: var(--red-soft);
+    border: 1px solid var(--red-border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 12px;
+    color: var(--text-sec);
+    margin: 16px 0;
+  }
+
+  .rule-note::before {
+    content: '⚑';
+    color: var(--red);
+    font-size: 14px;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  /* ── BUTTONS ─────────────────────────────────────────────── */
+  .btn-showcase {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    margin-bottom: 20px;
+    align-items: flex-start;
+  }
+
+  .btn-block {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .btn-type-label {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-muted);
+  }
+
+  .demo-btn-a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--red);
+    color: #fff;
+    border: none;
+    border-radius: 999px;
+    padding: 10px 20px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, transform 0.1s;
+    font-family: inherit;
+    box-shadow: 0 2px 8px rgba(220,2,2,0.30);
+  }
+  .demo-btn-a:hover { background: var(--red-dark); }
+  .demo-btn-a:active { transform: scale(0.96); }
+
+  .demo-btn-b {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--navy);
+    color: #fff;
+    border: none;
+    border-radius: 12px;
+    padding: 10px 20px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s, transform 0.1s;
+    font-family: inherit;
+    box-shadow: 0 2px 8px rgba(11,25,44,0.25);
+  }
+  .demo-btn-b:hover { background: var(--navy-mid); }
+  .demo-btn-b:active { transform: scale(0.96); }
+
+  .btn-spec {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-card);
+    padding: 16px;
+    margin-top: 8px;
+  }
+
+  .btn-spec-row {
+    display: grid;
+    grid-template-columns: 100px 1fr;
+    gap: 4px 12px;
+    font-size: 12px;
+    margin-bottom: 6px;
+    align-items: start;
+  }
+
+  .btn-spec-row:last-child { margin-bottom: 0; }
+
+  .spec-key {
+    color: var(--text-muted);
+    font-weight: 600;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    padding-top: 1px;
+  }
+
+  .spec-val {
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 11px;
+    color: var(--text-sec);
+    word-break: break-all;
+  }
+
+  /* ── TYPOGRAPHY ──────────────────────────────────────────── */
+  .type-samples {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .type-row {
+    display: flex;
+    align-items: baseline;
+    gap: 20px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .type-row:last-child { border-bottom: none; }
+
+  .type-meta {
+    width: 130px;
+    flex-shrink: 0;
+  }
+
+  .type-meta .t-role {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--red);
+    margin-bottom: 2px;
+  }
+
+  .type-meta .t-spec {
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 9.5px;
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+
+  .type-sample {
+    flex: 1;
+    color: var(--text-pri);
+  }
+
+  .ts-section-label { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.14em; }
+  .ts-heading-main  { font-family: 'Helvetica Neue', Arial, sans-serif; font-weight: 900; font-size: 24px; letter-spacing: -0.04em; line-height: 1.1; }
+  .ts-heading-sub   { font-family: 'Helvetica Neue', Arial, sans-serif; font-weight: 700; font-size: 14px; letter-spacing: -0.02em; }
+  .ts-body          { font-size: 13px; font-weight: 400; color: var(--text-sec); }
+  .ts-caption       { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+  .ts-mono          { font-family: 'JetBrains Mono', 'Courier New', monospace; font-size: 12px; color: var(--red); }
+
+  /* ── RADII TABLE ─────────────────────────────────────────── */
+  .radii-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 8px;
+  }
+
+  .radius-chip {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    align-items: center;
+  }
+
+  .radius-box {
+    width: 48px;
+    height: 48px;
+    background: var(--red-soft);
+    border: 2px solid var(--red);
+  }
+
+  .radius-label {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-sec);
+    text-align: center;
+  }
+
+  .radius-val {
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 10px;
+    color: var(--text-muted);
+    text-align: center;
+  }
+
+  /* ── ARCH DIAGRAM ────────────────────────────────────────── */
+  .arch-layers {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 500px;
+  }
+
+  .arch-layer {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 16px;
+    transition: border-left-color 0.15s;
+  }
+
+  .arch-layer:hover { border-left-color: var(--red); }
+
+  .arch-layer-num {
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: 700;
+    width: 18px;
+    flex-shrink: 0;
+  }
+
+  .arch-layer-name {
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--text-pri);
+    flex: 1;
+  }
+
+  .arch-layer-desc {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .arch-arrow {
+    text-align: left;
+    padding-left: 48px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  /* ── CODE BLOCK ──────────────────────────────────────────── */
+  .code-block {
+    background: var(--navy);
+    border-radius: 10px;
+    padding: 16px 18px;
+    overflow-x: auto;
+    margin: 12px 0;
+  }
+
+  .code-block code {
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 11.5px;
+    color: #CBD5E1;
+    line-height: 1.7;
+    white-space: pre;
+  }
+
+  .code-block code .kw  { color: #7DD3FC; }
+  .code-block code .str { color: #86EFAC; }
+  .code-block code .cm  { color: #475569; }
+
+  /* ── ICON SIZE TABLE ─────────────────────────────────────── */
+  .icon-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+
+  .icon-table th {
+    text-align: left;
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-muted);
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .icon-table td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-sec);
+    font-size: 12px;
+  }
+
+  .icon-table td:first-child {
+    font-family: 'JetBrains Mono', 'Courier New', monospace;
+    font-size: 11px;
+    color: var(--red);
+  }
+
+  .icon-table tr:last-child td { border-bottom: none; }
+
+  /* ── RESPONSIVE ──────────────────────────────────────────── */
+  @media (max-width: 700px) {
+    .sidebar { display: none; }
+    main { padding: 32px 20px 60px; }
+    .doc-title { font-size: 26px; }
+    .stack-grid { grid-template-columns: 1fr 1fr; }
+    .btn-showcase { flex-direction: column; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
+
+  /* ── FOCUS ────────────────────────────────────────────────── */
+  :focus-visible {
+    outline: 2px solid var(--red);
+    outline-offset: 2px;
+  }
+</style>
+
+<button class="theme-btn" onclick="
+  const r = document.documentElement;
+  const cur = r.getAttribute('data-theme');
+  r.setAttribute('data-theme', cur === 'dark' ? 'light' : 'dark');
+  this.textContent = cur === 'dark' ? '☀ Light' : '◑ Dark';
+">◑ Dark</button>
+
+<div class="shell">
+
+  <!-- ── SIDEBAR ── -->
+  <nav class="sidebar" aria-label="Navegación de secciones">
+    <div class="sidebar-brand">
+      <div class="wordmark">
+        <div class="brand-dot"></div>
+        <span class="name">NHC Design System</span>
+      </div>
+      <div class="sub">Nexteer Automotive</div>
+    </div>
+
+    <div class="nav-label">Contenido</div>
+    <a class="nav-link" href="#stack">Stack Tecnológico</a>
+    <a class="nav-link" href="#colores">Paleta de Colores</a>
+    <a class="nav-link" href="#tipografia">Tipografía</a>
+    <a class="nav-link" href="#botones">Botones</a>
+    <a class="nav-link" href="#formas">Radios y Formas</a>
+    <a class="nav-link" href="#iconos">Iconografía</a>
+    <a class="nav-link" href="#animaciones">Animaciones</a>
+    <a class="nav-link" href="#arquitectura">Arquitectura</a>
+    <a class="nav-link" href="#prohibiciones">Prohibiciones</a>
+
+    <div class="sidebar-footer">
+      NHC v2.0<br>
+      Nexteer Automotive<br>
+      ivan.lino@nexteer.com
+    </div>
+  </nav>
+
+  <!-- ── MAIN ── -->
+  <main>
+
+    <!-- HEADER -->
+    <header class="doc-header">
+      <div class="doc-eyebrow">
+        <span>●</span> Nexteer Automotive · Documento vivo
+      </div>
+      <h1 class="doc-title">NHC<br><span>Design System</span></h1>
+      <div class="doc-meta">
+        <span class="meta-item"><strong>Versión</strong> 2.1</span>
+        <span class="meta-item"><strong>Actualizado</strong> 2026-11-09</span>
+        <span class="meta-item"><strong>Proyecto</strong> NexTrace Hierarchy Configurator</span>
+      </div>
+    </header>
+
+    <!-- ── STACK ── -->
+    <section class="section" id="stack">
+      <div class="section-eyebrow">01 — Frontend</div>
+      <h2 class="section-title">Stack Tecnológico</h2>
+      <p class="section-desc">Aplicación web de dos servicios. El frontend sigue Clean Architecture y no usa librerías de componentes UI externas.</p>
+
+      <div class="stack-grid">
+        <div class="stack-card">
+          <div class="stack-layer">Framework UI</div>
+          <div class="stack-name">React</div>
+          <div class="stack-version">v19.0.1</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Lenguaje</div>
+          <div class="stack-name">TypeScript</div>
+          <div class="stack-version">v5.8.2</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Build Tool</div>
+          <div class="stack-name">Vite</div>
+          <div class="stack-version">v6.2.3</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">CSS Framework</div>
+          <div class="stack-name">Tailwind CSS</div>
+          <div class="stack-version">v4.1.14</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Animaciones</div>
+          <div class="stack-name">Motion</div>
+          <div class="stack-version">v12.23.24</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Iconos</div>
+          <div class="stack-name">Lucide React</div>
+          <div class="stack-version">v0.546.0</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Grafos / Flow</div>
+          <div class="stack-name">@xyflow/react</div>
+          <div class="stack-version">v12.11.2</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Excel Export</div>
+          <div class="stack-name">xlsx</div>
+          <div class="stack-version">v0.18.5</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">IA</div>
+          <div class="stack-name">@google/genai</div>
+          <div class="stack-version">v2.4.0</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Server</div>
+          <div class="stack-name">Express</div>
+          <div class="stack-version">v4.21.2</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">E2E Testing</div>
+          <div class="stack-name">Playwright</div>
+          <div class="stack-version">v1.62.1</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Backend</div>
+          <div class="stack-name">FastAPI + SQLAlchemy</div>
+          <div class="stack-version">Python 3.x</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Autenticación</div>
+          <div class="stack-name">@azure/msal-browser</div>
+          <div class="stack-version">v5.22.0</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Diagramas / Layout</div>
+          <div class="stack-name">@dagrejs/dagre</div>
+          <div class="stack-version">v3.1.1</div>
+        </div>
+        <div class="stack-card">
+          <div class="stack-layer">Virtualización</div>
+          <div class="stack-name">@tanstack/react-virtual</div>
+          <div class="stack-version">v3.14.10</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="divider"></div>
+
+    <!-- ── COLORES ── -->
+    <section class="section" id="colores">
+      <div class="section-eyebrow">02 — Identidad Visual</div>
+      <h2 class="section-title">Paleta de Colores</h2>
+      <p class="section-desc">La aplicación soporta dos modos: modo predeterminado (azul) y modo Nexteer (rojo). Se activa con el atributo <code style="font-family:monospace;font-size:12px;color:var(--red)">data-nexteer</code> en el elemento <code style="font-family:monospace;font-size:12px;color:var(--red)">&lt;html&gt;</code>.</p>
+
+      <div class="rule-note">
+        Regla de modo Nexteer: <strong>solo backgrounds y borders se vuelven rojos</strong>. El texto e iconos se mantienen en azul o gris.
+      </div>
+
+      <div class="palette-section-label">Colores Nexteer (modo rojo)</div>
+      <div class="swatch-row">
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#DC0202;"></div>
+          <div class="swatch-info">
+            <div class="hex">#DC0202</div>
+            <div class="label">Nexteer Red</div>
+            <div class="role">Botones, bordes, activos</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#AA0202;"></div>
+          <div class="swatch-info">
+            <div class="hex">#AA0202</div>
+            <div class="label">Nexteer Dark Red</div>
+            <div class="role">Hover, sidebar, brand icon</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#E11A24;"></div>
+          <div class="swatch-info">
+            <div class="hex">#E11A24</div>
+            <div class="label">Logo Red</div>
+            <div class="role">SVG wordmark Nexteer</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#fff0f0; border:1px solid #ffb3b3;"></div>
+          <div class="swatch-info">
+            <div class="hex">#fff0f0</div>
+            <div class="label">Tinted BG</div>
+            <div class="role">Chips, badges, notas</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#ffb3b3;"></div>
+          <div class="swatch-info">
+            <div class="hex">#ffb3b3</div>
+            <div class="label">Light Border</div>
+            <div class="role">Bordes sutiles</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#2a0000;"></div>
+          <div class="swatch-info">
+            <div class="hex">#2a0000</div>
+            <div class="label">Deep Dark BG</div>
+            <div class="role">Dark mode sky-950</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="palette-section-label" style="margin-top:28px;">Colores base (modo predeterminado)</div>
+      <div class="swatch-row">
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#0B192C;"></div>
+          <div class="swatch-info">
+            <div class="hex">#0B192C</div>
+            <div class="label">Midnight Navy</div>
+            <div class="role">Header, sidebar, btn-B</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#0284C7;"></div>
+          <div class="swatch-info">
+            <div class="hex">#0284C7</div>
+            <div class="label">Electric Blue</div>
+            <div class="role">Botón A, highlights</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#64748B;"></div>
+          <div class="swatch-info">
+            <div class="hex">#64748B</div>
+            <div class="label">Slate</div>
+            <div class="role">Texto secundario</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#94A3B8;"></div>
+          <div class="swatch-info">
+            <div class="hex">#94A3B8</div>
+            <div class="label">Slate Light</div>
+            <div class="role">Texto muted, bordes</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="palette-section-label" style="margin-top:28px;">Colores de estado (ambos modos)</div>
+      <div class="swatch-row">
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#34D399;"></div>
+          <div class="swatch-info">
+            <div class="hex">#34D399</div>
+            <div class="label">Emerald</div>
+            <div class="role">Éxito, activo</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#F87171;"></div>
+          <div class="swatch-info">
+            <div class="hex">#F87171</div>
+            <div class="label">Rose</div>
+            <div class="role">Error, peligro, delete</div>
+          </div>
+        </div>
+        <div class="swatch">
+          <div class="swatch-chip" style="background:#FBBF24;"></div>
+          <div class="swatch-info">
+            <div class="hex">#FBBF24</div>
+            <div class="label">Amber</div>
+            <div class="role">Warning, rol engineer</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="divider"></div>
+
+    <!-- ── TIPOGRAFÍA ── -->
+    <section class="section" id="tipografia">
+      <div class="section-eyebrow">03 — Texto</div>
+      <h2 class="section-title">Tipografía</h2>
+      <p class="section-desc">Fuente UI: <strong>Inter</strong>. Fuente mono: <strong>JetBrains Mono</strong> (IDs, código, terminales). Sin webfonts de CDN.</p>
+
+      <div class="type-samples">
+        <div class="type-row">
+          <div class="type-meta">
+            <div class="t-role">Eyebrow / Label</div>
+            <div class="t-spec">10px · bold · uppercase<br>tracking: 0.14em</div>
+          </div>
+          <div class="type-sample">
+            <span class="ts-section-label" style="color:var(--red);">ESTADO DEL SISTEMA</span>
+          </div>
+        </div>
+        <div class="type-row">
+          <div class="type-meta">
+            <div class="t-role">Heading Principal</div>
+            <div class="t-spec">22–38px · black 900<br>tracking: -0.04em</div>
+          </div>
+          <div class="type-sample">
+            <span class="ts-heading-main">Configurador de Jerarquía</span>
+          </div>
+        </div>
+        <div class="type-row">
+          <div class="type-meta">
+            <div class="t-role">Subtítulo de Sección</div>
+            <div class="t-spec">14px · bold 700<br>tracking: -0.02em</div>
+          </div>
+          <div class="type-sample">
+            <span class="ts-heading-sub">Reglas de Mapeo Activo</span>
+          </div>
+        </div>
+        <div class="type-row">
+          <div class="type-meta">
+            <div class="t-role">Body / Descripción</div>
+            <div class="t-spec">13px · regular<br>color: slate</div>
+          </div>
+          <div class="type-sample">
+            <span class="ts-body">Cada línea de operación se valida contra la jerarquía definida antes de persistir.</span>
+          </div>
+        </div>
+        <div class="type-row">
+          <div class="type-meta">
+            <div class="t-role">Caption / Meta</div>
+            <div class="t-spec">11px · semibold<br>color: muted</div>
+          </div>
+          <div class="type-sample">
+            <span class="ts-caption">Última sincronización: 2026-08-11 14:32</span>
+          </div>
+        </div>
+        <div class="type-row">
+          <div class="type-meta">
+            <div class="t-role">Mono / Código</div>
+            <div class="t-spec">JetBrains Mono<br>11–12px · IDs, HEX</div>
+          </div>
+          <div class="type-sample">
+            <span class="ts-mono">STA-042 · OP-00015 · #DC0202</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="divider"></div>
+
+    <!-- ── BOTONES ── -->
+    <section class="section" id="botones">
+      <div class="section-eyebrow">04 — Interacción</div>
+      <h2 class="section-title">Botones</h2>
+      <p class="section-desc">Solo dos tipos permitidos. En modo Nexteer, el Tipo A usa rojo en lugar de azul. El Tipo B permanece en Navy.</p>
+
+      <div class="btn-showcase">
+        <div class="btn-block">
+          <div class="btn-type-label">Tipo A — Acción primaria / Creación</div>
+          <button class="demo-btn-a">+ Crear Mapping</button>
+          <div class="btn-spec">
+            <div class="btn-spec-row">
+              <span class="spec-key">Default</span>
+              <span class="spec-val">bg-sky-600 (#0284C7)</span>
+            </div>
+            <div class="btn-spec-row">
+              <span class="spec-key">Nexteer</span>
+              <span class="spec-val">#DC0202 → hover #AA0202</span>
+            </div>
+            <div class="btn-spec-row">
+              <span class="spec-key">Border</span>
+              <span class="spec-val">rounded-full (999px)</span>
+            </div>
+            <div class="btn-spec-row">
+              <span class="spec-key">Padding</span>
+              <span class="spec-val">py-2.5 px-5 (10px 20px)</span>
+            </div>
+            <div class="btn-spec-row">
+              <span class="spec-key">Font</span>
+              <span class="spec-val">text-xs font-bold</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="btn-block">
+          <div class="btn-type-label">Tipo B — Confirmación / Continuar</div>
+          <button class="demo-btn-b">Continuar →</button>
+          <div class="btn-spec">
+            <div class="btn-spec-row">
+              <span class="spec-key">Default</span>
+              <span class="spec-val">#0B192C → hover #15253F</span>
+            </div>
+            <div class="btn-spec-row">
+              <span class="spec-key">Nexteer</span>
+              <span class="spec-val">Sin cambio (siempre Navy)</span>
+            </div>
+            <div class="btn-spec-row">
+              <span class="spec-key">Border</span>
+              <span class="spec-val">rounded-xl (12px)</span>
+            </div>
+            <div class="btn-spec-row">
+              <span class="spec-key">Padding</span>
+              <span class="spec-val">py-2.5 px-5 (10px 20px)</span>
+            </div>
+            <div class="btn-spec-row">
+              <span class="spec-key">Font</span>
+              <span class="spec-val">text-xs font-bold</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rule-note">
+        Nunca crear un tercer estilo de botón sin justificación explícita. Ambos tipos siempre llevan <code style="font-family:monospace">active:scale-95</code> y <code style="font-family:monospace">shadow-md</code>.
+      </div>
+    </section>
+
+    <div class="divider"></div>
+
+    <!-- ── FORMAS ── -->
+    <section class="section" id="formas">
+      <div class="section-eyebrow">05 — Geometría</div>
+      <h2 class="section-title">Radios y Formas</h2>
+
+      <div class="radii-grid">
+        <div class="radius-chip" style="border-radius: 24px;">
+          <div class="radius-box" style="border-radius: 24px;"></div>
+          <div class="radius-label">Tarjetas · Modales</div>
+          <div class="radius-val">rounded-2xl / rounded-3xl<br>16px – 24px</div>
+        </div>
+        <div class="radius-chip" style="border-radius: 12px;">
+          <div class="radius-box" style="border-radius: 12px;"></div>
+          <div class="radius-label">Botón Tipo B · Inputs</div>
+          <div class="radius-val">rounded-xl<br>12px</div>
+        </div>
+        <div class="radius-chip" style="border-radius: 999px;">
+          <div class="radius-box" style="border-radius: 999px;"></div>
+          <div class="radius-label">Botón Tipo A · Badges</div>
+          <div class="radius-val">rounded-full<br>999px</div>
+        </div>
+        <div class="radius-chip" style="border-radius: 8px;">
+          <div class="radius-box" style="border-radius: 8px;"></div>
+          <div class="radius-label">Bloques de Código</div>
+          <div class="radius-val">rounded-lg<br>8px</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="divider"></div>
+
+    <!-- ── ICONOS ── -->
+    <section class="section" id="iconos">
+      <div class="section-eyebrow">06 — Iconografía</div>
+      <h2 class="section-title">Iconos</h2>
+      <p class="section-desc">Únicamente <strong>lucide-react</strong>. Tamaños normalizados según contexto.</p>
+
+      <table class="icon-table">
+        <thead>
+          <tr>
+            <th>Clase Tailwind</th>
+            <th>Tamaño</th>
+            <th>Contexto de uso</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>w-3.5 h-3.5</td>
+            <td>14px</td>
+            <td>Inline dentro de texto, badges, chips</td>
+          </tr>
+          <tr>
+            <td>w-4 h-4</td>
+            <td>16px</td>
+            <td>Botones, labels de formulario</td>
+          </tr>
+          <tr>
+            <td>w-5 h-5</td>
+            <td>20px</td>
+            <td>Acciones de fila, controles secundarios</td>
+          </tr>
+          <tr>
+            <td>w-6 h-6</td>
+            <td>24px</td>
+            <td>FAB, header, iconos de navegación</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <div class="divider"></div>
+
+    <!-- ── ANIMACIONES ── -->
+    <section class="section" id="animaciones">
+      <div class="section-eyebrow">07 — Movimiento</div>
+      <h2 class="section-title">Animaciones</h2>
+      <p class="section-desc">Se usa <code style="font-family:monospace;font-size:12px;color:var(--red)">motion/react</code> (Framer Motion v12). Toda animación debe comunicar estado o feedback — no meramente decorativa.</p>
+
+      <div class="code-block">
+        <code><span class="cm">// Import correcto</span>
+<span class="kw">import</span> { motion, AnimatePresence } <span class="kw">from</span> <span class="str">'motion/react'</span>
+
+<span class="cm">// Transición estándar de entrada</span>
+initial={{ opacity: 0, y: 15 }}
+animate={{ opacity: 1, y: 0 }}
+exit={{ opacity: 0, y: -15 }}
+
+<span class="cm">// Spring para interacciones táctiles</span>
+transition={{ type: <span class="str">'spring'</span>, stiffness: 400, damping: 22 }}
+
+<span class="cm">// AnimatePresence — obligatorio para mount/unmount</span>
+&lt;AnimatePresence&gt; ... &lt;/AnimatePresence&gt;</code>
+      </div>
+
+      <p style="font-size:12px; color:var(--text-muted); margin-top:8px;">
+        Clases CSS disponibles en <code style="font-family:monospace;color:var(--red)">index.css</code>: animate-fade-in · animate-scale-in · animate-slide-up · animate-slide-left · animate-slide-right · animate-shimmer · animate-parsing-pulse
+      </p>
+    </section>
+
+    <div class="divider"></div>
+
+    <!-- ── ARQUITECTURA ── -->
+    <section class="section" id="arquitectura">
+      <div class="section-eyebrow">08 — Estructura</div>
+      <h2 class="section-title">Arquitectura Clean</h2>
+      <p class="section-desc">Nunca saltar capas ni importar hacia afuera desde el dominio. La dependencia siempre fluye hacia adentro.</p>
+
+      <div class="arch-layers">
+        <div class="arch-layer">
+          <div class="arch-layer-num">01</div>
+          <div>
+            <div class="arch-layer-name">Presentation</div>
+            <div class="arch-layer-desc">Views, Components, ViewModels, Context</div>
+          </div>
+        </div>
+        <div class="arch-arrow">↓</div>
+        <div class="arch-layer">
+          <div class="arch-layer-num">02</div>
+          <div>
+            <div class="arch-layer-name">Use Cases</div>
+            <div class="arch-layer-desc">Lógica de aplicación — domain/usecases/</div>
+          </div>
+        </div>
+        <div class="arch-arrow">↓</div>
+        <div class="arch-layer">
+          <div class="arch-layer-num">03</div>
+          <div>
+            <div class="arch-layer-name">Domain</div>
+            <div class="arch-layer-desc">Entidades e interfaces de repositorio</div>
+          </div>
+        </div>
+        <div class="arch-arrow">↓</div>
+        <div class="arch-layer">
+          <div class="arch-layer-num">04</div>
+          <div>
+            <div class="arch-layer-name">Data</div>
+            <div class="arch-layer-desc">ApiService → único punto HTTP</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="divider"></div>
+
+    <!-- ── PROHIBICIONES ── -->
+    <section class="section" id="prohibiciones">
+      <div class="section-eyebrow">09 — Límites</div>
+      <h2 class="section-title">Prohibiciones</h2>
+
+      <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
+        <div class="rule-note">No usar MUI, Ant Design, Shadcn ni ninguna otra librería de componentes UI. Todo es Tailwind custom.</div>
+        <div class="rule-note">No agregar librerías de charts externas. Donut rings y métricas usan SVG inline.</div>
+        <div class="rule-note">No usar <code style="font-family:monospace">any</code> en TypeScript.</div>
+        <div class="rule-note">No agregar verde, amarillo, morado o rosa en KPI cards o métricas de dashboard — única excepción: badge de tendencia (verde/rojo) en <code style="font-family:monospace">KpiCard</code>.</div>
+        <div class="rule-note">No crear lógica de negocio en componentes. Pertenece a ViewModels o UseCases.</div>
+        <div class="rule-note">No crear un tercer estilo de botón sin justificación explícita.</div>
+        <div class="rule-note">No agregar <code style="font-family:monospace">console.log</code> en código que va a producción.</div>
+        <div class="rule-note">DELETE está bloqueado permanentemente en la API (HTTP 403). No implementar flujos de eliminación sin autorización explícita.</div>
+      </div>
+    </section>
+
+  </main>
+</div>

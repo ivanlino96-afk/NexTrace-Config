@@ -4,11 +4,17 @@ import App from './App.tsx';
 import './presentation/styles/index.css';
 
 import { DatabaseProvider } from './presentation/context/DatabaseContext';
+import { AuthProvider } from './presentation/context/AuthContext';
+import { msalReady } from './config/msalInstance';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <DatabaseProvider>
-      <App />
-    </DatabaseProvider>
-  </StrictMode>,
-);
+msalReady.then(() => {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <AuthProvider>
+        <DatabaseProvider>
+          <App />
+        </DatabaseProvider>
+      </AuthProvider>
+    </StrictMode>,
+  );
+});

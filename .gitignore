@@ -2,6 +2,9 @@
 backend/db_config.json
 backend/*.db
 backend/audit_cache_*.json
+backend/dashboard_kpi_cache_*.json
+backend/.env
+backend/script.sql
 
 # Python cache
 __pycache__/
@@ -12,7 +15,12 @@ __pycache__/
 frontend/node_modules/
 frontend/dist/
 
+# Logs y builds temporales
+*.log
+*.zip
+
 # Claude internal
 .agents/
 .claude/
+.codex/
 skills-lock.json

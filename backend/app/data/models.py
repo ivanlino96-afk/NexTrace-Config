@@ -1,4 +1,4 @@
-from sqlalchemy import MetaData, Table, Column, Integer, String, ForeignKey, DateTime
+from sqlalchemy import MetaData, Table, Column, Integer, String, Text, ForeignKey, DateTime, Float
 
 metadata = MetaData()
 
@@ -59,14 +59,25 @@ station_blacklist = Table(
     Column('CreatedAt', String(50), nullable=True)
 )
 
-ta_trace_buffer = Table(
-    'TA_TRACE_BUFFER',
+ta_line_operation_map = Table(
+    'TA_LINE_OPERATION_MAP',
     metadata,
-    Column('id', Integer, primary_key=True, autoincrement=True),
-    Column('StationID', String(50), nullable=False),
-    Column('StationOP', Integer, nullable=False),
-    Column('Serial', String(255), nullable=False),
-    Column('Error_Code', String(50), nullable=False),
-    Column('Error_Message', String(500), nullable=False),
-    Column('Timestamp', DateTime, nullable=False)
+    Column('ID', Integer, primary_key=True, autoincrement=True),
+    Column('id_GROUP', Integer, ForeignKey('TA_LINE_GROUP.id'), nullable=False),
+    Column('TYPE', String(50), nullable=True),
+    Column('AssemblyName', String(50), nullable=True)
 )
+
+ta_buffer_table = Table(
+    'TA_BUFFER_TABLE',
+    metadata,
+    Column('ID', Integer, primary_key=True, autoincrement=True),
+    Column('Timestamp', DateTime, nullable=True),
+    Column('StationOP', Integer, nullable=True),
+    Column('StationID', String(50), nullable=True),
+    Column('Serial', String(255), nullable=True),
+    Column('DATA', Text, nullable=True),
+    Column('PROCESSING_ERROR', Integer, nullable=True),
+    Column('ERROR_MESSAGE', String(4000), nullable=True)
+)
+

@@ -23,6 +23,7 @@ import {
 import '@xyflow/react/dist/style.css';
 
 import { motion, AnimatePresence } from 'motion/react';
+import dagre from '@dagrejs/dagre';
 import {
   GitBranch,
   Plus,
@@ -54,6 +55,9 @@ import {
   MoreVertical,
   MapPin,
   List,
+  Sun,
+  Moon,
+  EyeOff,
 } from 'lucide-react';
 
 import {
@@ -64,10 +68,15 @@ import {
   WorkflowNode,
   WorkflowEdge,
   WorkflowProject,
+  DbConfig,
+  SerialFlowResponse,
 } from '../../domain/entities';
 import { useWorkflowViewModel } from '../viewmodels/useWorkflowViewModel';
+import { useHierarchyViewModel } from '../viewmodels/useHierarchyViewModel';
 import { ToastType } from '../components/Toast';
+import ManageHierarchyModal from '../components/ManageHierarchyModal';
 import { ApiService } from '../../data/datasources/api';
+import { discoverDatabasesUseCase } from '../../di';
 
 // ─── View mode type ───────────────────────────────────────────────────────────
 
@@ -100,6 +109,10 @@ interface WorkflowCanvasCtx {
   mappedGroupIds: Set<number>;
   onRequestDefineAssembly: (nodeId: string) => void;
   onNavigateToWorkflow: (workflowId: string) => void;
+  onRequestFetchModels: (nodeId: string) => void;
+  activeModelNumber: string | null;
+  onSelectModelNumber: (model: string | null) => void;
+  onRequestViewSerialFlow: (nodeId: string) => void;
 }
 
 const WorkflowCanvasContext = createContext<WorkflowCanvasCtx>({
@@ -110,6 +123,10 @@ const WorkflowCanvasContext = createContext<WorkflowCanvasCtx>({
   mappedGroupIds: new Set(),
   onRequestDefineAssembly: () => {},
   onNavigateToWorkflow: () => {},
+  onRequestFetchModels: () => {},
+  activeModelNumber: null,
+  onSelectModelNumber: () => {},
+  onRequestViewSerialFlow: () => {},
 });
 
 // ─── Props ────────────────────────────────────────────────────────────────────
@@ -120,6 +137,9 @@ interface WorkflowViewProps {
   operations: LineOperation[];
   assemblies: AssemblyDef[];
   onToast: (message: string, type: ToastType) => void;
+  dbConfig: DbConfig | null;
+  initialProjectId?: string | null;
+  onConsumeInitialProjectId?: () => void;
 }
 
 // ─── Node data for detail panel ───────────────────────────────────────────────
@@ -147,14 +167,16 @@ function OperationNode({ id, data, selected }: NodeProps) {
   const stationIdCode = data.stationIdCode as string | undefined;
   const assemblyWorkflowId = data.assemblyWorkflowId as string | undefined;
   const assemblyWorkflowName = data.assemblyWorkflowName as string | undefined;
+  const selectedModels = (data.selectedModels as string[] | undefined) ?? [];
 
   const displayName = stationName || opDescription;
 
-  const { isEditMode, onRequestDefineAssembly, onNavigateToWorkflow, assemblies, mappedGroupIds } = useContext(WorkflowCanvasContext);
+  const { isEditMode, onRequestDefineAssembly, onNavigateToWorkflow, onRequestFetchModels, assemblies, mappedGroupIds, activeModelNumber, onSelectModelNumber, onRequestViewSerialFlow } = useContext(WorkflowCanvasContext);
   const assembly = assemblies.find(a => a.Name === assemblyName);
   const groupId = data.groupId as number | undefined;
   const isMapped = groupId !== undefined && mappedGroupIds.has(groupId);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [modelsExpanded, setModelsExpanded] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -217,6 +239,32 @@ function OperationNode({ id, data, selected }: NodeProps) {
                   <Link2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
                   Define as assembly station
                 </button>
+                <button
+                  onMouseDown={e => e.stopPropagation()}
+                  onClick={e => {
+                    e.stopPropagation();
+                    setMenuOpen(false);
+                    onRequestFetchModels(id);
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 transition-colors cursor-pointer text-left"
+                >
+                  <Hash className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  Fetch part numbers
+                </button>
+                {stationIdCode && (
+                  <button
+                    onMouseDown={e => e.stopPropagation()}
+                    onClick={e => {
+                      e.stopPropagation();
+                      setMenuOpen(false);
+                      onRequestViewSerialFlow(id);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 transition-colors cursor-pointer text-left"
+                  >
+                    <GitBranch className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    View real flow
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -242,6 +290,49 @@ function OperationNode({ id, data, selected }: NodeProps) {
             <Link2 className="w-3 h-3 shrink-0" />
             <span className="text-[9px] font-bold truncate">{assemblyWorkflowName}</span>
           </button>
+        )}
+        {selectedModels.length > 0 && (
+          <div className="pt-0.5">
+            <button
+              type="button"
+              onMouseDown={e => e.stopPropagation()}
+              onClick={e => { e.stopPropagation(); setModelsExpanded(v => !v); }}
+              className="flex items-center gap-1 rounded-md px-1.5 py-0.5 bg-violet-50 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 hover:bg-violet-100 dark:hover:bg-violet-950/50 transition-colors cursor-pointer"
+            >
+              {modelsExpanded ? (
+                <EyeOff className="w-2.5 h-2.5 shrink-0 text-violet-500" />
+              ) : (
+                <Eye className="w-2.5 h-2.5 shrink-0 text-violet-500" />
+              )}
+              <span className="text-[9px] font-bold text-violet-600 dark:text-violet-400">
+                {modelsExpanded ? 'Hide' : 'Show'} part numbers ({selectedModels.length})
+              </span>
+            </button>
+            {modelsExpanded && (
+              <div className="flex flex-wrap gap-1 mt-1">
+                {selectedModels.map(model => {
+                  const isActive = activeModelNumber === model;
+                  const isDimmed = activeModelNumber !== null && !isActive;
+                  return (
+                    <button
+                      key={model}
+                      type="button"
+                      onMouseDown={e => e.stopPropagation()}
+                      onClick={e => { e.stopPropagation(); onSelectModelNumber(model); }}
+                      className={`flex items-center gap-0.5 rounded-md px-1.5 py-0.5 transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-amber-400 border border-amber-500 shadow-sm shadow-amber-400/50 scale-105'
+                          : 'bg-violet-100 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800'
+                      } ${isDimmed ? 'opacity-30' : ''}`}
+                    >
+                      <Hash className={`w-2.5 h-2.5 shrink-0 ${isActive ? 'text-amber-800' : 'text-violet-500'}`} />
+                      <span className={`text-[9px] font-bold font-mono truncate ${isActive ? 'text-amber-900' : 'text-violet-700 dark:text-violet-300'}`}>{model}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -333,6 +424,9 @@ const NODE_TYPES: NodeTypes = {
   labelNode: LabelNode,
   noteNode: NoteNode,
 };
+
+const GRID_SIZE = 24;
+const snapToGridValue = (value: number) => Math.round(value / GRID_SIZE) * GRID_SIZE;
 
 const DEFAULT_EDGE_OPTIONS = {
   type: 'smoothstep',
@@ -453,7 +547,7 @@ function ViewDetailPanel({ info, groups, operations, assemblies, onClose }: View
       animate={{ x: 0, opacity: 1 }}
       exit={{ x: '100%', opacity: 0 }}
       transition={{ type: 'spring', stiffness: 380, damping: 28 }}
-      className="absolute right-0 top-0 bottom-0 w-[440px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl z-20 flex flex-col overflow-hidden"
+      className="absolute right-0 top-0 bottom-0 w-[440px] max-w-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl z-20 flex flex-col overflow-hidden"
     >
       {/* ── Header ── */}
       <div className="bg-[#0B192C] px-5 py-4 flex items-center justify-between shrink-0">
@@ -859,6 +953,282 @@ function AssemblyPickerModal({ projects, currentProjectId, onSelect, onClose }: 
   );
 }
 
+// ─── Model Numbers Picker Modal ───────────────────────────────────────────────
+
+interface ModelNumbersPickerModalProps {
+  projectId: string;
+  stationIdCode: string | undefined;
+  currentSelected: string[];
+  onConfirm: (models: string[]) => void;
+  onClose: () => void;
+}
+
+function ModelNumbersPickerModal({ projectId, stationIdCode, currentSelected, onConfirm, onClose }: ModelNumbersPickerModalProps) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [values, setValues] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set(currentSelected));
+
+  useEffect(() => {
+    if (!stationIdCode) { setError('This operation has no station ID.'); setLoading(false); return; }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    ApiService.getWorkflowModelNumbers(projectId, stationIdCode)
+      .then(res => { if (!cancelled) setValues(res.values); })
+      .catch((e: any) => { if (!cancelled) setError(e.message || 'Error fetching part numbers'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [projectId, stationIdCode]);
+
+  const toggle = (v: string) => {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(v)) next.delete(v); else next.add(v);
+      return next;
+    });
+  };
+
+  const toggleAll = () => {
+    setSelected(prev => prev.size === values.length ? new Set() : new Set(values));
+  };
+
+  return (
+    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm" onMouseDown={onClose}>
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 8 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+        onMouseDown={e => e.stopPropagation()}
+        className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-96 overflow-hidden"
+      >
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <Hash className="w-4 h-4 text-sky-500" />
+            <p className="text-xs font-black text-slate-800 dark:text-white">Fetch part numbers</p>
+          </div>
+          <button onClick={onClose} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer">
+            <X className="w-4 h-4 text-slate-400" />
+          </button>
+        </div>
+        <div className="p-3 max-h-80 overflow-y-auto">
+          {loading ? (
+            <div className="flex items-center justify-center gap-2 py-8">
+              <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+              <span className="text-xs text-slate-400 font-semibold">Querying database…</span>
+            </div>
+          ) : error ? (
+            <div className="py-6 text-center px-2">
+              <AlertCircle className="w-6 h-6 text-rose-400 mx-auto mb-2" />
+              <p className="text-[11px] font-semibold text-rose-500">{error}</p>
+            </div>
+          ) : values.length === 0 ? (
+            <div className="py-6 text-center px-2">
+              <Package className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+              <p className="text-[11px] font-semibold text-slate-400">No part numbers found for this station.</p>
+            </div>
+          ) : (
+            <>
+              <button
+                onClick={toggleAll}
+                className="w-full flex items-center justify-between px-2 py-1.5 mb-1 text-[10px] font-bold text-sky-600 hover:text-sky-700 dark:text-sky-400 transition-colors cursor-pointer"
+              >
+                <span>{values.length} part number{values.length !== 1 ? 's' : ''} found</span>
+                <span>{selected.size === values.length ? 'Deselect all' : 'Select all'}</span>
+              </button>
+              <div className="space-y-0.5">
+                {values.map(v => (
+                  <label key={v} className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(v)}
+                      onChange={() => toggle(v)}
+                      className="w-3.5 h-3.5 accent-sky-600 cursor-pointer"
+                    />
+                    <span className="text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 truncate">{v}</span>
+                  </label>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+        {!loading && !error && values.length > 0 && (
+          <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <span className="text-[10px] text-slate-400 font-semibold">{selected.size} selected</span>
+            <button
+              onClick={() => onConfirm(Array.from(selected))}
+              className="bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 text-[11px] font-bold rounded-xl transition-all active:scale-95 shadow-md cursor-pointer"
+            >
+              Apply
+            </button>
+          </div>
+        )}
+      </motion.div>
+    </div>
+  );
+}
+
+// ─── Serial Flow Node (dentro del popup de flujo real) ────────────────────────
+
+function FlowStationNode({ data }: NodeProps) {
+  const label = data.label as string;
+  const opNumber = data.opNumber as number | undefined;
+  const visits = data.visits as number;
+  const isAnchor = data.isAnchor as boolean;
+
+  return (
+    <div
+      className={`rounded-xl border px-3 py-2 shadow-md min-w-36 ${
+        isAnchor
+          ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-400'
+          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+      }`}
+    >
+      <Handle type="target" position={Position.Left} className="w-2! h-2! bg-emerald-500! border-2! border-white! dark:border-slate-900!" />
+      <p className="text-[10px] font-black text-slate-800 dark:text-white truncate">{label}</p>
+      <div className="flex items-center gap-1.5 mt-0.5">
+        {opNumber !== undefined && <span className="text-[8px] font-mono font-bold text-sky-500">OP{opNumber}</span>}
+        <span className="text-[8px] font-bold text-emerald-600 dark:text-emerald-400">{visits} visits</span>
+      </div>
+      <Handle type="source" position={Position.Right} className="w-2! h-2! bg-emerald-500! border-2! border-white! dark:border-slate-900!" />
+    </div>
+  );
+}
+
+const SERIAL_FLOW_NODE_TYPES: NodeTypes = { flowNode: FlowStationNode };
+
+function layoutSerialFlow(data: SerialFlowResponse, anchorStationId: string): { nodes: Node[]; edges: Edge[] } {
+  const NODE_W = 150;
+  const NODE_H = 48;
+
+  const g = new dagre.graphlib.Graph();
+  g.setGraph({ rankdir: 'LR', nodesep: 32, ranksep: 64 });
+  g.setDefaultEdgeLabel(() => ({}));
+
+  data.nodes.forEach(n => g.setNode(n.station_id, { width: NODE_W, height: NODE_H }));
+  data.edges.forEach(e => g.setEdge(e.source, e.target));
+  dagre.layout(g);
+
+  const nodes: Node[] = data.nodes.map(n => {
+    const pos = g.node(n.station_id);
+    return {
+      id: n.station_id,
+      type: 'flowNode',
+      position: { x: pos.x - NODE_W / 2, y: pos.y - NODE_H / 2 },
+      data: {
+        label: n.station_name || n.station_id,
+        opNumber: n.op_number,
+        visits: n.visits,
+        isAnchor: n.station_id === anchorStationId,
+      },
+    };
+  });
+
+  const edges: Edge[] = data.edges.map(e => ({
+    id: `${e.source}->${e.target}`,
+    source: e.source,
+    target: e.target,
+    label: String(e.count),
+    ...DEFAULT_EDGE_OPTIONS,
+  }));
+
+  return { nodes, edges };
+}
+
+// ─── Serial Flow Modal ────────────────────────────────────────────────────────
+
+interface SerialFlowModalProps {
+  stationIdCode: string;
+  onClose: () => void;
+}
+
+function SerialFlowModal({ stationIdCode, onClose }: SerialFlowModalProps) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<SerialFlowResponse | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    ApiService.getSerialFlow(stationIdCode)
+      .then(res => { if (!cancelled) setData(res); })
+      .catch((e: any) => { if (!cancelled) setError(e.message || 'Error fetching real flow'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [stationIdCode]);
+
+  const layout = useMemo(
+    () => (data && data.nodes.length > 0 ? layoutSerialFlow(data, stationIdCode) : null),
+    [data, stationIdCode]
+  );
+
+  return (
+    <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm" onMouseDown={onClose}>
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 8 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+        onMouseDown={e => e.stopPropagation()}
+        className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-[36rem] overflow-hidden"
+      >
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-slate-800">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-emerald-500 shrink-0" />
+              <p className="text-xs font-black text-slate-800 dark:text-white truncate">Real flow — {stationIdCode}</p>
+            </div>
+            {data && data.serials_sampled > 0 && (
+              <p className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                {data.serials_sampled} serials, ~{data.days_back}+ days old
+              </p>
+            )}
+          </div>
+          <button onClick={onClose} className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer shrink-0">
+            <X className="w-4 h-4 text-slate-400" />
+          </button>
+        </div>
+        <div className="h-96">
+          {loading ? (
+            <div className="flex items-center justify-center gap-2 h-full">
+              <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+              <span className="text-xs text-slate-400 font-semibold">Querying database…</span>
+            </div>
+          ) : error ? (
+            <div className="flex flex-col items-center justify-center gap-2 h-full px-6 text-center">
+              <AlertCircle className="w-6 h-6 text-rose-400" />
+              <p className="text-[11px] font-semibold text-rose-500">{error}</p>
+            </div>
+          ) : !layout || layout.nodes.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 h-full px-6 text-center">
+              <GitBranch className="w-8 h-8 text-slate-300 dark:text-slate-600" />
+              <p className="text-[11px] font-semibold text-slate-400">No recent traffic found at this station (≥{data?.days_back ?? 30} days old).</p>
+            </div>
+          ) : (
+            <ReactFlowProvider>
+              <ReactFlow
+                nodes={layout.nodes}
+                edges={layout.edges}
+                nodeTypes={SERIAL_FLOW_NODE_TYPES}
+                fitView
+                nodesDraggable={false}
+                nodesConnectable={false}
+                elementsSelectable={false}
+                proOptions={{ hideAttribution: true }}
+              >
+                <Background variant={BackgroundVariant.Dots} gap={16} size={1} />
+                <Controls showInteractive={false} />
+              </ReactFlow>
+            </ReactFlowProvider>
+          )}
+        </div>
+      </motion.div>
+    </div>
+  );
+}
+
 // ─── Canvas (inside ReactFlowProvider) ───────────────────────────────────────
 
 interface CanvasProps {
@@ -877,6 +1247,7 @@ interface CanvasProps {
   assemblies: AssemblyDef[];
   mappedGroupIds: Set<number>;
   onNavigateToWorkflow: (workflowId: string) => void;
+  viewByModel: boolean;
 }
 
 function Canvas({
@@ -895,13 +1266,16 @@ function Canvas({
   assemblies,
   mappedGroupIds,
   onNavigateToWorkflow,
+  viewByModel,
 }: CanvasProps) {
   const { screenToFlowPosition, getViewport } = useReactFlow();
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const isDark = selectedProject?.theme === 'dark';
 
   const isInitialLoad = useRef(true);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const pendingSaveRef = useRef<(() => void) | null>(null);
 
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [draftText, setDraftText] = useState('');
@@ -909,6 +1283,9 @@ function Canvas({
   const [notePickerOpen, setNotePickerOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [assemblyPickerNodeId, setAssemblyPickerNodeId] = useState<string | null>(null);
+  const [modelPickerNodeId, setModelPickerNodeId] = useState<string | null>(null);
+  const [activeModelNumber, setActiveModelNumber] = useState<string | null>(null);
+  const [serialFlowNodeId, setSerialFlowNodeId] = useState<string | null>(null);
 
   const canvasCtxValue = useMemo<WorkflowCanvasCtx>(() => ({
     projects,
@@ -918,7 +1295,11 @@ function Canvas({
     mappedGroupIds,
     onRequestDefineAssembly: (nodeId: string) => setAssemblyPickerNodeId(nodeId),
     onNavigateToWorkflow,
-  }), [projects, assemblies, selectedProject?.id, isViewMode, mappedGroupIds, onNavigateToWorkflow]);
+    onRequestFetchModels: (nodeId: string) => setModelPickerNodeId(nodeId),
+    activeModelNumber,
+    onSelectModelNumber: (model: string | null) => setActiveModelNumber(prev => (model === null ? null : prev === model ? null : model)),
+    onRequestViewSerialFlow: (nodeId: string) => setSerialFlowNodeId(nodeId),
+  }), [projects, assemblies, selectedProject?.id, isViewMode, mappedGroupIds, onNavigateToWorkflow, activeModelNumber]);
 
   useEffect(() => {
     if (editingNodeId && textareaRef.current) {
@@ -931,6 +1312,7 @@ function Canvas({
   useEffect(() => {
     isInitialLoad.current = true;
     onNodeSelect(null);
+    setActiveModelNumber(null);
     if (selectedProject) {
       setNodes(selectedProject.nodes as Node[]);
       setEdges(selectedProject.edges as Edge[]);
@@ -957,11 +1339,24 @@ function Canvas({
   useEffect(() => {
     if (isInitialLoad.current || !selectedProject) return;
     clearTimeout(saveTimerRef.current);
+    pendingSaveRef.current = () => onSave(nodes as unknown as WorkflowNode[], edges as unknown as WorkflowEdge[]);
     saveTimerRef.current = setTimeout(() => {
-      onSave(nodes as unknown as WorkflowNode[], edges as unknown as WorkflowEdge[]);
+      pendingSaveRef.current?.();
+      pendingSaveRef.current = null;
     }, 1800);
     return () => clearTimeout(saveTimerRef.current);
   }, [nodes, edges]);
+
+  // Flush any pending save when leaving the screen (project switch or unmount)
+  useEffect(() => {
+    return () => {
+      if (pendingSaveRef.current) {
+        clearTimeout(saveTimerRef.current);
+        pendingSaveRef.current();
+        pendingSaveRef.current = null;
+      }
+    };
+  }, [selectedProject?.id]);
 
   // Add label from sidebar button
   useEffect(() => {
@@ -972,7 +1367,7 @@ function Canvas({
     const newNode: Node = {
       id: `labelNode-${Date.now()}`,
       type: 'labelNode',
-      position: { x: cx - 75, y: cy - 30 },
+      position: { x: snapToGridValue(cx - 75), y: snapToGridValue(cy - 30) },
       data: { text: 'Label' },
     };
     setNodes(prev => [...prev, newNode]);
@@ -988,7 +1383,7 @@ function Canvas({
     const newNode: Node = {
       id: `noteNode-${Date.now()}`,
       type: 'noteNode',
-      position: { x: cx - 88, y: cy - 40 },
+      position: { x: snapToGridValue(cx - 88), y: snapToGridValue(cy - 40) },
       data: { text: 'Note', color: pendingNoteColor },
     };
     setNodes(prev => [...prev, newNode]);
@@ -1000,7 +1395,7 @@ function Canvas({
       addEdge(
         {
           ...params,
-          id: `e-${params.source}-${params.target}-${Date.now()}`,
+          id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           type: 'smoothstep',
           animated: true,
           markerEnd: { type: MarkerType.ArrowClosed, color: '#0284C7' },
@@ -1023,7 +1418,8 @@ function Canvas({
       if (!raw) return;
       let parsed: { type: string; data: Record<string, unknown> };
       try { parsed = JSON.parse(raw); } catch { return; }
-      const position = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      const rawPosition = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      const position = { x: snapToGridValue(rawPosition.x), y: snapToGridValue(rawPosition.y) };
       const newNode: Node = {
         id: `${parsed.type}-${Date.now()}`,
         type: parsed.type,
@@ -1096,7 +1492,7 @@ function Canvas({
     const newNode: Node = {
       id: `noteNode-${Date.now()}`,
       type: 'noteNode',
-      position: { x: cx - 88, y: cy - 40 },
+      position: { x: snapToGridValue(cx - 88), y: snapToGridValue(cy - 40) },
       data: { text: 'Note', color },
     };
     setNodes(prev => [...prev, newNode]);
@@ -1105,6 +1501,28 @@ function Canvas({
   // Resolve editing node type for the edit panel
   const editingNodeType = editingNodeId ? nodes.find(n => n.id === editingNodeId)?.type : null;
   const editingNoteColor = editingNodeType === 'noteNode' ? getNoteColor(draftColor) : null;
+
+  // "View process by model" — highlight edges whose source/target operations share a selected part number
+  const displayEdges = useMemo(() => {
+    if (!viewByModel) return edges;
+    return edges.map(e => {
+      const sourceModels = (nodes.find(n => n.id === e.source)?.data as { selectedModels?: string[] } | undefined)?.selectedModels ?? [];
+      const targetModels = (nodes.find(n => n.id === e.target)?.data as { selectedModels?: string[] } | undefined)?.selectedModels ?? [];
+      const shared = sourceModels.filter(m => targetModels.includes(m));
+      if (shared.length === 0) {
+        return { ...e, style: { ...(e.style as object), opacity: 0.2 }, animated: false };
+      }
+      return {
+        ...e,
+        style: { ...(e.style as object), stroke: '#7C3AED', strokeWidth: 3, opacity: 1 },
+        animated: true,
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#7C3AED' },
+        label: shared.join(', '),
+        labelStyle: { fill: '#7C3AED', fontWeight: 700, fontSize: 9 },
+        labelBgStyle: { fill: '#F5F3FF' },
+      } as Edge;
+    });
+  }, [edges, nodes, viewByModel]);
 
   if (!selectedProject) {
     return (
@@ -1131,7 +1549,7 @@ function Canvas({
     >
       <ReactFlow
         nodes={nodes}
-        edges={edges}
+        edges={displayEdges}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={isViewMode ? undefined : onConnect}
@@ -1143,24 +1561,27 @@ function Canvas({
         nodesDraggable={!isViewMode}
         nodesConnectable={!isViewMode}
         edgesReconnectable={!isViewMode}
+        snapToGrid
+        snapGrid={[24, 24]}
         fitView
         fitViewOptions={{ padding: 0.2 }}
-        style={{ width: '100%', height: '100%' }}
+        colorMode={isDark ? 'dark' : 'light'}
+        style={{ width: '100%', height: '100%', backgroundColor: isDark ? '#020617' : '#f8fafc' }}
       >
         {isViewMode ? (
           <Background
             variant={BackgroundVariant.Dots}
             gap={18}
             size={1.2}
-            color="#94A3B8"
-            style={{ opacity: 0.14 }}
+            color={isDark ? '#475569' : '#94A3B8'}
+            style={{ opacity: isDark ? 0.3 : 0.14 }}
           />
         ) : (
           <Background
             variant={BackgroundVariant.Lines}
             gap={24}
-            color="#94A3B8"
-            style={{ opacity: 0.18 }}
+            color={isDark ? '#475569' : '#94A3B8'}
+            style={{ opacity: isDark ? 0.35 : 0.18 }}
           />
         )}
         <Controls showInteractive={false} />
@@ -1170,8 +1591,8 @@ function Canvas({
             if (n.type === 'noteNode') return getNoteColor((n.data?.color as string) || 'yellow').accent;
             return '#0284C7';
           }}
-          maskColor="rgba(100,116,139,0.06)"
-          style={{ border: '1px solid #e2e8f0', borderRadius: 12, overflow: 'hidden' }}
+          maskColor={isDark ? 'rgba(2,6,23,0.55)' : 'rgba(100,116,139,0.06)'}
+          style={{ border: isDark ? '1px solid #1e293b' : '1px solid #e2e8f0', borderRadius: 12, overflow: 'hidden' }}
         />
 
         {/* Note + Save buttons (edit mode only) */}
@@ -1327,6 +1748,26 @@ function Canvas({
             onClose={() => setAssemblyPickerNodeId(null)}
           />
         )}
+        {modelPickerNodeId && selectedProject && (
+          <ModelNumbersPickerModal
+            projectId={selectedProject.id}
+            stationIdCode={(nodes.find(n => n.id === modelPickerNodeId)?.data as { stationIdCode?: string } | undefined)?.stationIdCode}
+            currentSelected={(nodes.find(n => n.id === modelPickerNodeId)?.data as { selectedModels?: string[] } | undefined)?.selectedModels ?? []}
+            onConfirm={(models) => {
+              setNodes(prev => prev.map(n =>
+                n.id === modelPickerNodeId
+                  ? { ...n, data: { ...n.data, selectedModels: models } }
+                  : n
+              ));
+              setModelPickerNodeId(null);
+            }}
+            onClose={() => setModelPickerNodeId(null)}
+          />
+        )}
+        {serialFlowNodeId && (() => {
+          const code = (nodes.find(n => n.id === serialFlowNodeId)?.data as { stationIdCode?: string } | undefined)?.stationIdCode;
+          return code ? <SerialFlowModal stationIdCode={code} onClose={() => setSerialFlowNodeId(null)} /> : null;
+        })()}
       </AnimatePresence>
     </div>
     </WorkflowCanvasContext.Provider>
@@ -1337,22 +1778,98 @@ function Canvas({
 
 interface CreateProjectModalProps {
   cells: LineCell[];
+  dbConfig: DbConfig | null;
   onClose: () => void;
-  onCreate: (name: string, cellId: number, cellName: string) => Promise<void>;
+  onCreate: (name: string, cellId: number, cellName: string, areaId?: number | null) => Promise<void>;
+  onToast: (message: string, type: ToastType) => void;
 }
 
-function CreateProjectModal({ cells, onClose, onCreate }: CreateProjectModalProps) {
+function CreateProjectModal({ cells, dbConfig, onClose, onCreate, onToast }: CreateProjectModalProps) {
   const [name, setName] = useState('');
   const [cellId, setCellId] = useState<number | ''>('');
+  const [plantId, setPlantId] = useState<number | ''>('');
+  const [clientId, setClientId] = useState<number | ''>('');
+  const [databaseName, setDatabaseName] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const [plantMode, setPlantMode] = useState<'select' | 'create'>('select');
+  const [newPlantName, setNewPlantName] = useState('');
+  const [creatingPlant, setCreatingPlant] = useState(false);
+
+  const [clientMode, setClientMode] = useState<'select' | 'create'>('select');
+  const [newClientName, setNewClientName] = useState('');
+  const [creatingClient, setCreatingClient] = useState(false);
+
+  const [databases, setDatabases] = useState<string[]>([]);
+  const [loadingDatabases, setLoadingDatabases] = useState(false);
+
+  const hierarchy = useHierarchyViewModel({ showToast: onToast });
+
+  useEffect(() => {
+    if (!dbConfig) return;
+    setLoadingDatabases(true);
+    discoverDatabasesUseCase.execute(dbConfig)
+      .then(setDatabases)
+      .catch((e: any) => onToast(e.message || 'Error loading databases', 'error'))
+      .finally(() => setLoadingDatabases(false));
+  }, [dbConfig, onToast]);
+
+  const handlePlantChange = (value: number | '') => {
+    setPlantId(value);
+    setClientId('');
+    setDatabaseName('');
+    if (value !== '') hierarchy.loadClients(value);
+  };
+
+  const handleClientChange = (value: number | '') => {
+    setClientId(value);
+    setDatabaseName('');
+    if (value !== '') hierarchy.loadAreas(value);
+  };
+
+  const handleCreatePlantInline = async () => {
+    if (!newPlantName.trim()) return;
+    setCreatingPlant(true);
+    try {
+      const plant = await hierarchy.createPlant(newPlantName.trim());
+      setNewPlantName('');
+      setPlantMode('select');
+      handlePlantChange(plant.id);
+    } catch {
+      // error toast already shown by hierarchy viewmodel
+    } finally {
+      setCreatingPlant(false);
+    }
+  };
+
+  const handleCreateClientInline = async () => {
+    if (!newClientName.trim() || plantId === '') return;
+    setCreatingClient(true);
+    try {
+      const client = await hierarchy.createClient(Number(plantId), newClientName.trim());
+      setNewClientName('');
+      setClientMode('select');
+      handleClientChange(client.id);
+    } catch {
+      // error toast already shown by hierarchy viewmodel
+    } finally {
+      setCreatingClient(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || cellId === '') return;
+    if (!name.trim() || cellId === '' || plantId === '' || clientId === '' || !databaseName) return;
     const cell = cells.find(c => c.ID === Number(cellId));
     if (!cell) return;
     setSubmitting(true);
-    try { await onCreate(name.trim(), cell.ID, cell.NAME); } finally { setSubmitting(false); }
+    try {
+      const existingArea = hierarchy.areas.find(a => a.database_name === databaseName);
+      const area = existingArea ?? await hierarchy.createArea(Number(clientId), databaseName, databaseName);
+      await onCreate(name.trim(), cell.ID, cell.NAME, area.id);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -1397,9 +1914,93 @@ function CreateProjectModal({ cells, onClose, onCreate }: CreateProjectModalProp
               {cells.map(c => <option key={c.ID} value={c.ID}>{c.NAME}</option>)}
             </select>
           </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Plant</label>
+              <button
+                type="button"
+                onClick={() => setPlantMode(plantMode === 'select' ? 'create' : 'select')}
+                className="text-[10px] font-bold text-sky-600 hover:text-sky-800 flex items-center gap-1 cursor-pointer"
+              >
+                {plantMode === 'select' ? (<><Plus className="w-3 h-3" /> New Plant</>) : 'Select Existing'}
+              </button>
+            </div>
+            {plantMode === 'create' ? (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text" autoFocus value={newPlantName} onChange={e => setNewPlantName(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleCreatePlantInline(); } }}
+                  placeholder="New plant name..."
+                  className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-xs font-semibold focus:outline-none focus:border-sky-500 transition-all text-slate-800 dark:text-slate-100"
+                />
+                <button
+                  type="button" onClick={handleCreatePlantInline} disabled={creatingPlant || !newPlantName.trim()}
+                  className="p-3 bg-sky-600 hover:bg-sky-700 text-white rounded-xl transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                >
+                  {creatingPlant ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            ) : (
+              <select
+                required value={plantId} onChange={e => handlePlantChange(e.target.value ? Number(e.target.value) : '')}
+                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-xs font-semibold focus:outline-none focus:border-sky-500 transition-all text-slate-800 dark:text-slate-100 cursor-pointer"
+              >
+                <option value="">Select a plant...</option>
+                {hierarchy.plants.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Client</label>
+              {plantId !== '' && (
+                <button
+                  type="button"
+                  onClick={() => setClientMode(clientMode === 'select' ? 'create' : 'select')}
+                  className="text-[10px] font-bold text-sky-600 hover:text-sky-800 flex items-center gap-1 cursor-pointer"
+                >
+                  {clientMode === 'select' ? (<><Plus className="w-3 h-3" /> New Client</>) : 'Select Existing'}
+                </button>
+              )}
+            </div>
+            {clientMode === 'create' && plantId !== '' ? (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text" autoFocus value={newClientName} onChange={e => setNewClientName(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleCreateClientInline(); } }}
+                  placeholder="New client name..."
+                  className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-xs font-semibold focus:outline-none focus:border-sky-500 transition-all text-slate-800 dark:text-slate-100"
+                />
+                <button
+                  type="button" onClick={handleCreateClientInline} disabled={creatingClient || !newClientName.trim()}
+                  className="p-3 bg-sky-600 hover:bg-sky-700 text-white rounded-xl transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                >
+                  {creatingClient ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            ) : (
+              <select
+                required disabled={plantId === ''} value={clientId} onChange={e => handleClientChange(e.target.value ? Number(e.target.value) : '')}
+                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-xs font-semibold focus:outline-none focus:border-sky-500 transition-all text-slate-800 dark:text-slate-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <option value="">Select a client...</option>
+                {hierarchy.clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Database</label>
+            <select
+              required disabled={clientId === '' || loadingDatabases} value={databaseName} onChange={e => setDatabaseName(e.target.value)}
+              className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-xs font-semibold focus:outline-none focus:border-sky-500 transition-all text-slate-800 dark:text-slate-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <option value="">{loadingDatabases ? 'Loading databases...' : 'Select a database...'}</option>
+              {databases.map(db => <option key={db} value={db}>{db}</option>)}
+            </select>
+          </div>
           <div className="pt-2 flex items-center justify-end gap-3">
             <button type="button" onClick={onClose} className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-400 text-slate-600 dark:text-slate-300 px-4 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 cursor-pointer">Cancel</button>
-            <button type="submit" disabled={submitting || !name.trim() || cellId === ''} className="bg-sky-600 hover:bg-sky-700 text-white px-5 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer">
+            <button type="submit" disabled={submitting || !name.trim() || cellId === '' || plantId === '' || clientId === '' || !databaseName} className="bg-sky-600 hover:bg-sky-700 text-white px-5 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer">
               {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
               Create Workflow
             </button>
@@ -1423,13 +2024,14 @@ interface SidebarProps {
   onSelectProject: (p: WorkflowProject) => void;
   onDeleteProject: (id: string) => void;
   onNewProject: () => void;
+  onManageHierarchy: () => void;
   onAddLabel: () => void;
   onAddNote: (color: string) => void;
 }
 
 function Sidebar({
   projects, selectedProject, groups, operations, usedStationIds, mappedGroupIds,
-  loading, onSelectProject, onDeleteProject, onNewProject, onAddLabel, onAddNote,
+  loading, onSelectProject, onDeleteProject, onNewProject, onManageHierarchy, onAddLabel, onAddNote,
 }: SidebarProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [selectedNoteColor, setSelectedNoteColor] = useState<NoteColorKey>('yellow');
@@ -1460,9 +2062,14 @@ function Sidebar({
       <div className="px-4 pt-4 pb-3 border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-center justify-between mb-3">
           <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Workflow Projects</p>
-          <button onClick={onNewProject} className="flex items-center gap-1 text-[10px] font-bold text-sky-600 hover:text-sky-700 dark:text-sky-400 transition-colors cursor-pointer">
-            <Plus className="w-3 h-3" /> New
-          </button>
+          <div className="flex items-center gap-2">
+            <button onClick={onManageHierarchy} title="Manage Hierarchy" className="flex items-center gap-1 text-[10px] font-bold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer">
+              <Settings2 className="w-3 h-3" />
+            </button>
+            <button onClick={onNewProject} className="flex items-center gap-1 text-[10px] font-bold text-sky-600 hover:text-sky-700 dark:text-sky-400 transition-colors cursor-pointer">
+              <Plus className="w-3 h-3" /> New
+            </button>
+          </div>
         </div>
         {loading ? (
           <div className="flex items-center gap-2 py-4"><Loader2 className="w-4 h-4 animate-spin text-slate-400" /><span className="text-xs text-slate-400 font-semibold">Loading…</span></div>
@@ -1679,7 +2286,7 @@ function Sidebar({
 
 // ─── WorkflowViewInner ────────────────────────────────────────────────────────
 
-function WorkflowViewInner({ cells, groups, operations, assemblies, onToast }: WorkflowViewProps) {
+function WorkflowViewInner({ cells, groups, operations, assemblies, onToast, dbConfig, initialProjectId, onConsumeInitialProjectId }: WorkflowViewProps) {
   const vm = useWorkflowViewModel({ showToast: onToast });
   const [viewMode, setViewMode] = useState<ViewMode>('edit');
   const [pendingLabelDrop, setPendingLabelDrop] = useState(false);
@@ -1687,6 +2294,8 @@ function WorkflowViewInner({ cells, groups, operations, assemblies, onToast }: W
   const [usedStationIds, setUsedStationIds] = useState<Set<number>>(new Set());
   const [selectedNodeInfo, setSelectedNodeInfo] = useState<SelectedNodeInfo | null>(null);
   const [mappedGroupIds, setMappedGroupIds] = useState<Set<number>>(new Set());
+  const [viewByModel, setViewByModel] = useState(false);
+  const [showHierarchyModal, setShowHierarchyModal] = useState(false);
 
   useEffect(() => {
     ApiService.getMappedGroupIds()
@@ -1704,6 +2313,16 @@ function WorkflowViewInner({ cells, groups, operations, assemblies, onToast }: W
     const project = vm.projects.find(p => p.id === workflowId);
     if (project) vm.selectProject(project);
   }, [vm.projects, vm.selectProject]);
+
+  // Navegación entrante desde Area Flow: selecciona el proyecto apenas la lista cargue
+  useEffect(() => {
+    if (!initialProjectId) return;
+    const project = vm.projects.find(p => p.id === initialProjectId);
+    if (project) {
+      vm.selectProject(project);
+      onConsumeInitialProjectId?.();
+    }
+  }, [initialProjectId, vm.projects, vm.selectProject, onConsumeInitialProjectId]);
 
   // When project changes, reset mode to edit and clear selection
   useEffect(() => {
@@ -1737,6 +2356,7 @@ function WorkflowViewInner({ cells, groups, operations, assemblies, onToast }: W
               onSelectProject={vm.selectProject}
               onDeleteProject={vm.deleteProject}
               onNewProject={() => vm.setShowCreateModal(true)}
+              onManageHierarchy={() => setShowHierarchyModal(true)}
               onAddLabel={() => setPendingLabelDrop(true)}
               onAddNote={(color) => setPendingNoteColor(color)}
             />
@@ -1745,7 +2365,7 @@ function WorkflowViewInner({ cells, groups, operations, assemblies, onToast }: W
       </AnimatePresence>
 
       {/* Canvas column */}
-      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
+      <div className={`flex-1 flex flex-col overflow-hidden min-w-0 ${vm.selectedProject?.theme === 'dark' ? 'dark' : ''}`}>
         {/* Header bar */}
         <div className="h-10 shrink-0 flex items-center px-4 gap-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
           {vm.selectedProject ? (
@@ -1779,6 +2399,28 @@ function WorkflowViewInner({ cells, groups, operations, assemblies, onToast }: W
                   <Eye className="w-3 h-3" /> View
                 </button>
               </div>
+
+              {/* Theme toggle (per workflow) */}
+              <button
+                onClick={vm.toggleProjectTheme}
+                title={vm.selectedProject.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                className="shrink-0 w-6 h-6 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all cursor-pointer"
+              >
+                {vm.selectedProject.theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              </button>
+
+              {/* View process by model (session-only) */}
+              <button
+                onClick={() => setViewByModel(v => !v)}
+                title="Highlight edges sharing a selected part number"
+                className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                  viewByModel
+                    ? 'bg-violet-600 text-white shadow-sm'
+                    : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 bg-slate-100 dark:bg-slate-800'
+                }`}
+              >
+                <Hash className="w-3 h-3" /> View process by model
+              </button>
 
               {/* Auto-save status */}
               <div className="flex items-center gap-1 shrink-0">
@@ -1818,6 +2460,7 @@ function WorkflowViewInner({ cells, groups, operations, assemblies, onToast }: W
             assemblies={assemblies}
             mappedGroupIds={mappedGroupIds}
             onNavigateToWorkflow={handleNavigateToWorkflow}
+            viewByModel={viewByModel}
           />
 
           {/* Detail panel (view mode, node selected) */}
@@ -1840,8 +2483,20 @@ function WorkflowViewInner({ cells, groups, operations, assemblies, onToast }: W
         {vm.showCreateModal && (
           <CreateProjectModal
             cells={cells}
+            dbConfig={dbConfig}
             onClose={() => vm.setShowCreateModal(false)}
             onCreate={vm.createProject}
+            onToast={onToast}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Manage hierarchy modal */}
+      <AnimatePresence>
+        {showHierarchyModal && (
+          <ManageHierarchyModal
+            onClose={() => setShowHierarchyModal(false)}
+            onToast={onToast}
           />
         )}
       </AnimatePresence>
@@ -1851,10 +2506,19 @@ function WorkflowViewInner({ cells, groups, operations, assemblies, onToast }: W
 
 // ─── Public export ────────────────────────────────────────────────────────────
 
-export default function WorkflowView({ cells, groups, operations, assemblies, onToast }: WorkflowViewProps) {
+export default function WorkflowView({ cells, groups, operations, assemblies, onToast, dbConfig, initialProjectId, onConsumeInitialProjectId }: WorkflowViewProps) {
   return (
     <ReactFlowProvider>
-      <WorkflowViewInner cells={cells} groups={groups} operations={operations} assemblies={assemblies} onToast={onToast} />
+      <WorkflowViewInner
+        cells={cells}
+        groups={groups}
+        operations={operations}
+        assemblies={assemblies}
+        onToast={onToast}
+        dbConfig={dbConfig}
+        initialProjectId={initialProjectId}
+        onConsumeInitialProjectId={onConsumeInitialProjectId}
+      />
     </ReactFlowProvider>
   );
 }

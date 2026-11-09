@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from typing import List, Optional
-from .entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord
+from .entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponentsResult, WorkflowProject, Plant, Client, Area, AreaFlowNode, AreaFlowEdge
 
 class ICellRepository(ABC):
     @abstractmethod
@@ -47,6 +47,10 @@ class IGroupRepository(ABC):
     def get_by_id(self, id: int) -> Optional[LineGroup]:
         pass
 
+    @abstractmethod
+    def update_op(self, group_id: int, new_op: int) -> None:
+        pass
+
 
 class IOperationRepository(ABC):
     @abstractmethod
@@ -63,6 +67,10 @@ class IOperationRepository(ABC):
 
     @abstractmethod
     def get_by_station_id(self, station_id: str) -> Optional[LineOperation]:
+        pass
+
+    @abstractmethod
+    def update_fields(self, id: int, station_name: str, station_id: str) -> LineOperation:
         pass
 
 
@@ -84,7 +92,125 @@ class IDbConfigRepository(ABC):
         pass
 
 
+class IGroupComponentsRepository(ABC):
+    @abstractmethod
+    def get_group_components(self, group_id: int) -> GroupComponentsResult:
+        pass
+
+
 class ITraceRepository(ABC):
     @abstractmethod
-    def get_buffer_records(self) -> List[dict]:
+    def get_buffer_records(self, top: int = 200) -> List[dict]:
+        pass
+
+
+class IDashboardKpiRepository(ABC):
+    @abstractmethod
+    def get_and_store_snapshot(
+        self,
+        db_name: str,
+        cells_count: int,
+        groups_count: int,
+        machines_count: int,
+        active_pct: float,
+        mapped_pct: float,
+    ) -> dict:
+        pass
+
+
+class IWorkflowRepository(ABC):
+    @abstractmethod
+    def get_all(self) -> List[WorkflowProject]:
+        pass
+
+    @abstractmethod
+    def get_by_id(self, id: str) -> Optional[WorkflowProject]:
+        pass
+
+    @abstractmethod
+    def create(self, name: str, cell_id: int, cell_name: str, area_id: Optional[int], theme: str) -> WorkflowProject:
+        pass
+
+    @abstractmethod
+    def update(self, id: str, name: Optional[str], theme: Optional[str], nodes: list, edges: list) -> Optional[WorkflowProject]:
+        pass
+
+    @abstractmethod
+    def delete(self, id: str) -> None:
+        pass
+
+
+class IPlantRepository(ABC):
+    @abstractmethod
+    def get_all(self) -> List[Plant]:
+        pass
+
+    @abstractmethod
+    def get_by_id(self, id: int) -> Optional[Plant]:
+        pass
+
+    @abstractmethod
+    def create(self, name: str) -> Plant:
+        pass
+
+    @abstractmethod
+    def update(self, id: int, name: str) -> Optional[Plant]:
+        pass
+
+    @abstractmethod
+    def delete(self, id: int) -> None:
+        pass
+
+
+class IClientRepository(ABC):
+    @abstractmethod
+    def get_all(self, plant_id: Optional[int] = None) -> List[Client]:
+        pass
+
+    @abstractmethod
+    def get_by_id(self, id: int) -> Optional[Client]:
+        pass
+
+    @abstractmethod
+    def create(self, plant_id: int, name: str) -> Client:
+        pass
+
+    @abstractmethod
+    def update(self, id: int, name: str) -> Optional[Client]:
+        pass
+
+    @abstractmethod
+    def delete(self, id: int) -> None:
+        pass
+
+
+class IAreaRepository(ABC):
+    @abstractmethod
+    def get_all(self, client_id: Optional[int] = None) -> List[Area]:
+        pass
+
+    @abstractmethod
+    def get_by_id(self, id: int) -> Optional[Area]:
+        pass
+
+    @abstractmethod
+    def create(self, client_id: int, name: str, database_name: str) -> Area:
+        pass
+
+    @abstractmethod
+    def update(self, id: int, name: str, database_name: str) -> Optional[Area]:
+        pass
+
+    @abstractmethod
+    def delete(self, id: int) -> None:
+        pass
+
+
+class IAreaFlowRepository(ABC):
+    @abstractmethod
+    def get_by_client(self, client_id: int) -> tuple[List[AreaFlowNode], List[AreaFlowEdge]]:
+        pass
+
+    @abstractmethod
+    def update(self, client_id: int, nodes: list, edges: list) -> tuple[List[AreaFlowNode], List[AreaFlowEdge]]:
         pass

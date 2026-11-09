@@ -37,6 +37,16 @@ export interface LineOperation {
   DoNotMove: number; // 0 or 1
 }
 
+export interface GroupComponentItem {
+  Name: string;
+  Description: string | null;
+}
+
+export interface GroupComponents {
+  lot_components: GroupComponentItem[];
+  assembled_components: GroupComponentItem[];
+}
+
 export interface DbConfig {
   host: string;
   port: string;
@@ -113,6 +123,14 @@ export interface RunParseResult {
   raw_log: string[];
 }
 
+export interface RecordPullDestination {
+  ID: number;
+  Server: string;
+  Database: string;
+  Schema: string;
+  Table: string;
+}
+
 export interface RecordPullSource {
   ID: number;
   Server: string;
@@ -162,15 +180,49 @@ export interface SpDebugResult {
   result_sets: SpResultSet[];
 }
 
+export interface PendingCountByStation {
+  StationID: string;
+  Pending: number;
+}
+
+export interface ManualPullResult {
+  moved: number;
+  lastRecId: number | null;
+  message: string;
+  error: boolean;
+}
+
+export interface GroupEntry {
+  mode: 'select' | 'create';
+  selectedGroupId: number | '';
+  newGroupOP: string;
+  newGroupDesc: string;
+  newGroupIsAsm: boolean;
+  newGroupForceUtt: boolean;
+  newGroupForceEmpty: boolean;
+  newGroupPlcPass: string;
+  committed: boolean;
+}
+
+export interface MachineEntry {
+  newStationID: string;
+  newStationName: string;
+  newStationComplexFtq: boolean;
+  newStationFtqRes: boolean;
+  newStationFtqUtt: boolean;
+  newStationDoNotMove: boolean;
+  committed: boolean;
+}
+
 export interface WizardState {
-  currentStep: number; // 1 | 2 | 3 | 4
-  
+  currentStep: number;
+
   // Step 1: Celda
   cellMode: 'select' | 'create';
   selectedCellId: number | '';
   newCellName: string;
-  
-  // Step 2: Componente (Assembly) & Grupo (Operation Group)
+
+  // Step 2: Assembly Component
   assemblyMode: 'select' | 'create';
   selectedAssemblyName: string;
   newAssemblyName: string;
@@ -179,29 +231,42 @@ export interface WizardState {
   newAssemblyMainSerial: boolean;
   newAssemblySerialLength: string;
 
-  groupMode: 'select' | 'create';
-  selectedGroupId: number | '';
-  newGroupOP: string; // Numeric string, checked with: value % 5 === 0
-  newGroupDesc: string;
-  newGroupIsAsm: boolean;
-  newGroupForceUtt: boolean;
-  newGroupForceEmpty: boolean;
-  newGroupPlcPass: string;
+  // Step 3: Operation Groups (N entries)
+  groupEntries: GroupEntry[];
 
-  // Step 3: Máquina / Estación (LineOperation)
-  stationMode: 'create';
-  newStationID: string; // e.g. SD802524X02
-  newStationName: string;
-  newStationComplexFtq: boolean;
-  newStationFtqRes: boolean;
-  newStationFtqUtt: boolean;
-  newStationDoNotMove: boolean;
+  // Step 4: Machines (parallel to groupEntries, one per group)
+  machineEntries: MachineEntry[];
 }
 
 export interface DashboardMetrics {
   totalCells: number;
   totalGroups: number;
   totalOperations: number;
+}
+
+export interface DashboardKpiMetrics {
+  cellsCount: number;
+  groupsCount: number;
+  machinesCount: number;
+  activePct: number;
+  mappedPct: number;
+}
+
+export interface DashboardKpiSnapshot extends DashboardKpiMetrics {
+  capturedAt: string;
+}
+
+export interface DashboardKpiSnapshotDiff {
+  current: DashboardKpiSnapshot;
+  previous: DashboardKpiSnapshot | null;
+}
+
+export type KpiTrendDirection = 'up' | 'down' | 'flat';
+
+export interface KpiTrend {
+  direction: KpiTrendDirection;
+  pctLabel: string;
+  caption: string;
 }
 
 export interface AuditComparisonResult {
@@ -236,6 +301,10 @@ export interface WorkflowNodeData {
   assemblyName?: string;
   groupId?: number;
   stationCount?: number;
+  stationId?: number;
+  stationIdCode?: string;
+  stationName?: string;
+  selectedModels?: string[];
   // Label nodes
   text?: string;
   // Assembly workflow link
@@ -245,7 +314,7 @@ export interface WorkflowNodeData {
 
 export interface WorkflowNode {
   id: string;
-  type: 'operationNode' | 'labelNode';
+  type: 'operationNode' | 'labelNode' | 'noteNode';
   position: { x: number; y: number };
   data: WorkflowNodeData;
 }
@@ -266,8 +335,88 @@ export interface WorkflowProject {
   name: string;
   cell_id: number;
   cell_name: string;
+  area_id: number | null;
+  area_name: string | null;
+  database_name: string | null;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
+  theme?: 'light' | 'dark';
+  created_at: string;
+  updated_at: string;
+}
+
+// ─── Serial Flow (flujo real derivado de TA_BUFFER_TABLE, solo lectura) ───────
+
+export interface SerialFlowNode {
+  station_id: string;
+  station_name?: string;
+  op_number?: number;
+  visits: number;
+}
+
+export interface SerialFlowEdge {
+  source: string;
+  target: string;
+  count: number;
+}
+
+export interface SerialFlowResponse {
+  anchor_station_id: string;
+  serials_sampled: number;
+  days_back: number;
+  nodes: SerialFlowNode[];
+  edges: SerialFlowEdge[];
+}
+
+// ─── Area Flow (flujo entre Workflow Projects, por Cliente) ───────────────────
+
+export interface AreaFlowNodeData {
+  workflowProjectId?: string; // usado al enviar el nodo al backend (PUT)
+  workflowProjectName?: string | null; // solo lectura, resuelto por el backend vía JOIN
+  text?: string; // label/note
+}
+
+export interface AreaFlowNode {
+  id: string;
+  type: 'areaNode' | 'labelNode' | 'noteNode';
+  position: { x: number; y: number };
+  data: AreaFlowNodeData;
+}
+
+export type AreaFlowEdge = WorkflowEdge;
+
+/** Forma cruda que entrega el backend (GET /area-flow/{client_id}) antes de mapear a AreaFlowNode. */
+export interface AreaFlowNodeResponse {
+  id: string;
+  type: 'areaNode' | 'labelNode' | 'noteNode';
+  position: { x: number; y: number };
+  workflow_project_id: string | null;
+  workflow_project_name: string | null;
+  data: AreaFlowNodeData;
+}
+
+// ─── NHC Hierarchy (Plant → Client → Area) ────────────────────────────────────
+
+export interface HierarchyPlant {
+  id: number;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HierarchyClient {
+  id: number;
+  plant_id: number;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HierarchyArea {
+  id: number;
+  client_id: number;
+  name: string;
+  database_name: string;
   created_at: string;
   updated_at: string;
 }
@@ -407,16 +556,51 @@ export interface TraceBufferByStation {
   StationOP: string;
   StationID: string;
   With_Error: number;
+  No_Error: number;
   Oldest: string;
   Most_Recent: string;
+}
+
+export interface ErrorVariantDetail {
+  variant: 'no_mapping' | 'missing_columns' | 'duplicate_columns' | 'no_headers' | 'trailing_empty_tokens' | 'empty_headers';
+  message?: string | null;
+  Records: number;
+  dup_headers: string[];
+  pattern_sql: string | null;
+  sample_id: number;
+  sample_message?: string | null;
+  headers?: string[];
+  date_from?: string | null;
+  date_to?: string | null;
 }
 
 export interface TraceActiveError {
   Error_Code: number;
   Records: number;
   Oldest_ID: number;
+  Latest_ID: number;
   Date_From: string;
   Date_To: string;
+  sample_message?: string | null;
+  headers?: string[];
+  first_header?: string;
+  signature_id?: string;
+  data_filter_sql?: string | null;
+  unique_headers?: string[];
+  absent_headers?: string[];
+  sample_id?: number;
+  // Per-variant classification (from /active-errors backend classification)
+  variants?: ErrorVariantDetail[];
+  // Pre-resolved variant context (set when user clicks a variant sub-row)
+  detected_variant?: ErrorVariantDetail['variant'] | null;
+  dup_headers?: string[];
+}
+
+export interface TraceStationInfo {
+  station_id: string;
+  station_name: string;
+  id_group: number;
+  group_description: string;
 }
 
 export interface TraceMappingDiff {
@@ -447,6 +631,11 @@ export interface TraceErrorSample {
   Error_Code: number;
   Error: string | null;
   Timestamp: string;
+}
+
+export interface TraceBufferDataSample {
+  ID: number;
+  data: string;
 }
 
 export interface TraceMappingRow {
@@ -484,11 +673,68 @@ export interface TraceErrorCodeSummary {
 }
 
 export interface TraceBufferRecord {
-  id: number;
-  StationID: string;
-  StationOP: string;
-  Serial: string;
-  Error_Code: number | null;
-  Error_Message: string | null;
-  Timestamp: string;
+  ID: number;
+  Timestamp: string | null;
+  StationOP: number | null;
+  StationID: string | null;
+  Serial: string | null;
+  PROCESSING_ERROR: number | null;
+  ERROR_MESSAGE: string | null;
+}
+
+export interface SchemaVariant {
+  variant_id: number;
+  headers: string[];
+  col_keys: string[];
+  first_seen: string | null;
+  last_seen: string | null;
+  record_count: number;
+  sample_row: Record<string, string | null>;
+}
+
+export interface JobHistoryRecord {
+  run_datetime: string;
+  run_status: number;
+  duration_seconds: number;
+  message: string | null;
+}
+
+export interface JobStepHistoryRecord {
+  run_datetime: string;
+  step_name: string;
+  run_status: number;
+  duration_seconds: number;
+}
+
+export interface IndexFragmentationRecord {
+  tabla: string;
+  indice: string;
+  tipo: string;
+  frag_pct: number;
+  page_count: number;
+}
+
+// ─── Lookup Tool Entities ─────────────────────────────────────────────────────
+
+export type LookupOperator =
+  | '=' | '!=' | 'LIKE' | 'NOT LIKE'
+  | '>' | '>=' | '<' | '<=' | 'BETWEEN';
+
+export interface LookupFilter {
+  column: string;
+  operator: LookupOperator;
+  value: string;
+  value2: string;
+}
+
+export interface LookupTableInfo {
+  schema: string;
+  table: string;
+}
+
+export interface LookupQueryResult {
+  columns: string[];
+  rows: Record<string, string | null>[];
+  total: number;
+  sql: string;
 }

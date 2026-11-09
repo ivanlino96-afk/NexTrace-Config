@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+﻿import React, { useState, useRef, useEffect } from 'react';
 import { 
   Plus, 
   RefreshCw, 
@@ -16,7 +16,7 @@ import {
   ChevronDown,
   Search
 } from 'lucide-react';
-import { WizardState, LineCell, LineGroup, AssemblyDef, LineOperation } from '../../domain/entities';
+import { WizardState, GroupEntry, MachineEntry, LineCell, LineGroup, AssemblyDef, LineOperation } from '../../domain/entities';
 import { CustomDropdown } from '../components/CustomDropdown';
 import { useDatabase } from '../context/DatabaseContext';
 
@@ -59,7 +59,7 @@ export default function WizardForm({
   const dbName = context?.targetDb || propsDbName || 'NexTrace_CD6';
   
   const [tempCellName, setTempCellName] = useState('');
-  
+
   // Assemblies temporary creation state
   const [tempAsmName, setTempAsmName] = useState('');
   const [tempAsmDesc, setTempAsmDesc] = useState('');
@@ -67,19 +67,9 @@ export default function WizardForm({
   const [tempAsmMainSerial, setTempAsmMainSerial] = useState(true);
   const [tempAsmLength, setTempAsmLength] = useState('12');
 
-  // Groups temporary creation state
-  const [tempGroupOP, setTempGroupOP] = useState('');
-  const [tempGroupDesc, setTempGroupDesc] = useState('');
-  const [tempGroupAsmName, setTempGroupAsmName] = useState('');
-  const [tempGroupIsAsm, setTempGroupIsAsm] = useState(true);
-  const [tempGroupForceUtt, setTempGroupForceUtt] = useState(false);
-  const [tempGroupForceEmpty, setTempGroupForceEmpty] = useState(false);
-  const [tempGroupPlcPass, setTempGroupPlcPass] = useState('9999');
-
   // Inline expanded forms toggles
   const [showCellAdd, setShowCellAdd] = useState(false);
   const [showAssemblyAdd, setShowAssemblyAdd] = useState(false);
-  const [showGroupAdd, setShowGroupAdd] = useState(false);
 
   // Diagnostics and Terminal state
   const [diagnosticLogs, setDiagnosticLogs] = useState<string[]>([]);
@@ -91,55 +81,54 @@ export default function WizardForm({
   // Filter groups belonging to selected cell
   const filteredGroups = groups.filter(g => g.id_CELL === Number(state.selectedCellId));
 
-  // Station ID duplication check (with sutil debounce simulation or real-time lookup)
-  const [stationIdDuplicate, setStationIdDuplicate] = useState(false);
 
-  useEffect(() => {
-    if (state.newStationID.trim()) {
-      const exists = operations.some(
-        op => op.StationID.toUpperCase() === state.newStationID.toUpperCase()
-      );
-      setStationIdDuplicate(exists);
-    } else {
-      setStationIdDuplicate(false);
-    }
-  }, [state.newStationID, operations]);
+  const updateGroupEntry = (index: number, updates: Partial<GroupEntry>) => {
+    const next = [...state.groupEntries];
+    next[index] = { ...next[index], ...updates };
+    onChange({ groupEntries: next });
+  };
 
-  const [stationRegistered, setStationRegistered] = useState(false);
+  const updateMachineEntry = (index: number, updates: Partial<MachineEntry>) => {
+    const next = [...state.machineEntries];
+    next[index] = { ...next[index], ...updates };
+    onChange({ machineEntries: next });
+  };
 
-  const handleCreateOperationInline = async () => {
-    if (!state.newStationID.trim()) {
+  const handleCreateOperationInline = async (idx: number) => {
+    const machine = state.machineEntries[idx];
+    const group = state.groupEntries[idx];
+
+    if (!machine?.newStationID.trim()) {
       onToast('Station ID cannot be empty', 'error');
       return;
     }
-    if (!state.newStationName.trim()) {
+    if (!machine.newStationName.trim()) {
       onToast('Station Name cannot be empty', 'error');
       return;
     }
-    if (!state.selectedGroupId) {
-      onToast('Please select a valid Operation Group first', 'error');
+    if (!group?.selectedGroupId) {
+      onToast('Please register or select a Group in Step 3 first', 'error');
       return;
     }
 
-    const matchedGroup = groups.find(g => g.id === Number(state.selectedGroupId)) || { OP: parseInt(state.newGroupOP) || 0 };
+    const matchedGroup = groups.find(g => g.id === Number(group.selectedGroupId)) || { OP: parseInt(group.newGroupOP) || 0 };
 
     try {
       await onAddOperation({
-        id_GROUP: Number(state.selectedGroupId),
+        id_GROUP: Number(group.selectedGroupId),
         StationOP: matchedGroup.OP,
-        StationID: state.newStationID.trim().toUpperCase(),
-        StationName: state.newStationName.trim(),
+        StationID: machine.newStationID.trim().toUpperCase(),
+        StationName: machine.newStationName.trim(),
         Deleted: 0,
-        Complex_FTQ: state.newStationComplexFtq ? 1 : 0,
-        FTQ_DATA_Result: state.newStationComplexFtq && state.newStationFtqRes ? 1 : null,
-        FTQ_DATA_UTT: state.newStationComplexFtq && state.newStationFtqUtt ? 0 : null,
-        DoNotMove: state.newStationDoNotMove ? 1 : 0
+        Complex_FTQ: machine.newStationComplexFtq ? 1 : 0,
+        FTQ_DATA_Result: machine.newStationComplexFtq && machine.newStationFtqRes ? 1 : null,
+        FTQ_DATA_UTT: machine.newStationComplexFtq && machine.newStationFtqUtt ? 0 : null,
+        DoNotMove: machine.newStationDoNotMove ? 1 : 0
       });
-      setStationRegistered(true);
-      onToast(`Station "${state.newStationID.toUpperCase()}" registered successfully in TA_LINE_OPERATION`, 'success');
+      updateMachineEntry(idx, { committed: true });
+      onToast(`Station "${machine.newStationID.toUpperCase()}" registered successfully in TA_LINE_OPERATION`, 'success');
     } catch (e: any) {
-      console.error(e);
-      onToast(e.message || "Failed to register station in database", "error");
+      onToast(e.message || 'Failed to register station in database', 'error');
     }
   };
 
@@ -150,15 +139,14 @@ export default function WizardForm({
     }
   }, [diagnosticLogs]);
 
-  // Helper to generate a compliant random station ID
-  const generateStationId = () => {
+  const generateStationId = (entryIndex: number) => {
     const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
     let rand = '';
     for (let i = 0; i < 8; i++) {
       rand += chars[Math.floor(Math.random() * chars.length)];
     }
     const generated = `SD${rand}`;
-    onChange({ newStationID: generated });
+    updateMachineEntry(entryIndex, { newStationID: generated });
     onToast(`StationID generated: ${generated}`, 'info');
   };
 
@@ -213,13 +201,14 @@ export default function WizardForm({
     } catch (e) {}
   };
 
-  const handleCreateGroupInline = async () => {
-    const opNum = parseInt(tempGroupOP);
+  const handleCreateGroupEntryInline = async (entryIndex: number) => {
+    const entry = state.groupEntries[entryIndex];
+    const opNum = parseInt(entry.newGroupOP);
     if (isNaN(opNum)) {
       onToast('Operation (OP) number must be a valid integer', 'error');
       return;
     }
-    if (!tempGroupDesc.trim()) {
+    if (!entry.newGroupDesc.trim()) {
       onToast('Group Description is required', 'error');
       return;
     }
@@ -234,28 +223,22 @@ export default function WizardForm({
       const newId = await onAddGroup({
         id_CELL: Number(state.selectedCellId),
         OP: opNum,
-        Description: tempGroupDesc.trim(),
+        Description: entry.newGroupDesc.trim(),
         AssemblyName: assemblyToLink,
-        isAsmOP_or_FTC: tempGroupIsAsm ? 1 : 0,
-        Force_UTT_Check: tempGroupForceUtt ? 1 : 0,
-        Force_EmptySerials: tempGroupForceEmpty ? 1 : 0,
-        PLC_PassValue: tempGroupPlcPass || '9999'
+        isAsmOP_or_FTC: entry.newGroupIsAsm ? 1 : 0,
+        Force_UTT_Check: entry.newGroupForceUtt ? 1 : 0,
+        Force_EmptySerials: entry.newGroupForceEmpty ? 1 : 0,
+        PLC_PassValue: entry.newGroupPlcPass || '9999'
       });
 
-      onChange({
-        groupMode: 'select',
+      updateGroupEntry(entryIndex, {
+        mode: 'select',
         selectedGroupId: newId,
+        committed: true,
         newGroupOP: '',
-        newGroupDesc: '',
-        newGroupIsAsm: true,
-        newGroupForceUtt: false,
-        newGroupForceEmpty: false,
-        newGroupPlcPass: '9999'
+        newGroupDesc: ''
       });
 
-      setTempGroupOP('');
-      setTempGroupDesc('');
-      setShowGroupAdd(false);
       onToast(`Operation Group OP ${opNum} created and linked to Cell [${state.selectedCellId}]`, 'success');
     } catch (e) {}
   };
@@ -268,8 +251,13 @@ export default function WizardForm({
     setDiagnosticLogs([]);
 
     const selectedCellName = cells.find(c => c.ID === Number(state.selectedCellId))?.NAME || 'PENDING';
-    const selectedGroupName = groups.find(g => g.id === Number(state.selectedGroupId))?.Description || 'PENDING';
-    const selectedGroupOp = groups.find(g => g.id === Number(state.selectedGroupId))?.OP || 0;
+    const firstGroup = state.groupEntries[0];
+    const firstGroupRef = firstGroup?.selectedGroupId ? groups.find(g => g.id === Number(firstGroup.selectedGroupId)) : null;
+    const selectedGroupOp = firstGroupRef?.OP || parseInt(firstGroup?.newGroupOP || '0') || 0;
+    const firstGroupId = firstGroup?.selectedGroupId || 'PENDING';
+    const firstPlcPass = firstGroup?.newGroupPlcPass || '9999';
+    const firstStation = state.machineEntries[0]?.newStationID || '';
+    const stationCount = state.machineEntries.length;
 
     const messages = [
       `[SYS] CONNECTING: Opening network socket connection to: [nxtrace-sql-prod.intranet.local:1433]`,
@@ -278,13 +266,11 @@ export default function WizardForm({
       `[SYS] DB_CHECK: Connected to database: [${dbName || 'NexTrace_CD6'}] as user: [nxtrace_app_user]`,
       `[SYS] INTEGRITY: Checking structural hierarchy validity before insertion...`,
       `[SYS] L1_VALID: Parent Cell ID [${state.selectedCellId}] (${selectedCellName}) verified in [TA_LINE_CELL]`,
-      `[SYS] L2_VALID: Parent Group ID [${state.selectedGroupId}] (OP ${selectedGroupOp}) verified in [TA_LINE_GROUP]`,
+      `[SYS] L2_VALID: Parent Group ID [${firstGroupId}] (OP ${selectedGroupOp}) verified in [TA_LINE_GROUP]`,
       `[DEV] CONTROLLER: Handshake protocol checking PLC variables at Group OP ${selectedGroupOp}...`,
-      `[DEV] MODBUS: Reading registers. Pass value [${state.newGroupPlcPass || '9999'}] matches expected cluster configuration`,
-      `[SQL] VALIDATION: Checking station ID [${state.newStationID}] for primary key collisions...`,
-      stationIdDuplicate 
-        ? `[SQL] CRITICAL_ERROR: StationID '${state.newStationID}' already exists in [TA_LINE_OPERATION]!` 
-        : `[SQL] UNIQUE: StationID '${state.newStationID}' is unique and ready to compile`,
+      `[DEV] MODBUS: Reading registers. Pass value [${firstPlcPass}] matches expected cluster configuration`,
+      `[SQL] VALIDATION: Checking ${stationCount} station(s) for primary key collisions...`,
+      firstStation ? `[SQL] UNIQUE: StationID '${firstStation}' verified. ${stationCount > 1 ? `+${stationCount - 1} more station(s) queued.` : ''}` : `[SQL] PENDING: Station IDs not yet defined`,
       `[SQL] SCRIPT: Translating fields to parameterized bind parameters for SQLAlchemy Core`,
       `[SYS] READY: High-speed serialization pipeline established.`
     ];
@@ -297,7 +283,10 @@ export default function WizardForm({
       } else {
         clearInterval(interval);
         setIsDiagnosing(false);
-        if (stationIdDuplicate) {
+        const anyDuplicate = state.machineEntries.some(m =>
+          m.newStationID.trim() && operations.some(op => op.StationID.toUpperCase() === m.newStationID.toUpperCase())
+        );
+        if (anyDuplicate) {
           onToast('Diagnostics failed: Duplicate StationID detected', 'error');
         } else {
           setDiagnosed(true);
@@ -378,7 +367,7 @@ export default function WizardForm({
                   onSelect={(val) => onChange({ selectedCellId: val ? Number(val) : '' })}
                   placeholder="-- Choose active cell --"
                   searchPlaceholder="Search cells..."
-                  icon={<Database className="w-4 h-4 text-indigo-500" />}
+                  icon={<Database className="w-4 h-4 text-sky-600" />}
                 />
 
                 <div className="pt-3">
@@ -388,7 +377,7 @@ export default function WizardForm({
                       onChange({ cellMode: 'create' });
                       setShowCellAdd(true);
                     }}
-                    className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1.5"
+                    className="text-xs font-bold text-sky-600 hover:text-sky-800 flex items-center gap-1.5"
                   >
                     <Plus className="w-4 h-4" /> Add New Cell in Hot-Load
                   </button>
@@ -411,7 +400,7 @@ export default function WizardForm({
                       setTempCellName(e.target.value);
                       onChange({ newCellName: e.target.value });
                     }}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-indigo-600 shadow-xs"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-sky-600 shadow-xs"
                     placeholder="e.g. POWER 1, ROBOTIC CORE 3"
                   />
                 </div>
@@ -419,7 +408,7 @@ export default function WizardForm({
                 <button
                   type="button"
                   onClick={handleCreateCellInline}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-md active:scale-95"
+                  className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-md active:scale-95"
                 >
                   Register and Auto-Select Cell
                 </button>
@@ -432,14 +421,14 @@ export default function WizardForm({
       {/* ----------------- STEP 2: COMPONENT ASSEMBLY ALIGNMENT ----------------- */}
       {state.currentStep === 2 && (
         <div className="space-y-6 animate-fade-in">
-          <div className="bg-gradient-to-br from-indigo-50 to-purple-50 dark:from-indigo-950/30 dark:to-purple-950/20 border border-indigo-100 dark:border-indigo-900/30 rounded-3xl p-5 flex items-start gap-4">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-600 flex items-center justify-center shrink-0 shadow-md shadow-indigo-600/25">
+          <div className="bg-gradient-to-br from-sky-50 to-sky-100 dark:from-sky-950/30 dark:to-sky-900/20 border border-sky-100 dark:border-indigo-900/30 rounded-3xl p-5 flex items-start gap-4">
+            <div className="w-10 h-10 rounded-2xl bg-sky-600 flex items-center justify-center shrink-0 shadow-md shadow-sky-600/25">
               <Cpu className="w-5 h-5 text-white" />
             </div>
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2 mb-1">
-                <span className="text-[9px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest font-mono">Step 2 of 4</span>
-                <span className="h-px flex-1 bg-indigo-200 dark:bg-indigo-900/50" />
+                <span className="text-[9px] font-black text-sky-600 dark:text-sky-400 uppercase tracking-widest font-mono">Step 2 of 4</span>
+                <span className="h-px flex-1 bg-indigo-200 dark:bg-sky-900/50" />
               </div>
               <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Assembly Component Definition</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
@@ -496,7 +485,7 @@ export default function WizardForm({
                   onSelect={(val) => onChange({ selectedAssemblyName: String(val) })}
                   placeholder="-- Choose active component --"
                   searchPlaceholder="Search components..."
-                  icon={<Compass className="w-4 h-4 text-indigo-500" />}
+                  icon={<Compass className="w-4 h-4 text-sky-600" />}
                 />
 
                 <div className="pt-2">
@@ -506,7 +495,7 @@ export default function WizardForm({
                       onChange({ assemblyMode: 'create' });
                       setShowAssemblyAdd(true);
                     }}
-                    className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1.5"
+                    className="text-xs font-bold text-sky-600 hover:text-sky-800 flex items-center gap-1.5"
                   >
                     <Plus className="w-4 h-4" /> Register New Component Assembly
                   </button>
@@ -530,7 +519,7 @@ export default function WizardForm({
                         setTempAsmName(e.target.value);
                         onChange({ newAssemblyName: e.target.value });
                       }}
-                      className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-indigo-600"
+                      className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-sky-600"
                       placeholder="e.g. UJLBL"
                     />
                   </div>
@@ -546,7 +535,7 @@ export default function WizardForm({
                         setTempAsmLength(e.target.value);
                         onChange({ newAssemblySerialLength: e.target.value });
                       }}
-                      className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-indigo-600"
+                      className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-sky-600"
                       placeholder="e.g. 12"
                     />
                   </div>
@@ -563,7 +552,7 @@ export default function WizardForm({
                       setTempAsmDesc(e.target.value);
                       onChange({ newAssemblyDesc: e.target.value });
                     }}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-indigo-600"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-sky-600"
                     placeholder="e.g. Upper Jacket Label"
                   />
                 </div>
@@ -588,7 +577,7 @@ export default function WizardForm({
                     }}
                     placeholder="No Parent Component"
                     searchPlaceholder="Search components..."
-                    icon={<Compass className="w-4 h-4 text-indigo-500" />}
+                    icon={<Compass className="w-4 h-4 text-sky-600" />}
                   />
                 </div>
 
@@ -601,7 +590,7 @@ export default function WizardForm({
                       setTempAsmMainSerial(e.target.checked);
                       onChange({ newAssemblyMainSerial: e.target.checked });
                     }}
-                    className="rounded border-slate-200 focus:ring-indigo-600 text-indigo-600"
+                    className="rounded border-slate-200 focus:ring-sky-600 text-sky-600"
                   />
                   <label htmlFor="inlineMainSerial" className="font-semibold text-slate-600 text-xs">
                     Is Main Serial? (MainSerial = 1)
@@ -612,7 +601,7 @@ export default function WizardForm({
                   <button
                     type="button"
                     onClick={handleCreateAssemblyInline}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-md active:scale-95"
+                    className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-md active:scale-95"
                   >
                     Register and Select Component
                   </button>
@@ -623,7 +612,7 @@ export default function WizardForm({
         </div>
       )}
 
-      {/* ----------------- STEP 3: OPERATION GROUP ALIGNMENT ----------------- */}
+      {/* ----------------- STEP 3: OPERATION GROUP ALIGNMENT (MULTI) ----------------- */}
       {state.currentStep === 3 && (
         <div className="space-y-6 animate-fade-in">
           <div className="bg-gradient-to-br from-emerald-50 to-teal-50 dark:from-emerald-950/30 dark:to-teal-950/20 border border-emerald-100 dark:border-emerald-900/30 rounded-3xl p-5 flex items-start gap-4">
@@ -637,392 +626,339 @@ export default function WizardForm({
               </div>
               <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Operation Group Alignment</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Groups determine station logic. Assign to an existing group for Cell {state.selectedCellId}, or create a new one linked to <strong className="text-emerald-600 dark:text-emerald-400">{state.selectedAssemblyName || assemblies[0]?.Name || 'NONE'}</strong>.
+                Define one or more groups for Cell {state.selectedCellId}. Each group will receive one machine in the next step.
               </p>
             </div>
           </div>
 
-          <div className="space-y-5">
-            
-            {/* Step 3 togglers */}
-            <div className="p-1 bg-slate-100 rounded-xl flex border border-slate-200">
-              <button
-                type="button"
-                onClick={() => {
-                  onChange({ groupMode: 'select' });
-                  setShowGroupAdd(false);
-                }}
-                className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition-all ${
-                  state.groupMode === 'select'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/50'
-                    : 'text-slate-500 hover:text-slate-900'
-                }`}
-              >
-                Select Existing Group
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onChange({ groupMode: 'create' });
-                  setShowGroupAdd(true);
-                }}
-                className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition-all ${
-                  state.groupMode === 'create'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200/50'
-                    : 'text-slate-500 hover:text-slate-900'
-                }`}
-              >
-                Create New Group (+ Insertion)
-              </button>
-            </div>
+          <div className="space-y-4">
+            {state.groupEntries.map((entry, entryIdx) => (
+              <div key={entryIdx} className="border border-slate-200 dark:border-slate-700 rounded-2xl">
+                {/* Card header */}
+                <div className="flex items-center justify-between px-4 py-3 bg-slate-50 dark:bg-slate-800/50">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-emerald-600">
+                      Group {entryIdx + 1}
+                    </span>
+                    {entry.committed && (
+                      <span className="flex items-center gap-1 text-[9px] font-bold text-emerald-600 bg-emerald-100 px-2 py-0.5 rounded-full">
+                        <CheckCircle className="w-3 h-3" /> Registered
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {/* Mode toggle */}
+                    <div className="flex p-0.5 bg-slate-200 dark:bg-slate-700 rounded-lg text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => updateGroupEntry(entryIdx, { mode: 'select' })}
+                        className={`px-2.5 py-1 rounded-md font-bold transition-all ${entry.mode === 'select' ? 'bg-white dark:bg-slate-600 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500'}`}
+                      >
+                        Select
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateGroupEntry(entryIdx, { mode: 'create' })}
+                        className={`px-2.5 py-1 rounded-md font-bold transition-all ${entry.mode === 'create' ? 'bg-white dark:bg-slate-600 text-slate-900 dark:text-white shadow-xs' : 'text-slate-500'}`}
+                      >
+                        Create
+                      </button>
+                    </div>
+                    {/* Remove button */}
+                    {state.groupEntries.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const newEntries = state.groupEntries.filter((_, i) => i !== entryIdx);
+                          const newMachines = state.machineEntries.filter((_, i) => i !== entryIdx);
+                          onChange({ groupEntries: newEntries, machineEntries: newMachines });
+                        }}
+                        className="text-rose-400 hover:text-rose-600 transition-colors"
+                        title="Remove this group"
+                      >
+                        <AlertCircle className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
 
-            {state.groupMode === 'select' ? (
-              <div className="space-y-3">
-                <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">
-                  Select Operation Group (Nested in Cell ID {state.selectedCellId})
-                </label>
-                <CustomDropdown
-                  options={filteredGroups.map(g => ({
-                    value: String(g.id),
-                    label: `OP ${g.OP} — ${g.Description}`,
-                    sublabel: `Linked Component: ${g.AssemblyName} | Group ID: ${g.id}`
-                  }))}
-                  selectedValue={state.selectedGroupId ? String(state.selectedGroupId) : ''}
-                  onSelect={(val) => onChange({ selectedGroupId: val ? Number(val) : '' })}
-                  placeholder="-- Choose active group --"
-                  searchPlaceholder="Search operation groups..."
-                  icon={<Cpu className="w-4 h-4 text-indigo-500" />}
-                />
+                {/* Card body */}
+                <div className="p-4 space-y-3">
+                  {entry.mode === 'select' ? (
+                    <div className="space-y-3">
+                      <CustomDropdown
+                        options={filteredGroups.map(g => ({
+                          value: String(g.id),
+                          label: `OP ${g.OP} — ${g.Description}`,
+                          sublabel: `Linked Component: ${g.AssemblyName} | Group ID: ${g.id}`
+                        }))}
+                        selectedValue={entry.selectedGroupId ? String(entry.selectedGroupId) : ''}
+                        onSelect={(val) => updateGroupEntry(entryIdx, { selectedGroupId: val ? Number(val) : '' })}
+                        placeholder="-- Choose active group --"
+                        searchPlaceholder="Search operation groups..."
+                        icon={<Cpu className="w-4 h-4 text-sky-600" />}
+                      />
+                      {filteredGroups.length === 0 && (
+                        <p className="text-xs text-rose-500 font-semibold italic">
+                          ⚠️ No groups exist under this Cell. Switch to Create mode.
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block mb-1">OP Number</label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={entry.newGroupOP}
+                            onChange={(e) => updateGroupEntry(entryIdx, { newGroupOP: e.target.value.replace(/\D/g, '') })}
+                            className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-3 py-2.5 text-xs font-medium focus:outline-none focus:border-sky-600"
+                            placeholder="e.g. 1610"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block mb-1">PLC Pass Value</label>
+                          <input
+                            type="text"
+                            value={entry.newGroupPlcPass}
+                            onChange={(e) => updateGroupEntry(entryIdx, { newGroupPlcPass: e.target.value })}
+                            className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-3 py-2.5 text-xs font-medium focus:outline-none focus:border-sky-600"
+                            placeholder="9999"
+                          />
+                        </div>
+                      </div>
 
-                {filteredGroups.length === 0 && (
-                  <p className="text-xs text-rose-500 font-semibold italic">
-                    ⚠️ No groups exist under your selected Cell. You must create a new Group first!
-                  </p>
-                )}
+                      <div>
+                        <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block mb-1">Group Description</label>
+                        <input
+                          type="text"
+                          value={entry.newGroupDesc}
+                          onChange={(e) => updateGroupEntry(entryIdx, { newGroupDesc: e.target.value })}
+                          className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-3 py-2.5 text-xs font-medium focus:outline-none focus:border-sky-600"
+                          placeholder="e.g. Assemble Tele Bushing - Station 2"
+                        />
+                      </div>
 
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onChange({ groupMode: 'create' });
-                      setShowGroupAdd(true);
-                    }}
-                    className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1.5"
-                  >
-                    <Plus className="w-4 h-4" /> Create New Operation Group
-                  </button>
+                      <div className="border border-slate-200 bg-slate-50 dark:bg-slate-800/50 rounded-xl p-3 flex justify-between items-center text-xs">
+                        <span className="font-bold text-slate-700 dark:text-slate-300">{state.selectedAssemblyName || assemblies[0]?.Name || 'NONE'}</span>
+                        <span className="text-[10px] bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-full font-bold">Assembly (Step 2)</span>
+                      </div>
+
+                      <div className="flex flex-col gap-2 text-xs text-slate-600">
+                        {[
+                          { id: `isAsm_${entryIdx}`, label: 'Is Assembly OP or FTC? (AsmOP = 1)', key: 'newGroupIsAsm' as const },
+                          { id: `forceUtt_${entryIdx}`, label: 'Force UTT Validation check', key: 'newGroupForceUtt' as const },
+                          { id: `forceEmpty_${entryIdx}`, label: 'Force Empty Serials validation', key: 'newGroupForceEmpty' as const }
+                        ].map(({ id, label, key }) => (
+                          <div key={id} className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              id={id}
+                              checked={entry[key]}
+                              onChange={(e) => updateGroupEntry(entryIdx, { [key]: e.target.checked })}
+                              className="rounded border-slate-200 focus:ring-sky-600 text-sky-600"
+                            />
+                            <label htmlFor={id} className="font-semibold select-none">{label}</label>
+                          </div>
+                        ))}
+                      </div>
+
+                      {!entry.committed && (
+                        <button
+                          type="button"
+                          onClick={() => handleCreateGroupEntryInline(entryIdx)}
+                          disabled={!entry.newGroupOP}
+                          className="bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-md active:scale-95"
+                        >
+                          Register and Select Operation Group
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
-            ) : (
-              <div className="bg-sky-50/40 border border-sky-100 rounded-[1.5rem] p-5 space-y-4 animate-slide-up">
-                <h3 className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                  <Cpu className="w-4 h-4 text-sky-600" /> Build Operation Group Parameters
-                </h3>
+            ))}
 
-                {/* OP Number validation warning */}
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block mb-1">
-                      OP Number Control
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      value={tempGroupOP}
-                      onChange={(e) => {
-                        const val = e.target.value.replace(/\D/g, '');
-                        setTempGroupOP(val);
-                        onChange({ newGroupOP: val });
-                      }}
-                      className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-indigo-600"
-                      placeholder="e.g. 1610, 1615"
-                    />
-                    {/* Validation removed */}
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block mb-1">
-                      PLC Pass Acceptance Value
-                    </label>
-                    <input
-                      type="text"
-                      value={tempGroupPlcPass}
-                      onChange={(e) => {
-                        setTempGroupPlcPass(e.target.value);
-                        onChange({ newGroupPlcPass: e.target.value });
-                      }}
-                      className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-indigo-600"
-                      placeholder="e.g. 9999, 1234"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block mb-1">
-                    Group Description / Operational Name
-                  </label>
-                  <input
-                    type="text"
-                    value={tempGroupDesc}
-                    onChange={(e) => {
-                      setTempGroupDesc(e.target.value);
-                      onChange({ newGroupDesc: e.target.value });
-                    }}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-3 text-xs font-medium focus:outline-none focus:border-indigo-600"
-                    placeholder="e.g. Assemble Tele Bushing - Station 2"
-                  />
-                </div>
-
-                {/* Selected Component preview */}
-                <div className="border border-slate-200 bg-slate-50 rounded-2xl p-4 flex justify-between items-center text-xs">
-                  <div>
-                    <span className="text-[10px] font-black text-indigo-700 block uppercase tracking-wider mb-0.5">Linked Assembly Component</span>
-                    <span className="font-bold text-slate-800">{state.selectedAssemblyName || assemblies[0]?.Name || 'NONE'}</span>
-                  </div>
-                  <span className="text-[10px] bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full font-bold">
-                    Defined in Step 2
-                  </span>
-                </div>
-
-                {/* Additional engineering flags */}
-                <div className="flex flex-col gap-2.5 pt-1 text-slate-600 text-xs">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="isAsm"
-                      checked={tempGroupIsAsm}
-                      onChange={(e) => {
-                        setTempGroupIsAsm(e.target.checked);
-                        onChange({ newGroupIsAsm: e.target.checked });
-                      }}
-                      className="rounded border-slate-200 focus:ring-indigo-600 text-indigo-600"
-                    />
-                    <label htmlFor="isAsm" className="font-semibold select-none">
-                      Is Assembly OP or FTC? (AsmOP = 1)
-                    </label>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="forceUtt"
-                      checked={tempGroupForceUtt}
-                      onChange={(e) => {
-                        setTempGroupForceUtt(e.target.checked);
-                        onChange({ newGroupForceUtt: e.target.checked });
-                      }}
-                      className="rounded border-slate-200 focus:ring-indigo-600 text-indigo-600"
-                    />
-                    <label htmlFor="forceUtt" className="font-semibold select-none">
-                      Force UTT Validation check (Force_UTT_Check = 1)
-                    </label>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="forceEmpty"
-                      checked={tempGroupForceEmpty}
-                      onChange={(e) => {
-                        setTempGroupForceEmpty(e.target.checked);
-                        onChange({ newGroupForceEmpty: e.target.checked });
-                      }}
-                      className="rounded border-slate-200 focus:ring-indigo-600 text-indigo-600"
-                    />
-                    <label htmlFor="forceEmpty" className="font-semibold select-none">
-                      Force Empty Serials validation (Force_EmptySerials = 1)
-                    </label>
-                  </div>
-                </div>
-
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={handleCreateGroupInline}
-                    disabled={!tempGroupOP}
-                    className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-md active:scale-95"
-                  >
-                    Register and Select Operation Group
-                  </button>
-                </div>
-              </div>
-            )}
+            {/* Add another group */}
+            <button
+              type="button"
+              onClick={() => {
+                onChange({
+                  groupEntries: [...state.groupEntries, {
+                    mode: 'select',
+                    selectedGroupId: filteredGroups[0]?.id || '',
+                    newGroupOP: '',
+                    newGroupDesc: '',
+                    newGroupIsAsm: true,
+                    newGroupForceUtt: false,
+                    newGroupForceEmpty: false,
+                    newGroupPlcPass: '9999',
+                    committed: false
+                  }],
+                  machineEntries: [...state.machineEntries, {
+                    newStationID: '',
+                    newStationName: '',
+                    newStationComplexFtq: false,
+                    newStationFtqRes: true,
+                    newStationFtqUtt: false,
+                    newStationDoNotMove: false,
+                    committed: false
+                  }]
+                });
+              }}
+              className="w-full flex items-center justify-center gap-2 border-2 border-dashed border-slate-300 dark:border-slate-600 hover:border-sky-500 hover:text-sky-600 text-slate-400 text-xs font-bold py-3 rounded-2xl transition-all"
+            >
+              <Plus className="w-4 h-4" /> Add Another Group
+            </button>
           </div>
         </div>
       )}
 
-      {/* ----------------- STEP 4: ESTACION / MAQUINA CONFIGURATION ----------------- */}
+      {/* ----------------- STEP 4: MACHINE / STATION (LIST) ----------------- */}
       {state.currentStep === 4 && (
         <div className="space-y-6 animate-fade-in">
           <div>
-            <h1 className="text-2xl font-black tracking-tight text-slate-900 mb-1">
+            <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-slate-50 mb-1">
               Step 4: Machine & Station Definition
             </h1>
-            <p className="text-slate-500 text-xs font-bold uppercase tracking-wider mb-4">
-              Database Table: TA_LINE_OPERATION (L4)
-            </p>
-            <p className="text-slate-500 text-sm leading-relaxed">
-              Define the physical Machine / Station properties. The station automatically inherits the operational group's OP code and establishes connection variables for the PLC scanner.
-            </p>
+            <span className="text-slate-500 text-xs font-bold uppercase tracking-wider">
+              Database Table: TA_LINE_OPERATION (L4) — {state.machineEntries.length} station{state.machineEntries.length > 1 ? 's' : ''}
+            </span>
           </div>
 
           <div className="space-y-5">
-            {/* Station ID textfield with duplicate detector */}
-            <div className="group flex flex-col">
-              <div className="flex items-center justify-between mb-2">
-                <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">
-                  Station ID (Unique Code)
-                </label>
-                {!stationRegistered && (
-                  <button
-                    type="button"
-                    onClick={generateStationId}
-                    className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 transition-colors"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" /> Auto-Generate ID
-                  </button>
-                )}
-              </div>
-              <input
-                type="text"
-                disabled={stationRegistered}
-                value={state.newStationID}
-                onChange={(e) => onChange({ newStationID: e.target.value.toUpperCase().replace(/\s/g, '') })}
-                className="w-full bg-white disabled:bg-slate-50 border border-slate-200 rounded-xl px-4 py-3.5 font-mono text-xs transition-all focus:outline-none focus:border-indigo-600 shadow-xs"
-                placeholder="e.g. SD802524X02"
-              />
-              
-              {/* Dynamic Warning for Duplicate StationID */}
-              {stationIdDuplicate && (
-                <p className="text-[10px] text-rose-500 font-bold flex items-center gap-1.5 mt-2 animate-pulse">
-                  <AlertCircle className="w-4 h-4" />
-                  Nomenclature Error: StationID '{state.newStationID}' already exists in production database!
-                </p>
-              )}
-              {state.newStationID && !stationIdDuplicate && (
-                <p className="text-[10px] text-emerald-600 font-bold flex items-center gap-1.5 mt-2">
-                  <CheckCircle className="w-4 h-4" />
-                  StationID is unique and available.
-                </p>
-              )}
-            </div>
+            {state.machineEntries.map((machineEntry, idx) => {
+              const grp = state.groupEntries[idx];
+              const matchedGroup = grp?.selectedGroupId ? groups.find(g => g.id === Number(grp.selectedGroupId)) : null;
+              const opLabel = matchedGroup
+                ? `OP ${matchedGroup.OP} — ${matchedGroup.Description}`
+                : grp?.mode === 'create' && grp.newGroupOP
+                  ? `OP ${grp.newGroupOP} — ${grp.newGroupDesc || 'New Group'} (pending)`
+                  : 'No group selected';
+              const stationRegistered = machineEntry.committed;
+              const idDuplicate = machineEntry.newStationID.trim() !== '' && (
+                operations.some(op => op.StationID.toUpperCase() === machineEntry.newStationID.toUpperCase()) ||
+                state.machineEntries.some((m, j) => j !== idx && m.newStationID.trim() && m.newStationID.toUpperCase() === machineEntry.newStationID.toUpperCase())
+              );
 
-            {/* Station Name */}
-            <div className="group flex flex-col">
-              <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase mb-2">
-                Station Name / Machine Alias
-              </label>
-              <input
-                type="text"
-                disabled={stationRegistered}
-                value={state.newStationName}
-                onChange={(e) => onChange({ newStationName: e.target.value })}
-                className="w-full bg-white disabled:bg-slate-50 border border-slate-200 rounded-xl px-4 py-3.5 text-xs focus:outline-none focus:border-indigo-600 shadow-xs"
-                placeholder="e.g. OP83A: Assemble Tele Bushing - Station 2A"
-              />
-            </div>
-
-            {/* Engineering flag toggles */}
-            <div className="border border-slate-200 bg-white rounded-3xl p-5 space-y-4 shadow-xs text-xs text-slate-600">
-              <h3 className="font-extrabold text-slate-800 text-[10px] tracking-widest uppercase mb-1 text-indigo-600">
-                PLC Scanning Flags
-              </h3>
-
-              <div className="space-y-3">
-                <div className="flex items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    id="complexFtq"
-                    disabled={stationRegistered}
-                    checked={state.newStationComplexFtq}
-                    onChange={(e) => onChange({ newStationComplexFtq: e.target.checked })}
-                    className="rounded border-slate-200 focus:ring-indigo-600 text-indigo-600 mt-0.5"
-                  />
-                  <div>
-                    <label htmlFor="complexFtq" className="font-bold text-slate-800">
-                      Complex FTQ (First Time Quality)
-                    </label>
-                    <p className="text-[10.5px] text-slate-400">
-                      Requires special evaluation matrix from scanning codes rather than direct bit logic.
-                    </p>
+              return (
+                <div key={idx} className="border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/50 rounded-3xl p-5 space-y-4 shadow-xs">
+                  {/* Group context header */}
+                  <div className="flex items-center gap-2 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl px-4 py-2.5 text-xs">
+                    <Database className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span className="font-black text-emerald-700 dark:text-emerald-400 uppercase tracking-widest text-[9px]">
+                      Machine {idx + 1} — Group {idx + 1}:
+                    </span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">{opLabel}</span>
                   </div>
-                </div>
 
-                {state.newStationComplexFtq && (
-                  <div className="border-l-2 border-indigo-200 pl-4 py-1.5 space-y-3 animate-slide-up">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        id="ftqRes"
-                        disabled={stationRegistered}
-                        checked={state.newStationFtqRes}
-                        onChange={(e) => onChange({ newStationFtqRes: e.target.checked })}
-                        className="rounded border-slate-200 focus:ring-indigo-600 text-indigo-600"
-                      />
-                      <label htmlFor="ftqRes" className="font-medium text-slate-700">
-                        Default FTQ_DATA_Result = 1 (Pass)
-                      </label>
+                  {/* Station ID */}
+                  <div className="flex flex-col">
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">Station ID (Unique Code)</label>
+                      {!stationRegistered && (
+                        <button type="button" onClick={() => generateStationId(idx)}
+                          className="text-[10px] font-bold text-sky-600 hover:text-sky-800 flex items-center gap-1 transition-colors">
+                          <RefreshCw className="w-3.5 h-3.5" /> Auto-Generate
+                        </button>
+                      )}
                     </div>
+                    <input
+                      type="text"
+                      disabled={stationRegistered}
+                      value={machineEntry.newStationID}
+                      onChange={(e) => updateMachineEntry(idx, { newStationID: e.target.value.toUpperCase().replace(/\s/g, '') })}
+                      className="w-full bg-white dark:bg-slate-800 disabled:bg-slate-50 dark:disabled:bg-slate-900 border border-slate-200 dark:border-slate-600 rounded-xl px-4 py-3.5 font-mono text-xs transition-all focus:outline-none focus:border-sky-600 shadow-xs"
+                      placeholder="e.g. SD802524X02"
+                    />
+                    {idDuplicate && (
+                      <p className="text-[10px] text-rose-500 font-bold flex items-center gap-1.5 mt-2 animate-pulse">
+                        <AlertCircle className="w-4 h-4" />
+                        StationID '{machineEntry.newStationID}' already exists!
+                      </p>
+                    )}
+                    {machineEntry.newStationID && !idDuplicate && (
+                      <p className="text-[10px] text-emerald-600 font-bold flex items-center gap-1.5 mt-2">
+                        <CheckCircle className="w-4 h-4" /> StationID is unique and available.
+                      </p>
+                    )}
+                  </div>
 
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        id="ftqUtt"
-                        disabled={stationRegistered}
-                        checked={state.newStationFtqUtt}
-                        onChange={(e) => onChange({ newStationFtqUtt: e.target.checked })}
-                        className="rounded border-slate-200 focus:ring-indigo-600 text-indigo-600"
-                      />
-                      <label htmlFor="ftqUtt" className="font-medium text-slate-700">
-                        Enable FTQ_DATA_UTT tracking
-                      </label>
+                  {/* Station Name */}
+                  <div className="flex flex-col">
+                    <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase mb-2">Station Name / Machine Alias</label>
+                    <input
+                      type="text"
+                      disabled={stationRegistered}
+                      value={machineEntry.newStationName}
+                      onChange={(e) => updateMachineEntry(idx, { newStationName: e.target.value })}
+                      className="w-full bg-white dark:bg-slate-800 disabled:bg-slate-50 border border-slate-200 dark:border-slate-600 rounded-xl px-4 py-3.5 text-xs focus:outline-none focus:border-sky-600 shadow-xs"
+                      placeholder="e.g. OP83A: Assemble Tele Bushing - Station 2A"
+                    />
+                  </div>
+
+                  {/* PLC flags */}
+                  <div className="border border-slate-100 dark:border-slate-700 rounded-2xl p-4 space-y-3 text-xs text-slate-600 dark:text-slate-400">
+                    <h3 className="font-extrabold text-sky-600 text-[10px] tracking-widest uppercase">PLC Scanning Flags</h3>
+                    <div className="flex items-start gap-2.5">
+                      <input type="checkbox" id={`complexFtq-${idx}`} disabled={stationRegistered}
+                        checked={machineEntry.newStationComplexFtq}
+                        onChange={(e) => updateMachineEntry(idx, { newStationComplexFtq: e.target.checked })}
+                        className="rounded border-slate-200 focus:ring-sky-600 text-sky-600 mt-0.5" />
+                      <div>
+                        <label htmlFor={`complexFtq-${idx}`} className="font-bold text-slate-800 dark:text-slate-200">Complex FTQ (First Time Quality)</label>
+                        <p className="text-[10.5px] text-slate-400">Requires special evaluation matrix from scanning codes.</p>
+                      </div>
+                    </div>
+                    {machineEntry.newStationComplexFtq && (
+                      <div className="border-l-2 border-sky-200 pl-4 py-1.5 space-y-3">
+                        <div className="flex items-center gap-2">
+                          <input type="checkbox" id={`ftqRes-${idx}`} disabled={stationRegistered}
+                            checked={machineEntry.newStationFtqRes}
+                            onChange={(e) => updateMachineEntry(idx, { newStationFtqRes: e.target.checked })}
+                            className="rounded border-slate-200 focus:ring-sky-600 text-sky-600" />
+                          <label htmlFor={`ftqRes-${idx}`} className="font-medium text-slate-700 dark:text-slate-300">Default FTQ_DATA_Result = 1 (Pass)</label>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input type="checkbox" id={`ftqUtt-${idx}`} disabled={stationRegistered}
+                            checked={machineEntry.newStationFtqUtt}
+                            onChange={(e) => updateMachineEntry(idx, { newStationFtqUtt: e.target.checked })}
+                            className="rounded border-slate-200 focus:ring-sky-600 text-sky-600" />
+                          <label htmlFor={`ftqUtt-${idx}`} className="font-medium text-slate-700 dark:text-slate-300">Enable FTQ_DATA_UTT tracking</label>
+                        </div>
+                      </div>
+                    )}
+                    <div className="h-px bg-slate-100 dark:bg-slate-700" />
+                    <div className="flex items-start gap-2.5">
+                      <input type="checkbox" id={`doNotMove-${idx}`} disabled={stationRegistered}
+                        checked={machineEntry.newStationDoNotMove}
+                        onChange={(e) => updateMachineEntry(idx, { newStationDoNotMove: e.target.checked })}
+                        className="rounded border-slate-200 focus:ring-sky-600 text-sky-600 mt-0.5" />
+                      <div>
+                        <label htmlFor={`doNotMove-${idx}`} className="font-bold text-slate-800 dark:text-slate-200">Do Not Move (Safety Lock)</label>
+                        <p className="text-[10.5px] text-slate-400">Prevents automation from shifting this operation in queue sequences.</p>
+                      </div>
                     </div>
                   </div>
-                )}
 
-                <div className="h-px bg-slate-100 my-2"></div>
-
-                <div className="flex items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    id="doNotMove"
-                    disabled={stationRegistered}
-                    checked={state.newStationDoNotMove}
-                    onChange={(e) => onChange({ newStationDoNotMove: e.target.checked })}
-                    className="rounded border-slate-200 focus:ring-indigo-600 text-indigo-600 mt-0.5"
-                  />
-                  <div>
-                    <label htmlFor="doNotMove" className="font-bold text-slate-800">
-                      Do Not Move (Safety Lock)
-                    </label>
-                    <p className="text-[10.5px] text-slate-400">
-                      Prevents automation system from shifting this operation within the logical queue sequences.
-                    </p>
-                  </div>
+                  {/* Inline register */}
+                  {stationRegistered ? (
+                    <div className="w-full bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 rounded-2xl p-4 flex items-center justify-center gap-2 font-bold text-xs">
+                      <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
+                      Station committed into production catalog.
+                    </div>
+                  ) : (
+                    <button type="button" onClick={() => handleCreateOperationInline(idx)}
+                      disabled={!machineEntry.newStationID || !machineEntry.newStationName || idDuplicate}
+                      className="w-full bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-bold py-3.5 rounded-2xl transition-all shadow-md active:scale-95 flex items-center justify-center gap-1.5">
+                      <Plus className="w-4 h-4" /> Register Station in Database (+ Insertion)
+                    </button>
+                  )}
                 </div>
-              </div>
-            </div>
-
-            {/* Inline Action Button to Register Station in Database */}
-            <div className="pt-2">
-              {stationRegistered ? (
-                <div className="w-full bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-2xl p-4 flex items-center justify-center gap-2 font-bold text-xs">
-                  <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
-                  Station successfully committed into production catalog. Continue to Step 5.
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleCreateOperationInline}
-                  disabled={!state.newStationID || !state.newStationName || stationIdDuplicate}
-                  className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold py-3.5 rounded-2xl transition-all shadow-md active:scale-95 flex items-center justify-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" /> Register Station in Database (+ Insertion)
-                </button>
-              )}
-            </div>
-
+              );
+            })}
           </div>
         </div>
       )}
@@ -1047,7 +983,7 @@ export default function WizardForm({
             {/* Hierarchy summary */}
             <div className="bg-slate-50 rounded-3xl p-5 border border-slate-200/80 space-y-4 shadow-sm text-xs text-slate-700">
               <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                <span className="text-[10px] font-bold uppercase tracking-widest text-indigo-600">NexTrace Assembly Heirarchy</span>
+                <span className="text-[10px] font-bold uppercase tracking-widest text-sky-600">NexTrace Assembly Heirarchy</span>
                 <span className="bg-emerald-100 text-emerald-800 text-[9px] font-extrabold uppercase px-2.5 py-0.5 rounded-full">
                   Verified Local
                 </span>
@@ -1056,30 +992,37 @@ export default function WizardForm({
               <div className="grid grid-cols-2 gap-y-4 gap-x-6">
                 <div>
                   <span className="text-[9px] uppercase font-bold tracking-widest text-slate-400 block mb-0.5">Parent Cell (L2)</span>
-                  <span className="font-bold text-slate-800">
+                  <span className="font-bold text-slate-800 dark:text-slate-200">
                     ID: {state.selectedCellId} — {cells.find(c => c.ID === Number(state.selectedCellId))?.NAME || 'PENDING'}
                   </span>
                 </div>
                 <div>
                   <span className="text-[9px] uppercase font-bold tracking-widest text-slate-400 block mb-0.5">Component Definition</span>
-                  <span className="font-bold text-slate-800">
+                  <span className="font-bold text-slate-800 dark:text-slate-200">
                     {state.assemblyMode === 'create' ? state.newAssemblyName : state.selectedAssemblyName || 'T_BUSH'}
                   </span>
                 </div>
-                <div>
-                  <span className="text-[9px] uppercase font-bold tracking-widest text-slate-400 block mb-0.5">Operation Group (L3)</span>
-                  <span className="font-bold text-slate-800">
-                    OP {state.groupMode === 'create' ? state.newGroupOP : groups.find(g => g.id === Number(state.selectedGroupId))?.OP || 'PENDING'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[9px] uppercase font-bold tracking-widest text-slate-400 block mb-0.5">Station ID (L4)</span>
-                  <span className="font-mono font-bold text-slate-800">{state.newStationID || 'Pending ID'}</span>
-                </div>
-                <div className="col-span-2">
-                  <span className="text-[9px] uppercase font-bold tracking-widest text-slate-400 block mb-0.5">Station Name</span>
-                  <span className="font-semibold text-slate-800">{state.newStationName || 'Untitled Station'}</span>
-                </div>
+              </div>
+              {/* Machine summary list */}
+              <div className="space-y-2 pt-2">
+                <span className="text-[9px] uppercase font-bold tracking-widest text-slate-400 block">Machines to Register ({state.machineEntries.length})</span>
+                {state.machineEntries.map((m, i) => {
+                  const grp = state.groupEntries[i];
+                  const matchedGroup = grp?.selectedGroupId ? groups.find(g => g.id === Number(grp.selectedGroupId)) : null;
+                  const opLabel = matchedGroup ? `OP ${matchedGroup.OP}` : grp?.mode === 'create' ? `OP ${grp.newGroupOP || '?'}` : 'Group?';
+                  return (
+                    <div key={i} className="flex items-center justify-between bg-slate-50 dark:bg-slate-800/50 rounded-xl px-3 py-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{m.newStationID || '—'}</span>
+                        <span className="text-slate-500">{m.newStationName || 'Untitled'}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-slate-400">{opLabel}</span>
+                        {m.committed && <CheckCircle className="w-3.5 h-3.5 text-emerald-500" />}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -1089,14 +1032,9 @@ export default function WizardForm({
                 <span className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">
                   Connectivity diagnostics terminal
                 </span>
-                {diagnosed && !stationIdDuplicate && (
+                {diagnosed && (
                   <span className="text-xs text-emerald-600 font-bold flex items-center gap-1 animate-fade-in">
                     <CheckCircle className="w-4 h-4" /> Passed Handshake
-                  </span>
-                )}
-                {stationIdDuplicate && (
-                  <span className="text-xs text-rose-500 font-bold flex items-center gap-1">
-                    <AlertCircle className="w-4 h-4" /> Duplication Alert!
                   </span>
                 )}
               </div>
@@ -1120,7 +1058,7 @@ export default function WizardForm({
                       } else if (log.includes('CRITICAL_ERROR')) {
                         color = 'text-rose-500 font-bold animate-pulse';
                       } else if (log.includes('SQL')) {
-                        color = 'text-indigo-300';
+                        color = 'text-sky-300';
                       }
                       return (
                         <div key={index} className={color}>
@@ -1138,16 +1076,16 @@ export default function WizardForm({
                 type="button"
                 onClick={runHandshakeDiagnostics}
                 disabled={isDiagnosing}
-                className="w-full flex items-center justify-center gap-2 border border-slate-200 hover:border-indigo-600 hover:text-indigo-600 disabled:opacity-50 text-xs font-bold py-3.5 rounded-2xl transition-all bg-white shadow-xs active:scale-98"
+                className="w-full flex items-center justify-center gap-2 border border-slate-200 hover:border-sky-600 hover:text-sky-600 disabled:opacity-50 text-xs font-bold py-3.5 rounded-2xl transition-all bg-white shadow-xs active:scale-98"
               >
                 {isDiagnosing ? (
                   <>
-                    <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
+                    <RefreshCw className="w-4 h-4 animate-spin text-sky-600" />
                     Executing ODBC handshake pipeline...
                   </>
                 ) : (
                   <>
-                    <Activity className="w-4 h-4 text-indigo-600 animate-pulse" />
+                    <Activity className="w-4 h-4 text-sky-600 animate-pulse" />
                     Run Connectivity Diagnostics Handshake
                   </>
                 )}

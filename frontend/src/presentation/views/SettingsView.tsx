@@ -4,19 +4,24 @@ import {
   ShieldAlert, Wifi, Key, Save, Loader2, Server, Database, Sun, Palette,
   Plus, Trash2, ClipboardCheck, Link2, SlidersHorizontal, ArrowLeftRight, Layers, MapPin, Cpu, FlaskConical, BriefcaseBusiness, Search, Power,
   Users, Mail, X, Upload, UserPlus, Building2,
+  Flame, Coffee, FileText, Code2, Table2, CheckCircle2, Circle, AlertCircle, Sparkles,
 } from 'lucide-react';
-import { DbConfig, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SqlAgentJob, PlantUser } from '../../domain/entities';
+import { DbConfig, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SqlAgentJob, PlantUser } from '../../domain/entities';
 import { ApiService } from '../../data/datasources/api';
 import { useSettingsViewModel } from '../viewmodels/useSettingsViewModel';
 import { ToastType } from '../components/Toast';
 import { CustomDropdown } from '../components/CustomDropdown';
 import { useDatabase } from '../context/DatabaseContext';
+import { useAuth } from '../context/AuthContext';
+import CreateRecordPullDestinationWizardModal from '../components/CreateRecordPullDestinationWizardModal';
 import LinkSourceWizardModal from '../components/LinkSourceWizardModal';
 import CreateRecordPullGroupWizardModal from '../components/CreateRecordPullGroupWizardModal';
 import CreateRecordPullStationWizardModal from '../components/CreateRecordPullStationWizardModal';
 import CreateRecordPullModelWizardModal from '../components/CreateRecordPullModelWizardModal';
 import SpRecordPullTestModal from '../components/SpRecordPullTestModal';
+import ManualStationPullWizardModal from '../components/ManualStationPullWizardModal';
 import CreateAgentJobModal from '../components/CreateAgentJobModal';
+import RecordPullDetailModal, { type FieldDef } from '../components/RecordPullDetailModal';
 
 type SectionId = 'generals' | 'database' | 'relations' | 'record-pulls' | 'sql-jobs' | 'users';
 
@@ -25,7 +30,6 @@ interface DbConnectionSettingsProps {
   dbConfig: DbConfig | null;
   setDbConfig: (config: DbConfig) => void;
   userRole: 'admin' | 'engineer';
-  setUserRole: (role: 'admin' | 'engineer') => void;
   onToast: (msg: string, type: ToastType) => void;
 }
 
@@ -33,7 +37,6 @@ export default function DbConnectionSettings({
   dbConfig,
   setDbConfig,
   userRole,
-  setUserRole,
   onToast
 }: DbConnectionSettingsProps) {
   const { nexteerMode, toggleNexteerMode } = useDatabase();
@@ -42,6 +45,11 @@ export default function DbConnectionSettings({
   const [relations, setRelations] = React.useState<Record<string, string>>({});
   const [newGlobalDb, setNewGlobalDb] = React.useState('');
   const [loadingRelations, setLoadingRelations] = React.useState(false);
+
+  const [pullDestinations, setPullDestinations] = React.useState<RecordPullDestination[]>([]);
+  const [loadingDestinations, setLoadingDestinations] = React.useState(false);
+  const [showDestinationWizard, setShowDestinationWizard] = React.useState(false);
+  const [showAllDestinations, setShowAllDestinations] = React.useState(false);
 
   const [pullSources, setPullSources] = React.useState<RecordPullSource[]>([]);
   const [loadingSources, setLoadingSources] = React.useState(false);
@@ -58,12 +66,19 @@ export default function DbConnectionSettings({
   const [showStationWizard, setShowStationWizard] = React.useState(false);
   const [showAllStations, setShowAllStations] = React.useState(false);
   const [showSpTestModal, setShowSpTestModal] = React.useState(false);
+  const [showManualPullWizard, setShowManualPullWizard] = React.useState(false);
   const [showAgentJobModal, setShowAgentJobModal] = React.useState(false);
 
   const [pullModels, setPullModels] = React.useState<RecordPullModel[]>([]);
   const [loadingModels, setLoadingModels] = React.useState(false);
   const [showModelWizard, setShowModelWizard] = React.useState(false);
   const [showAllModels, setShowAllModels] = React.useState(false);
+
+  const [selectedPullDetail, setSelectedPullDetail] = React.useState<{
+    title: string;
+    subtitle?: string;
+    fields: FieldDef[];
+  } | null>(null);
 
   const [agentJobs, setAgentJobs] = React.useState<SqlAgentJob[]>([]);
   const [loadingJobs, setLoadingJobs] = React.useState(false);
@@ -74,6 +89,8 @@ export default function DbConnectionSettings({
   const [plantUsers, setPlantUsers] = React.useState<PlantUser[]>([]);
   const [loadingUsers, setLoadingUsers] = React.useState(false);
   const [showCreateUser, setShowCreateUser] = React.useState(false);
+
+  const [showCreateDbModal, setShowCreateDbModal] = React.useState(false);
 
   React.useEffect(() => {
     const fetchRelations = async () => {
@@ -91,13 +108,40 @@ export default function DbConnectionSettings({
   }, []);
 
   React.useEffect(() => {
+    const fetchDestinations = async () => {
+      try {
+        setLoadingDestinations(true);
+        const res = await ApiService.getRecordPullDestinations();
+        setPullDestinations([...res].sort((a, b) => b.ID - a.ID));
+      } catch (err: any) {
+        onToast(err.message ?? 'Error loading Record Pull Destinations', 'error');
+      } finally {
+        setLoadingDestinations(false);
+      }
+    };
+    fetchDestinations();
+  }, []);
+
+  const reloadDestinations = React.useCallback(async () => {
+    try {
+      setLoadingDestinations(true);
+      const res = await ApiService.getRecordPullDestinations();
+      setPullDestinations([...res].sort((a, b) => b.ID - a.ID));
+    } catch (err: any) {
+      onToast(err.message ?? 'Error loading Record Pull Destinations', 'error');
+    } finally {
+      setLoadingDestinations(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
     const fetchSources = async () => {
       try {
         setLoadingSources(true);
         const res = await ApiService.getRecordPullSources();
         setPullSources([...res].sort((a, b) => b.ID - a.ID));
       } catch (err: any) {
-        onToast(err.message ?? 'Error cargando Record Pull Sources', 'error');
+        onToast(err.message ?? 'Error loading Record Pull Sources', 'error');
       } finally {
         setLoadingSources(false);
       }
@@ -111,7 +155,7 @@ export default function DbConnectionSettings({
       const res = await ApiService.getRecordPullGroups();
       setPullGroups([...res].sort((a, b) => b.ID - a.ID));
     } catch (err: any) {
-      onToast(err.message ?? 'Error cargando Record Pull Groups', 'error');
+      onToast(err.message ?? 'Error loading Record Pull Groups', 'error');
     } finally {
       setLoadingGroups(false);
     }
@@ -125,7 +169,7 @@ export default function DbConnectionSettings({
       const res = await ApiService.getRecordPullStations();
       setPullStations([...res].sort((a, b) => b.ID - a.ID));
     } catch (err: any) {
-      onToast(err.message ?? 'Error cargando Record Pull Stations', 'error');
+      onToast(err.message ?? 'Error loading Record Pull Stations', 'error');
     } finally {
       setLoadingStations(false);
     }
@@ -139,7 +183,7 @@ export default function DbConnectionSettings({
       const res = await ApiService.getRecordPullModels();
       setPullModels([...res].sort((a, b) => b.ID - a.ID));
     } catch (err: any) {
-      onToast(err.message ?? 'Error cargando Record Pull Models', 'error');
+      onToast(err.message ?? 'Error loading Record Pull Models', 'error');
     } finally {
       setLoadingModels(false);
     }
@@ -153,7 +197,7 @@ export default function DbConnectionSettings({
       const res = await ApiService.getAgentJobs();
       setAgentJobs([...res].sort((a, b) => a.name.localeCompare(b.name)));
     } catch (err: any) {
-      onToast(err.message ?? 'Error cargando SQL Agent Jobs', 'error');
+      onToast(err.message ?? 'Error loading SQL Agent Jobs', 'error');
     } finally {
       setLoadingJobs(false);
     }
@@ -169,7 +213,7 @@ export default function DbConnectionSettings({
       const res = await ApiService.getUsers();
       setPlantUsers(res);
     } catch (err: any) {
-      onToast(err.message ?? 'Error cargando usuarios', 'error');
+      onToast(err.message ?? 'Error loading users', 'error');
     } finally {
       setLoadingUsers(false);
     }
@@ -189,9 +233,9 @@ export default function DbConnectionSettings({
       setAgentJobs(prev =>
         prev.map(j => j.name === job.name ? { ...j, enabled: nextEnabled } : j)
       );
-      onToast(`Job "${job.name}" ${nextEnabled ? 'habilitado' : 'deshabilitado'} correctamente`, 'success');
+      onToast(`Job "${job.name}" ${nextEnabled ? 'enabled' : 'disabled'} successfully`, 'success');
     } catch (err: any) {
-      onToast(err.message ?? 'Error al cambiar estado del job', 'error');
+      onToast(err.message ?? 'Error changing job status', 'error');
     } finally {
       setTogglingJobName(null);
     }
@@ -231,6 +275,54 @@ export default function DbConnectionSettings({
     }
   };
 
+  function buildSourceFields(src: RecordPullSource): FieldDef[] {
+    return [
+      { label: 'ID',                 value: src.ID,                  type: 'id'      },
+      { label: 'Server',             value: src.Server,              type: 'text'    },
+      { label: 'Database',           value: src.Database,            type: 'text'    },
+      { label: 'Schema',             value: src.Schema,              type: 'text'    },
+      { label: 'Table',              value: src.Table,               type: 'text'    },
+      { label: 'Username',           value: src.Username,            type: 'text'    },
+      { label: 'Is Status',          value: src.IsStatus,            type: 'boolean' },
+      { label: 'Is Name Data',       value: src.IsNameData,          type: 'boolean' },
+      { label: 'Name Data Columns',  value: src.NumNameDataColumns,  type: 'text'    },
+      { label: 'External',           value: src.External,            type: 'boolean' },
+    ];
+  }
+
+  function buildGroupFields(grp: RecordPullGroup): FieldDef[] {
+    return [
+      { label: 'ID',                  value: grp.ID,             type: 'id'        },
+      { label: 'Description',         value: grp.Description,    type: 'text'      },
+      { label: 'Data Functions',      value: grp.DataFunctions,  type: 'text'      },
+      { label: 'Records to pull',     value: grp.NumRecsPull,    type: 'text'      },
+      { label: 'Source ID',           value: grp.SourceID,       type: 'badge'     },
+      { label: 'Destination ID',      value: grp.DestinationID,  type: 'badge'     },
+      { label: 'Enabled',             value: grp.Enabled,        type: 'boolean'   },
+      { label: 'Frequency (sec)',     value: grp.FreqSec,        type: 'text'      },
+      { label: 'Use model',           value: grp.useModel,       type: 'boolean'   },
+      { label: 'Last Rec ID',         value: grp.LastRecID,      type: 'text'      },
+      { label: 'Last run',            value: grp.LastRunTime,    type: 'timestamp' },
+    ];
+  }
+
+  function buildStationFields(st: RecordPullStation): FieldDef[] {
+    return [
+      { label: 'ID',              value: st.ID,                   type: 'id'      },
+      { label: 'Station ID',      value: st.StationID,            type: 'text'    },
+      { label: 'Group ID',        value: st.RecordPullGroupsID,   type: 'badge'   },
+      { label: 'Enabled',         value: st.Enabled,              type: 'boolean' },
+    ];
+  }
+
+  function buildModelFields(mdl: RecordPullModel): FieldDef[] {
+    return [
+      { label: 'ID',              value: mdl.ID,            type: 'id'    },
+      { label: 'Model',           value: mdl.Model,         type: 'text'  },
+      { label: 'Destination ID',  value: mdl.DestinationID, type: 'badge' },
+    ];
+  }
+
   const {
     tempConfig,
     testing,
@@ -261,7 +353,7 @@ export default function DbConnectionSettings({
     { id: 'relations',    label: 'Relations',    icon: <ArrowLeftRight className="w-5 h-5" /> },
     { id: 'record-pulls', label: 'Record Pulls', icon: <Link2 className="w-5 h-5" /> },
     { id: 'sql-jobs',     label: 'SQL Jobs',     icon: <BriefcaseBusiness className="w-5 h-5" /> },
-    { id: 'users',        label: 'Usuarios',     icon: <Users className="w-5 h-5" /> },
+    { id: 'users',        label: 'Users',        icon: <Users className="w-5 h-5" /> },
   ];
 
   const sectionTitles: Record<SectionId, string> = {
@@ -270,7 +362,7 @@ export default function DbConnectionSettings({
     relations:     'Relation Mappings',
     'record-pulls':'Record Pull Sources',
     'sql-jobs':    'SQL Agent Jobs',
-    users:         'Usuarios por Planta',
+    users:         'Users by Plant',
   };
 
   return (
@@ -585,6 +677,35 @@ export default function DbConnectionSettings({
                       )}
                     </div>
                   </form>
+
+                  {/* ── Provisioning Card ── */}
+                  {!isLocked && (
+                    <div className="bg-linear-to-br from-slate-900 to-slate-800 dark:from-slate-950 dark:to-slate-900 border border-slate-700/60 rounded-3xl p-6 shadow-xs">
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-start gap-3">
+                          <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center shrink-0">
+                            <Sparkles className="w-4 h-4 text-sky-400" />
+                          </div>
+                          <div>
+                            <span className="font-extrabold text-[13px] block mb-0.5 text-slate-100">
+                              Database Provisioning
+                            </span>
+                            <span className="text-slate-400 text-xs font-semibold leading-relaxed">
+                              Creates a complete new NexTrace database with tables, indexes, stored procedures and functions from the master script.
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowCreateDbModal(true)}
+                          className="bg-sky-600 hover:bg-sky-500 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <Database className="w-3.5 h-3.5" />
+                          Create Database
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </motion.div>
               )}
 
@@ -706,6 +827,82 @@ export default function DbConnectionSettings({
                   transition={{ duration: 0.18 }}
                   className="space-y-6"
                 >
+                  {/* ── Record Pull Destinations ── */}
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-xs">
+                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
+                      <div className="flex items-center gap-2">
+                        <MapPin className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+                        <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 uppercase tracking-wide">
+                          Record Pull Destinations
+                        </h2>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowDestinationWizard(true)}
+                        className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Link destination
+                      </button>
+                    </div>
+
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Destination tables where NexTrace writes extracted records. Each destination is referenced from a <strong>Record Pull Group</strong> or <strong>Record Pull Model</strong> via <code className="text-sky-600 dark:text-sky-400 text-[10px] font-mono">DestinationID</code>.
+                    </p>
+
+                    {loadingDestinations ? (
+                      <div className="flex items-center gap-2 text-slate-400 text-xs font-semibold py-4">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Loading configured destinations…
+                      </div>
+                    ) : pullDestinations.length > 0 ? (
+                      <>
+                        <div className="space-y-2.5">
+                          {(showAllDestinations ? pullDestinations : pullDestinations.slice(0, 3)).map(dst => (
+                            <div
+                              key={dst.ID}
+                              className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] gap-4"
+                            >
+                              <div className="flex items-start gap-3 min-w-0">
+                                <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/40 flex items-center justify-center shrink-0">
+                                  <MapPin className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                                    {dst.Database}
+                                    <span className="ml-2 font-mono text-[10px] text-slate-400">
+                                      {dst.Schema}.{dst.Table}
+                                    </span>
+                                  </p>
+                                  <p className="text-[10px] text-slate-400 font-semibold mt-0.5 font-mono truncate">
+                                    {dst.Server}
+                                  </p>
+                                </div>
+                              </div>
+                              <span className="text-[10px] font-bold text-slate-400 bg-slate-50 dark:bg-slate-700/40 px-2.5 py-1 rounded-full border border-slate-200 dark:border-slate-700 shrink-0 font-mono">
+                                ID {dst.ID}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                        {pullDestinations.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllDestinations(v => !v)}
+                            className="w-full text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 py-2 transition-colors cursor-pointer"
+                          >
+                            {showAllDestinations ? 'Show less' : `Show all (${pullDestinations.length})`}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <div className="text-[10px] font-bold text-slate-400 italic p-6 bg-slate-50/40 dark:bg-slate-950/20 border border-slate-200 dark:border-slate-800 rounded-2xl border-dashed text-center">
+                        No destinations configured. Use <strong>Link destination</strong> to add the first one.
+                      </div>
+                    )}
+                  </div>
+
+                  {/* ── Record Pull Sources ── */}
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 md:p-8 space-y-6 shadow-xs">
                     <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
                       <div className="flex items-center gap-2">
@@ -720,24 +917,28 @@ export default function DbConnectionSettings({
                         className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
-                        Vincular base de datos
+                        Link database
                       </button>
                     </div>
 
                     <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Fuentes de datos externas desde las que NexTrace extrae registros. Cada fuente apunta a una tabla en un servidor remoto y define la estructura de columnas <strong>NAME / Data</strong> para la ingesta.
+                      External data sources NexTrace pulls records from. Each source points to a table on a remote server and defines the <strong>NAME / Data</strong> column structure for ingestion.
                     </p>
 
                     {loadingSources ? (
                       <div className="flex items-center gap-2 text-slate-400 text-xs font-semibold py-4">
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Cargando fuentes configuradas…
+                        Loading configured sources…
                       </div>
                     ) : pullSources.length > 0 ? (
                       <>
                         <div className="space-y-2.5">
                           {(showAllSources ? pullSources : pullSources.slice(0, 3)).map(src => (
-                            <div key={src.ID} className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 transition-all duration-200 gap-4">
+                            <div
+                              key={src.ID}
+                              onClick={() => setSelectedPullDetail({ title: `${src.Database} · ${src.Schema}.${src.Table}`, subtitle: 'Record Pull Source', fields: buildSourceFields(src) })}
+                              className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all duration-200 gap-4 cursor-pointer"
+                            >
                               <div className="flex items-start gap-3 min-w-0">
                                 <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/40 flex items-center justify-center shrink-0">
                                   <Database className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -767,7 +968,7 @@ export default function DbConnectionSettings({
                                     ? { color: '#059669', backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }
                                     : { color: '#94A3B8', backgroundColor: '#F8FAFC', borderColor: '#E2E8F0' }}
                                 >
-                                  {src.IsStatus ? 'Activo' : 'Inactivo'}
+                                  {src.IsStatus ? 'Active' : 'Inactive'}
                                 </span>
                               </div>
                             </div>
@@ -779,13 +980,13 @@ export default function DbConnectionSettings({
                             onClick={() => setShowAllSources(v => !v)}
                             className="w-full text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 py-2 transition-colors cursor-pointer"
                           >
-                            {showAllSources ? 'Ver menos' : `Ver todas (${pullSources.length})`}
+                            {showAllSources ? 'Show less' : `Show all (${pullSources.length})`}
                           </button>
                         )}
                       </>
                     ) : (
                       <div className="text-[10px] font-bold text-slate-400 italic p-6 bg-slate-50/40 dark:bg-slate-950/20 border border-slate-200 dark:border-slate-800 rounded-2xl border-dashed text-center">
-                        No hay fuentes de datos configuradas. Usa <strong>Vincular base de datos</strong> para agregar la primera fuente.
+                        No data sources configured. Use <strong>Link database</strong> to add the first source.
                       </div>
                     )}
                   </div>
@@ -806,7 +1007,7 @@ export default function DbConnectionSettings({
                           className="bg-black hover:bg-neutral-900 text-white rounded-xl px-4 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
                         >
                           <BriefcaseBusiness className="w-4 h-4" />
-                          Crear SQL Job
+                          Create SQL Job
                         </button>
                         <button
                           type="button"
@@ -814,25 +1015,29 @@ export default function DbConnectionSettings({
                           className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
                         >
                           <Plus className="w-4 h-4" />
-                          Agregar grupo
+                          Add group
                         </button>
                       </div>
                     </div>
 
                     <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Grupos de extracción que definen qué funciones, cuántos registros y con qué frecuencia se traen datos desde una fuente configurada.
+                      Extraction groups that define which functions, how many records, and how often data is pulled from a configured source.
                     </p>
 
                     {loadingGroups ? (
                       <div className="flex items-center gap-2 text-slate-400 text-xs font-semibold py-4">
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Cargando grupos configurados…
+                        Loading configured groups…
                       </div>
                     ) : pullGroups.length > 0 ? (
                       <>
                         <div className="space-y-2.5">
                           {(showAllGroups ? pullGroups : pullGroups.slice(0, 3)).map(grp => (
-                            <div key={grp.ID} className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 transition-all duration-200 gap-4">
+                            <div
+                              key={grp.ID}
+                              onClick={() => setSelectedPullDetail({ title: grp.Description, subtitle: 'Record Pull Group', fields: buildGroupFields(grp) })}
+                              className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all duration-200 gap-4 cursor-pointer"
+                            >
                               <div className="flex items-start gap-3 min-w-0">
                                 <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40 flex items-center justify-center shrink-0">
                                   <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
@@ -844,7 +1049,7 @@ export default function DbConnectionSettings({
                                   <p className="text-[10px] text-slate-400 font-semibold mt-0.5 font-mono truncate">
                                     DataFunctions: {grp.DataFunctions}
                                     <span className="ml-2">· {grp.NumRecsPull} recs</span>
-                                    <span className="ml-2">· cada {grp.FreqSec}s</span>
+                                    <span className="ml-2">· every {grp.FreqSec}s</span>
                                   </p>
                                 </div>
                               </div>
@@ -858,7 +1063,7 @@ export default function DbConnectionSettings({
                                     ? { color: '#059669', backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }
                                     : { color: '#94A3B8', backgroundColor: '#F8FAFC', borderColor: '#E2E8F0' }}
                                 >
-                                  {grp.Enabled ? 'Activo' : 'Inactivo'}
+                                  {grp.Enabled ? 'Active' : 'Inactive'}
                                 </span>
                               </div>
                             </div>
@@ -870,13 +1075,13 @@ export default function DbConnectionSettings({
                             onClick={() => setShowAllGroups(v => !v)}
                             className="w-full text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 py-2 transition-colors cursor-pointer"
                           >
-                            {showAllGroups ? 'Ver menos' : `Ver todos (${pullGroups.length})`}
+                            {showAllGroups ? 'Show less' : `Show all (${pullGroups.length})`}
                           </button>
                         )}
                       </>
                     ) : (
                       <div className="text-[10px] font-bold text-slate-400 italic p-6 bg-slate-50/40 dark:bg-slate-950/20 border border-slate-200 dark:border-slate-800 rounded-2xl border-dashed text-center">
-                        No hay grupos configurados. Usa <strong>Agregar grupo</strong> para crear el primero.
+                        No groups configured. Use <strong>Add group</strong> to create the first one.
                       </div>
                     )}
                   </div>
@@ -901,24 +1106,32 @@ export default function DbConnectionSettings({
                         </button>
                         <button
                           type="button"
+                          onClick={() => setShowManualPullWizard(true)}
+                          className="bg-sky-600 hover:bg-sky-700 text-white rounded-xl px-4 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Layers className="w-4 h-4" />
+                          Pull Manual
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setShowStationWizard(true)}
                           disabled={pullGroups.length === 0}
                           className="bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
                         >
                           <Plus className="w-4 h-4" />
-                          Agregar estación
+                          Add station
                         </button>
                       </div>
                     </div>
 
                     <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Estaciones vinculadas a un Record Pull Group. Determinan qué StationIDs participan en la extracción de registros definida por el grupo.
+                      Stations linked to a Record Pull Group. They determine which StationIDs participate in the record extraction defined by the group.
                     </p>
 
                     {loadingStations ? (
                       <div className="flex items-center gap-2 text-slate-400 text-xs font-semibold py-4">
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Cargando estaciones configuradas…
+                        Loading configured stations…
                       </div>
                     ) : pullStations.length > 0 ? (
                       <>
@@ -926,7 +1139,11 @@ export default function DbConnectionSettings({
                           {(showAllStations ? pullStations : pullStations.slice(0, 5)).map(st => {
                             const grp = pullGroups.find(g => g.ID === st.RecordPullGroupsID);
                             return (
-                              <div key={st.ID} className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 transition-all duration-200 gap-4">
+                              <div
+                                key={st.ID}
+                                onClick={() => setSelectedPullDetail({ title: st.StationID, subtitle: grp ? `Record Pull Station · ${grp.Description}` : 'Record Pull Station', fields: buildStationFields(st) })}
+                                className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all duration-200 gap-4 cursor-pointer"
+                              >
                                 <div className="flex items-start gap-3 min-w-0">
                                   <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/40 flex items-center justify-center shrink-0">
                                     <MapPin className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -953,7 +1170,7 @@ export default function DbConnectionSettings({
                                         : { color: '#78716C', backgroundColor: '#FAFAF9', borderColor: '#E7E5E4' }
                                     }
                                   >
-                                    {st.Enabled === true ? 'Activo' : st.Enabled === false ? 'Inactivo' : 'NULL'}
+                                    {st.Enabled === true ? 'Active' : st.Enabled === false ? 'Inactive' : 'NULL'}
                                   </span>
                                 </div>
                               </div>
@@ -966,13 +1183,13 @@ export default function DbConnectionSettings({
                             onClick={() => setShowAllStations(v => !v)}
                             className="w-full text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 py-2 transition-colors cursor-pointer"
                           >
-                            {showAllStations ? 'Ver menos' : `Ver todas (${pullStations.length})`}
+                            {showAllStations ? 'Show less' : `Show all (${pullStations.length})`}
                           </button>
                         )}
                       </>
                     ) : (
                       <div className="text-[10px] font-bold text-slate-400 italic p-6 bg-slate-50/40 dark:bg-slate-950/20 border border-slate-200 dark:border-slate-800 rounded-2xl border-dashed text-center">
-                        No hay estaciones registradas. Usa <strong>Agregar estación</strong> para vincular la primera.
+                        No stations registered. Use <strong>Add station</strong> to link the first one.
                       </div>
                     )}
                   </div>
@@ -991,24 +1208,28 @@ export default function DbConnectionSettings({
                         className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
-                        Agregar modelo
+                        Add model
                       </button>
                     </div>
 
                     <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Modelos o subconjuntos de modelo a cargar en la extracción de registros. Cada entrada define un identificador de modelo y su destino asociado.
+                      Models or model subsets to load in the record extraction. Each entry defines a model identifier and its associated destination.
                     </p>
 
                     {loadingModels ? (
                       <div className="flex items-center gap-2 text-slate-400 text-xs font-semibold py-4">
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Cargando modelos configurados…
+                        Loading configured models…
                       </div>
                     ) : pullModels.length > 0 ? (
                       <>
                         <div className="space-y-2.5">
                           {(showAllModels ? pullModels : pullModels.slice(0, 5)).map(mdl => (
-                            <div key={mdl.ID} className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 transition-all duration-200 gap-4">
+                            <div
+                              key={mdl.ID}
+                              onClick={() => setSelectedPullDetail({ title: mdl.Model, subtitle: 'Record Pull Model', fields: buildModelFields(mdl) })}
+                              className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all duration-200 gap-4 cursor-pointer"
+                            >
                               <div className="flex items-start gap-3 min-w-0">
                                 <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/40 flex items-center justify-center shrink-0">
                                   <Cpu className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -1034,13 +1255,13 @@ export default function DbConnectionSettings({
                             onClick={() => setShowAllModels(v => !v)}
                             className="w-full text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 py-2 transition-colors cursor-pointer"
                           >
-                            {showAllModels ? 'Ver menos' : `Ver todos (${pullModels.length})`}
+                            {showAllModels ? 'Show less' : `Show all (${pullModels.length})`}
                           </button>
                         )}
                       </>
                     ) : (
                       <div className="text-[10px] font-bold text-slate-400 italic p-6 bg-slate-50/40 dark:bg-slate-950/20 border border-slate-200 dark:border-slate-800 rounded-2xl border-dashed text-center">
-                        No hay modelos registrados. Usa <strong>Agregar modelo</strong> para configurar el primero.
+                        No models registered. Use <strong>Add model</strong> to configure the first one.
                       </div>
                     )}
                   </div>
@@ -1071,13 +1292,13 @@ export default function DbConnectionSettings({
                         className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
-                        Crear SQL Job
+                        Create SQL Job
                       </button>
                     </div>
 
                     <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Jobs de SQL Server Agent registrados en <span className="font-mono font-bold text-slate-700 dark:text-slate-300">msdb.dbo.sysjobs</span>.
-                      Usa el toggle para habilitar o deshabilitar cada job directamente en el servidor.
+                      SQL Server Agent jobs registered in <span className="font-mono font-bold text-slate-700 dark:text-slate-300">msdb.dbo.sysjobs</span>.
+                      Use the toggle to enable or disable each job directly on the server.
                     </p>
 
                     <div className="relative">
@@ -1086,7 +1307,7 @@ export default function DbConnectionSettings({
                         type="text"
                         value={jobSearch}
                         onChange={e => setJobSearch(e.target.value)}
-                        placeholder="Buscar por nombre de job..."
+                        placeholder="Search by job name..."
                         className="w-full pl-9 pr-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-500 transition-all"
                       />
                     </div>
@@ -1094,7 +1315,7 @@ export default function DbConnectionSettings({
                     {loadingJobs ? (
                       <div className="flex items-center gap-2 text-slate-400 text-xs font-semibold py-4">
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        Cargando SQL Agent Jobs…
+                        Loading SQL Agent Jobs…
                       </div>
                     ) : (() => {
                       const filtered = agentJobs.filter(j =>
@@ -1116,7 +1337,7 @@ export default function DbConnectionSettings({
                                     {job.name}
                                   </p>
                                   <p className="text-[10px] text-slate-400 font-semibold mt-0.5 truncate">
-                                    {job.description || <span className="italic">Sin descripción</span>}
+                                    {job.description || <span className="italic">No description</span>}
                                     <span className="ml-2 font-mono">· {job.date_modified}</span>
                                   </p>
                                 </div>
@@ -1160,8 +1381,8 @@ export default function DbConnectionSettings({
                       ) : (
                         <div className="text-[10px] font-bold text-slate-400 italic p-6 bg-slate-50/40 dark:bg-slate-950/20 border border-slate-200 dark:border-slate-800 rounded-2xl border-dashed text-center">
                           {jobSearch
-                            ? `No se encontraron jobs con "${jobSearch}".`
-                            : 'No hay SQL Agent Jobs registrados en msdb. Usa Crear SQL Job para agregar el primero.'}
+                            ? `No jobs found matching "${jobSearch}".`
+                            : 'No SQL Agent Jobs registered in msdb. Use Create SQL Job to add the first one.'}
                         </div>
                       );
                     })()}
@@ -1184,7 +1405,7 @@ export default function DbConnectionSettings({
                       <div className="flex items-center gap-2">
                         <Users className="w-5 h-5 text-sky-600 dark:text-sky-400" />
                         <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 uppercase tracking-wide">
-                          Usuarios por Planta
+                          Users by Plant
                         </h2>
                         <span className="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full">
                           {plantUsers.length}
@@ -1196,7 +1417,7 @@ export default function DbConnectionSettings({
                         className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
                       >
                         <UserPlus className="w-4 h-4" />
-                        Crear Usuario
+                        Create User
                       </button>
                     </div>
 
@@ -1206,7 +1427,7 @@ export default function DbConnectionSettings({
                       </div>
                     ) : plantUsers.length === 0 ? (
                       <div className="text-[10px] font-bold text-slate-400 italic p-6 bg-slate-50/40 dark:bg-slate-950/20 border border-slate-200 dark:border-slate-800 rounded-2xl border-dashed text-center">
-                        No hay usuarios registrados. Usa "Crear Usuario" para agregar el primero.
+                        No users registered. Use "Create User" to add the first one.
                       </div>
                     ) : (
                       <div className="space-y-2">
@@ -1244,9 +1465,9 @@ export default function DbConnectionSettings({
                                   try {
                                     await ApiService.deleteUser(u.id);
                                     setPlantUsers(prev => prev.filter(x => x.id !== u.id));
-                                    onToast('Usuario eliminado', 'success');
+                                    onToast('User deleted', 'success');
                                   } catch (err: any) {
-                                    onToast(err.message ?? 'Error al eliminar', 'error');
+                                    onToast(err.message ?? 'Error deleting', 'error');
                                   }
                                 }}
                                 className="w-7 h-7 rounded-lg flex items-center justify-center text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors cursor-pointer"
@@ -1276,8 +1497,18 @@ export default function DbConnectionSettings({
             onSuccess={(user) => {
               setPlantUsers(prev => [...prev, user]);
               setShowCreateUser(false);
-              onToast(`Usuario "${user.full_name}" creado correctamente`, 'success');
+              onToast(`User "${user.full_name}" created successfully`, 'success');
             }}
+            onToast={onToast}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showDestinationWizard && (
+          <CreateRecordPullDestinationWizardModal
+            onClose={() => setShowDestinationWizard(false)}
+            onSuccess={() => { setShowDestinationWizard(false); reloadDestinations(); }}
             onToast={onToast}
           />
         )}
@@ -1301,6 +1532,7 @@ export default function DbConnectionSettings({
         {showGroupWizard && (
           <CreateRecordPullGroupWizardModal
             pullSources={pullSources}
+            pullDestinations={pullDestinations}
             onClose={() => setShowGroupWizard(false)}
             onSuccess={() => { setShowGroupWizard(false); reloadGroups(); }}
             onToast={onToast}
@@ -1322,6 +1554,12 @@ export default function DbConnectionSettings({
       <AnimatePresence>
         {showSpTestModal && (
           <SpRecordPullTestModal onClose={() => setShowSpTestModal(false)} />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showManualPullWizard && (
+          <ManualStationPullWizardModal onClose={() => setShowManualPullWizard(false)} />
         )}
       </AnimatePresence>
 
@@ -1355,6 +1593,27 @@ export default function DbConnectionSettings({
           />
         )}
       </AnimatePresence>
+
+      <AnimatePresence>
+        {showCreateDbModal && (
+          <CreateDatabaseModal
+            onClose={() => setShowCreateDbModal(false)}
+            onToast={onToast}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {selectedPullDetail && (
+          <RecordPullDetailModal
+            isOpen={true}
+            onClose={() => setSelectedPullDetail(null)}
+            title={selectedPullDetail.title}
+            subtitle={selectedPullDetail.subtitle}
+            fields={selectedPullDetail.fields}
+          />
+        )}
+      </AnimatePresence>
     </>
   );
 }
@@ -1385,7 +1644,7 @@ function CreateUserModal({ onClose, onSuccess, onToast }: CreateUserModalProps) 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim() || !email.trim() || !position.trim() || !plant.trim()) {
-      onToast('Todos los campos son obligatorios', 'error');
+      onToast('All fields are required', 'error');
       return;
     }
     try {
@@ -1399,7 +1658,7 @@ function CreateUserModal({ onClose, onSuccess, onToast }: CreateUserModalProps) 
       });
       onSuccess(user);
     } catch (err: any) {
-      onToast(err.message ?? 'Error al crear usuario', 'error');
+      onToast(err.message ?? 'Error creating user', 'error');
     } finally {
       setSaving(false);
     }
@@ -1428,8 +1687,8 @@ function CreateUserModal({ onClose, onSuccess, onToast }: CreateUserModalProps) 
               <UserPlus className="w-5 h-5 text-sky-600" />
             </div>
             <div>
-              <h2 className="text-[15px] font-black tracking-tight text-slate-900 dark:text-slate-100">Crear Usuario</h2>
-              <p className="text-[11px] text-slate-400 mt-0.5">Agrega un nuevo usuario a la planta</p>
+              <h2 className="text-[15px] font-black tracking-tight text-slate-900 dark:text-slate-100">Create User</h2>
+              <p className="text-[11px] text-slate-400 mt-0.5">Add a new user to the plant</p>
             </div>
           </div>
           <button
@@ -1456,13 +1715,13 @@ function CreateUserModal({ onClose, onSuccess, onToast }: CreateUserModalProps) 
               )}
             </div>
             <div>
-              <p className="text-[12px] font-semibold text-slate-700 dark:text-slate-300">Foto de perfil</p>
+              <p className="text-[12px] font-semibold text-slate-700 dark:text-slate-300">Profile photo</p>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className="text-[11px] text-sky-600 hover:underline cursor-pointer mt-0.5"
               >
-                Subir desde el equipo
+                Upload from device
               </button>
               <input
                 ref={fileInputRef}
@@ -1476,10 +1735,10 @@ function CreateUserModal({ onClose, onSuccess, onToast }: CreateUserModalProps) 
 
           {/* Fields */}
           {[
-            { label: 'Nombre completo', value: fullName, setter: setFullName, placeholder: 'Ej. Juan García López', type: 'text' },
-            { label: 'Correo electrónico', value: email, setter: setEmail, placeholder: 'usuario@nexteer.com', type: 'email' },
-            { label: 'Puesto', value: position, setter: setPosition, placeholder: 'Ej. Shift Lead, Maintenance...', type: 'text' },
-            { label: 'Planta', value: plant, setter: setPlant, placeholder: 'Ej. Planta Juárez 61', type: 'text' },
+            { label: 'Full name', value: fullName, setter: setFullName, placeholder: 'e.g. Juan García López', type: 'text' },
+            { label: 'Email', value: email, setter: setEmail, placeholder: 'user@nexteer.com', type: 'email' },
+            { label: 'Position', value: position, setter: setPosition, placeholder: 'e.g. Shift Lead, Maintenance...', type: 'text' },
+            { label: 'Plant', value: plant, setter: setPlant, placeholder: 'e.g. Juárez Plant 61', type: 'text' },
           ].map(({ label, value, setter, placeholder, type }) => (
             <div key={label}>
               <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 block mb-1.5">
@@ -1502,7 +1761,7 @@ function CreateUserModal({ onClose, onSuccess, onToast }: CreateUserModalProps) 
               onClick={onClose}
               className="flex-1 bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-4 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
             >
-              Cancelar
+              Cancel
             </button>
             <button
               type="submit"
@@ -1510,7 +1769,7 @@ function CreateUserModal({ onClose, onSuccess, onToast }: CreateUserModalProps) 
               className="flex-1 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-4 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-60"
             >
               {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
-              Crear
+              Create
             </button>
           </div>
         </form>
@@ -1553,12 +1812,12 @@ function ToggleConfirmPopup({ job, nextEnabled, onConfirm, onCancel }: ToggleCon
 
         <div>
           <h3 className="text-sm font-black text-slate-900 dark:text-slate-100">
-            {nextEnabled ? 'Habilitar job' : 'Deshabilitar job'}
+            {nextEnabled ? 'Enable job' : 'Disable job'}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-            ¿Confirmas que deseas <strong>{nextEnabled ? 'habilitar' : 'deshabilitar'}</strong> el job{' '}
+            Are you sure you want to <strong>{nextEnabled ? 'enable' : 'disable'}</strong> job{' '}
             <span className="font-mono font-bold text-slate-700 dark:text-slate-300">"{job.name}"</span>?{' '}
-            Esto ejecutará <span className="font-mono">msdb.dbo.sp_update_job</span> en SQL Server.
+            This will run <span className="font-mono">msdb.dbo.sp_update_job</span> on SQL Server.
           </p>
         </div>
 
@@ -1568,7 +1827,7 @@ function ToggleConfirmPopup({ job, nextEnabled, onConfirm, onCancel }: ToggleCon
             onClick={onCancel}
             className="flex-1 bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-4 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
           >
-            Cancelar
+            Cancel
           </button>
           <button
             type="button"
@@ -1579,7 +1838,7 @@ function ToggleConfirmPopup({ job, nextEnabled, onConfirm, onCancel }: ToggleCon
                 : 'bg-rose-600 hover:bg-rose-700'
             }`}
           >
-            Confirmar
+            Confirm
           </button>
         </div>
       </motion.div>
@@ -1587,3 +1846,363 @@ function ToggleConfirmPopup({ job, nextEnabled, onConfirm, onCancel }: ToggleCon
   );
 }
 
+// ── CreateDatabaseModal ────────────────────────────────────────────────────────
+
+interface CreateDatabaseModalProps {
+  onClose: () => void;
+  onToast: (msg: string, type: ToastType) => void;
+}
+
+type DbPhase = 'form' | 'running' | 'done';
+
+interface DbProgressEvent {
+  step: string;
+  msg: string;
+  progress: number;
+  error?: boolean;
+  done?: boolean;
+}
+
+const DB_STEPS: { key: string; label: string; icon: React.ReactNode }[] = [
+  { key: 'init',     label: 'Warming up engines',        icon: <Flame className="w-4 h-4" /> },
+  { key: 'reading',  label: 'Reading SQL script',        icon: <FileText className="w-4 h-4" /> },
+  { key: 'replacing',label: 'Generating scripts',        icon: <Code2 className="w-4 h-4" /> },
+  { key: 'parsed',   label: 'Scripts ready',             icon: <Code2 className="w-4 h-4" /> },
+  { key: 'db',       label: 'Creating database',         icon: <Database className="w-4 h-4" /> },
+  { key: 'table',    label: 'Creating tables',           icon: <Table2 className="w-4 h-4" /> },
+  { key: 'index',    label: 'Creating indexes',          icon: <Search className="w-4 h-4" /> },
+  { key: 'coffee',   label: 'Coffee break',              icon: <Coffee className="w-4 h-4" /> },
+  { key: 'sp',       label: 'Creating stored procedures',icon: <Code2 className="w-4 h-4" /> },
+  { key: 'fn',       label: 'Creating functions',        icon: <Cpu className="w-4 h-4" /> },
+  { key: 'other',    label: 'Running configuration',     icon: <Server className="w-4 h-4" /> },
+  { key: 'done',     label: 'Confirmation',              icon: <CheckCircle2 className="w-4 h-4" /> },
+];
+
+function CreateDatabaseModal({ onClose, onToast }: CreateDatabaseModalProps) {
+  const { getAccessToken } = useAuth();
+  const [dbName, setDbName] = React.useState('');
+  const [phase, setPhase] = React.useState<DbPhase>('form');
+  const [progress, setProgress] = React.useState(0);
+  const [activeStepKey, setActiveStepKey] = React.useState('');
+  const [activeMsg, setActiveMsg] = React.useState('');
+  const [visitedKeys, setVisitedKeys] = React.useState<string[]>([]);
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const abortRef = React.useRef<AbortController | null>(null);
+
+  const handleCreate = async () => {
+    const name = dbName.trim();
+    if (!name) return;
+    setPhase('running');
+    setProgress(0);
+    setVisitedKeys([]);
+    setErrorMsg(null);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const token = await getAccessToken();
+      const response = await fetch('/api/v1/config/create-database', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ db_name: name }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        setErrorMsg(err.detail ?? `HTTP ${response.status}`);
+        setPhase('done');
+        return;
+      }
+
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            const ev: DbProgressEvent = JSON.parse(line.slice(6));
+            setProgress(ev.progress);
+            setActiveStepKey(ev.step);
+            setActiveMsg(ev.msg);
+            setVisitedKeys(prev =>
+              prev.includes(ev.step) ? prev : [...prev, ev.step]
+            );
+            if (ev.error) {
+              setErrorMsg(ev.msg);
+              setPhase('done');
+              return;
+            }
+            if (ev.done) {
+              setPhase('done');
+              return;
+            }
+          } catch { /* skip malformed */ }
+        }
+      }
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') {
+        setErrorMsg(e.message ?? 'Unknown error');
+        setPhase('done');
+      }
+    }
+  };
+
+  const handleClose = () => {
+    abortRef.current?.abort();
+    onClose();
+  };
+
+  const isCoffeeActive = activeStepKey === 'coffee';
+  const isSuccess = phase === 'done' && !errorMsg;
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+      onClick={e => e.target === e.currentTarget && phase !== 'running' && handleClose()}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 16 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 16 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+        className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-md overflow-hidden"
+        onClick={e => e.stopPropagation()}
+      >
+        {/* Progress bar */}
+        <div className="h-1 bg-slate-100 dark:bg-slate-800 w-full overflow-hidden">
+          <motion.div
+            className="h-full bg-sky-500"
+            animate={{ width: `${progress}%` }}
+            transition={{ ease: 'easeOut', duration: 0.4 }}
+          />
+        </div>
+
+        {/* Header */}
+        <div className="flex items-center justify-between px-7 pt-6 pb-5 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-sky-50 dark:bg-sky-900/20 border border-sky-100 dark:border-sky-800/40 flex items-center justify-center">
+              <Database className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+            </div>
+            <div>
+              <h2 className="text-[15px] font-black tracking-tight text-slate-900 dark:text-slate-100">
+                New Database
+              </h2>
+              <p className="text-[11px] text-slate-400 mt-0.5 font-semibold">
+                {phase === 'form' && 'Provisioning from master script'}
+                {phase === 'running' && (isCoffeeActive ? 'Taking a break...' : activeMsg || 'Running...')}
+                {phase === 'done' && (isSuccess ? `"${dbName}" ready` : 'Error during provisioning')}
+              </p>
+            </div>
+          </div>
+          {phase !== 'running' && (
+            <button
+              type="button"
+              onClick={handleClose}
+              className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Body */}
+        <AnimatePresence mode="wait">
+
+          {/* ── FORM ── */}
+          {phase === 'form' && (
+            <motion.div
+              key="form"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              className="px-7 py-6 space-y-5"
+            >
+              <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 rounded-2xl p-4 flex items-start gap-3">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <p className="text-[11px] text-amber-800 dark:text-amber-300 font-semibold leading-relaxed">
+                  This process runs the full NexTrace master script against the configured SQL server. Make sure you have an active connection before continuing.
+                </p>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 block mb-1.5">
+                  Database name
+                </label>
+                <input
+                  type="text"
+                  value={dbName}
+                  onChange={e => setDbName(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && dbName.trim() && handleCreate()}
+                  placeholder="e.g. NexTrace_Plant_MTY"
+                  className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 text-xs font-semibold font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-300 dark:placeholder:text-slate-600 focus:outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500/30 transition-colors"
+                  autoFocus
+                />
+                <p className="text-[10px] text-slate-400 mt-1.5 font-semibold">
+                  Will replace <span className="font-mono text-slate-600 dark:text-slate-400">NexTrace_CD6</span> throughout the master script.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="flex-1 bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-4 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!dbName.trim()}
+                  onClick={handleCreate}
+                  className="flex-1 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-full px-4 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Start creation
+                </button>
+              </div>
+            </motion.div>
+          )}
+
+          {/* ── RUNNING ── */}
+          {phase === 'running' && (
+            <motion.div
+              key="running"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="px-7 py-6"
+            >
+              {/* Coffee break special */}
+              <AnimatePresence>
+                {isCoffeeActive && (
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.9 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={{ opacity: 0, scale: 0.9 }}
+                    className="text-center py-4 mb-5"
+                  >
+                    <div className="text-5xl mb-3">☕</div>
+                    <p className="text-sm font-extrabold text-slate-800 dark:text-slate-100">Coffee break</p>
+                    <p className="text-[11px] text-slate-400 mt-1 font-semibold">The server is working hard...</p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Steps list */}
+              <div className="space-y-1.5">
+                {DB_STEPS.map(s => {
+                  const isVisited = visitedKeys.includes(s.key);
+                  const isCurrent = s.key === activeStepKey;
+                  if (!isVisited && !isCurrent) return null;
+
+                  return (
+                    <motion.div
+                      key={s.key}
+                      initial={{ opacity: 0, x: -12 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+                      className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-colors ${
+                        isCurrent
+                          ? 'bg-sky-50 dark:bg-sky-950/30 border border-sky-200/60 dark:border-sky-800/40'
+                          : 'bg-slate-50/60 dark:bg-slate-800/30'
+                      }`}
+                    >
+                      <div className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+                        isCurrent
+                          ? 'bg-sky-500 text-white'
+                          : 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400'
+                      }`}>
+                        {isCurrent
+                          ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          : <CheckCircle2 className="w-3.5 h-3.5" />
+                        }
+                      </div>
+                      <span className={`text-xs font-bold ${
+                        isCurrent
+                          ? 'text-sky-700 dark:text-sky-300'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}>
+                        {s.label}
+                      </span>
+                      {isCurrent && (
+                        <span className="ml-auto text-[10px] font-bold text-sky-500 tabular-nums">
+                          {progress}%
+                        </span>
+                      )}
+                    </motion.div>
+                  );
+                })}
+              </div>
+
+              <p className="text-[10px] text-slate-400 font-semibold text-center mt-4">
+                This process can take several minutes. Do not close this window.
+              </p>
+            </motion.div>
+          )}
+
+          {/* ── DONE ── */}
+          {phase === 'done' && (
+            <motion.div
+              key="done"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              className="px-7 py-8 flex flex-col items-center text-center gap-4"
+            >
+              <motion.div
+                initial={{ scale: 0.5, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ type: 'spring', stiffness: 400, damping: 22, delay: 0.1 }}
+                className={`w-16 h-16 rounded-2xl flex items-center justify-center ${
+                  isSuccess
+                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200/60 dark:border-emerald-800/40'
+                    : 'bg-rose-50 dark:bg-rose-950/30 border border-rose-200/60 dark:border-rose-800/40'
+                }`}
+              >
+                {isSuccess
+                  ? <CheckCircle2 className="w-8 h-8 text-emerald-500" />
+                  : <AlertCircle className="w-8 h-8 text-rose-500" />
+                }
+              </motion.div>
+
+              <div>
+                <h3 className="text-[15px] font-black text-slate-900 dark:text-slate-100 mb-1">
+                  {isSuccess ? 'Database created' : 'Error in process'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold leading-relaxed max-w-xs">
+                  {isSuccess
+                    ? `"${dbName}" was provisioned successfully on the SQL Server.`
+                    : errorMsg
+                  }
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleClose}
+                className={`px-8 py-2.5 text-xs font-bold rounded-full transition-all active:scale-95 shadow-md cursor-pointer text-white mt-2 ${
+                  isSuccess ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-[#0B192C] hover:bg-slate-800'
+                }`}
+              >
+                {isSuccess ? 'Great, close' : 'Close'}
+              </button>
+            </motion.div>
+          )}
+
+        </AnimatePresence>
+      </motion.div>
+    </motion.div>
+  );
+}

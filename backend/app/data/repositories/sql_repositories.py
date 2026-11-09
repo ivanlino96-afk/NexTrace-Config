@@ -2,17 +2,19 @@ import json
 import os
 from typing import List, Optional
 from sqlalchemy.orm import Session
-from sqlalchemy import select, delete
-from ...domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord
+from sqlalchemy import select, delete, update
+from ...domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponent, GroupComponentsResult
 from ...domain.repositories import (
     ICellRepository,
     IAssemblyRepository,
     IGroupRepository,
     IOperationRepository,
     IDbConfigRepository,
-    ITraceRepository
+    ITraceRepository,
+    IGroupComponentsRepository,
+    IDashboardKpiRepository,
 )
-from ..models import ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, ta_trace_buffer
+from ..models import ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, ta_buffer_table, ta_line_operation_map
 from ..database import db_manager
 
 CONFIG_FILE = "db_config.json"
@@ -145,6 +147,59 @@ class GroupRepositoryImpl(IGroupRepository):
             )
         return None
 
+    def update_op(self, group_id: int, new_op: int) -> None:
+        self.session.execute(
+            update(ta_line_group).where(ta_line_group.c.id == group_id).values(OP=new_op)
+        )
+        self.session.execute(
+            update(ta_line_operation).where(ta_line_operation.c.id_GROUP == group_id).values(StationOP=new_op)
+        )
+        self.session.commit()
+
+
+class GroupComponentsRepositoryImpl(IGroupComponentsRepository):
+    def __init__(self, session: Session):
+        self.session = session
+
+    def _lookup(self, codes: List[str]) -> List[GroupComponent]:
+        if not codes:
+            return []
+        rows = self.session.execute(
+            select(ta_assembly_def.c.Name, ta_assembly_def.c.Description)
+            .where(ta_assembly_def.c.Name.in_(codes))
+            .with_hint(ta_assembly_def, 'WITH (NOLOCK)', 'mssql')
+        ).all()
+        description_by_name = {row.Name: row.Description for row in rows}
+        return [GroupComponent(Name=code, Description=description_by_name.get(code)) for code in codes]
+
+    def get_group_components(self, group_id: int) -> GroupComponentsResult:
+        type_codes = self.session.execute(
+            select(ta_line_operation_map.c.TYPE)
+            .distinct()
+            .where(
+                ta_line_operation_map.c.id_GROUP == group_id,
+                ta_line_operation_map.c.TYPE.isnot(None),
+                ta_line_operation_map.c.TYPE != ''
+            )
+            .with_hint(ta_line_operation_map, 'WITH (NOLOCK)', 'mssql')
+        ).scalars().all()
+
+        assembly_codes = self.session.execute(
+            select(ta_line_operation_map.c.AssemblyName)
+            .distinct()
+            .where(
+                ta_line_operation_map.c.id_GROUP == group_id,
+                ta_line_operation_map.c.AssemblyName.isnot(None),
+                ta_line_operation_map.c.AssemblyName != ''
+            )
+            .with_hint(ta_line_operation_map, 'WITH (NOLOCK)', 'mssql')
+        ).scalars().all()
+
+        return GroupComponentsResult(
+            lot_components=self._lookup(type_codes),
+            assembled_components=self._lookup(assembly_codes)
+        )
+
 
 class OperationRepositoryImpl(IOperationRepository):
     def __init__(self, session: Session):
@@ -208,6 +263,29 @@ class OperationRepositoryImpl(IOperationRepository):
                 DoNotMove=row.DoNotMove
             )
         return None
+
+    def update_fields(self, id: int, station_name: str, station_id: str) -> LineOperation:
+        self.session.execute(
+            update(ta_line_operation)
+            .where(ta_line_operation.c.ID == id)
+            .values(StationName=station_name, StationID=station_id)
+        )
+        self.session.commit()
+        row = self.session.execute(
+            select(ta_line_operation).where(ta_line_operation.c.ID == id).with_hint(ta_line_operation, 'WITH (NOLOCK)', 'mssql')
+        ).first()
+        return LineOperation(
+            ID=row.ID,
+            id_GROUP=row.id_GROUP,
+            StationOP=row.StationOP,
+            StationID=row.StationID,
+            StationName=row.StationName,
+            Deleted=row.Deleted,
+            Complex_FTQ=row.Complex_FTQ,
+            FTQ_DATA_Result=row.FTQ_DATA_Result,
+            FTQ_DATA_UTT=row.FTQ_DATA_UTT,
+            DoNotMove=row.DoNotMove
+        )
 
 
 class DbConfigRepositoryImpl(IDbConfigRepository):
@@ -295,22 +373,48 @@ class TraceRepositoryImpl(ITraceRepository):
     def __init__(self, session: Session):
         self.session = session
 
-    def get_buffer_records(self) -> List[dict]:
+    def get_buffer_records(self, top: int = 200) -> List[dict]:
         result = self.session.execute(
-            select(ta_trace_buffer)
-            .order_by(ta_trace_buffer.c.Timestamp.desc())
-            .with_hint(ta_trace_buffer, 'WITH (NOLOCK)', 'mssql')
+            select(
+                ta_buffer_table.c.ID,
+                ta_buffer_table.c.Timestamp,
+                ta_buffer_table.c.StationOP,
+                ta_buffer_table.c.StationID,
+                ta_buffer_table.c.Serial,
+                ta_buffer_table.c.PROCESSING_ERROR,
+                ta_buffer_table.c.ERROR_MESSAGE,
+            )
+            .order_by(ta_buffer_table.c.ID.desc())
+            .limit(top)
+            .with_hint(ta_buffer_table, 'WITH (NOLOCK)', 'mssql')
         ).all()
 
         return [
             {
-                'id': row.id,
-                'StationID': row.StationID,
+                'ID': row.ID,
+                'Timestamp': row.Timestamp.isoformat() if row.Timestamp else None,
                 'StationOP': row.StationOP,
+                'StationID': row.StationID,
                 'Serial': row.Serial,
-                'Error_Code': row.Error_Code,
-                'Error_Message': row.Error_Message,
-                'Timestamp': row.Timestamp.isoformat() if row.Timestamp else None
+                'PROCESSING_ERROR': row.PROCESSING_ERROR,
+                'ERROR_MESSAGE': row.ERROR_MESSAGE
             }
             for row in result
         ]
+
+
+class DashboardKpiRepositoryImpl(IDashboardKpiRepository):
+    def get_and_store_snapshot(
+        self,
+        db_name: str,
+        cells_count: int,
+        groups_count: int,
+        machines_count: int,
+        active_pct: float,
+        mapped_pct: float,
+    ) -> dict:
+        return db_manager.get_dashboard_kpi_snapshot(
+            db_name, cells_count, groups_count, machines_count, active_pct, mapped_pct
+        )
+
+

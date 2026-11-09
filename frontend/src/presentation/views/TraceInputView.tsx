@@ -170,7 +170,7 @@ function Step2({
               <div>
                 <SectionLabel color="#64748B">Lookup Information</SectionLabel>
                 <div className="grid grid-cols-2 gap-3 mt-2">
-                  <Field label="Función" value={row.funcion} onChange={v => onUpdate(row.id, { funcion: v })} placeholder="e.g. Business" />
+                  <Field label="Function" value={row.funcion} onChange={v => onUpdate(row.id, { funcion: v })} placeholder="e.g. Business" />
                   <Field label="Station BRO" value={row.stationBRO} onChange={v => onUpdate(row.id, { stationBRO: v })} placeholder="e.g. S00031940" />
                   <Field label="Station Classifier" value={row.stationClassifier} onChange={v => onUpdate(row.id, { stationClassifier: v })} placeholder="e.g. S400002130" />
                   <Field label="Station LSIG" value={row.stationLSIG} onChange={v => onUpdate(row.id, { stationLSIG: v })} placeholder="e.g. 0489002255" />

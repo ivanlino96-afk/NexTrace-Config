@@ -17,11 +17,11 @@ type Phase = 'input' | 'running' | 'results' | 'error';
 const TIMEOUT_MS = 60_000;
 
 const RUNNING_STATUSES = [
-  { at: 0,  label: 'Conectando con SQL Server…' },
-  { at: 3,  label: 'Ejecutando stored procedure…' },
-  { at: 10, label: 'Procesando registros…' },
-  { at: 25, label: 'Aún ejecutando, puede tardar…' },
-  { at: 45, label: 'Finalizando, tiempo agotándose…' },
+  { at: 0,  label: 'Connecting to SQL Server…' },
+  { at: 3,  label: 'Executing stored procedure…' },
+  { at: 10, label: 'Processing records…' },
+  { at: 25, label: 'Still running, this may take a while…' },
+  { at: 45, label: 'Finishing, time running out…' },
 ] as const;
 
 const FIELD_LABELS: Record<string, string> = {
@@ -95,13 +95,13 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
       const aborted = ctrl.signal.aborted;
       const reason  = ctrl.signal.reason as string | undefined;
       if (reason === 'timeout') {
-        setRunError('Tiempo de espera agotado (60s). El SP tardó demasiado. Verifica la conexión o el ID del grupo.');
+        setRunError('Timeout exceeded (60s). The SP took too long. Check the connection or the group ID.');
       } else if (aborted) {
-        setRunError('La ejecución fue cancelada por el usuario.');
+        setRunError('Execution was cancelled by the user.');
       } else if (err instanceof TypeError) {
-        setRunError('No se pudo conectar con el servidor. Verifica que el backend esté activo.');
+        setRunError('Could not connect to the server. Verify that the backend is running.');
       } else {
-        setRunError((err as Error).message ?? 'Error desconocido al ejecutar el SP.');
+        setRunError((err as Error).message ?? 'Unknown error while executing the SP.');
       }
       setPhase('error');
     }
@@ -137,21 +137,21 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
   const progressPct = Math.min(95, (elapsed / 60) * 100);
   const currentStatus = getRunningStatus(elapsed);
 
-  const errorIcon = runError?.includes('60s') || runError?.includes('Tiempo')
+  const errorIcon = runError?.includes('60s') || runError?.includes('Timeout')
     ? <Clock className="w-8 h-8 text-rose-500" />
-    : runError?.includes('conectar') || runError?.includes('servidor')
+    : runError?.includes('connect') || runError?.includes('server')
       ? <WifiOff className="w-8 h-8 text-rose-500" />
-      : runError?.includes('cancelada')
+      : runError?.includes('cancelled')
         ? <AlertTriangle className="w-8 h-8 text-amber-500" />
         : <XCircle className="w-8 h-8 text-rose-500" />;
 
-  const errorTitle = runError?.includes('60s') || runError?.includes('Tiempo')
-    ? 'Tiempo de espera agotado'
-    : runError?.includes('cancelada')
-      ? 'Ejecución cancelada'
-      : runError?.includes('conectar')
-        ? 'Sin conexión al servidor'
-        : 'Error al ejecutar el SP';
+  const errorTitle = runError?.includes('60s') || runError?.includes('Timeout')
+    ? 'Timeout exceeded'
+    : runError?.includes('cancelled')
+      ? 'Execution cancelled'
+      : runError?.includes('connect')
+        ? 'No connection to server'
+        : 'Error executing the SP';
 
   return (
     <motion.div
@@ -209,7 +209,7 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
                     @Input_RecordPullGroupsID
-                    <span className="ml-1.5 font-normal normal-case text-slate-400">INT · requerido</span>
+                    <span className="ml-1.5 font-normal normal-case text-slate-400">INT · required</span>
                   </label>
                   <input
                     type="number"
@@ -217,12 +217,12 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                     value={groupId}
                     onChange={e => setGroupId(e.target.value)}
                     onKeyDown={e => e.key === 'Enter' && canRun && handleRun()}
-                    placeholder="Ej: 3"
+                    placeholder="E.g.: 3"
                     autoFocus
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-xs font-mono font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-300 dark:placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all"
                   />
                   <p className="text-[10px] text-slate-400 font-semibold">
-                    ID de la tabla <span className="font-mono">RecordPullGroups</span> que referencia la configuración a probar.
+                    ID of the <span className="font-mono">RecordPullGroups</span> table referencing the configuration to test.
                   </p>
                 </div>
 
@@ -268,7 +268,7 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                         <div className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 mt-1">
                           <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
                           <p className="text-[10px] font-semibold text-amber-700 dark:text-amber-400 leading-relaxed">
-                            Con <span className="font-mono font-bold">Debug=0</span> el SP ejecutará <span className="font-bold">inserciones reales</span> en la base de datos.
+                            With <span className="font-mono font-bold">Debug=0</span> the SP will perform <span className="font-bold">real inserts</span> in the database.
                           </p>
                         </div>
                       </motion.div>
@@ -280,8 +280,8 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                         exit={{ opacity: 0 }}
                         className="text-[10px] text-slate-400 font-semibold"
                       >
-                        Con <span className="font-mono text-slate-600 dark:text-slate-300">Debug=1</span> el SP muestra los result sets pero{' '}
-                        <span className="font-bold text-slate-600 dark:text-slate-300">no inserta registros</span>.
+                        With <span className="font-mono text-slate-600 dark:text-slate-300">Debug=1</span> the SP shows the result sets but{' '}
+                        <span className="font-bold text-slate-600 dark:text-slate-300">does not insert records</span>.
                       </motion.p>
                     )}
                   </AnimatePresence>
@@ -338,7 +338,7 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                   </div>
                   <div className="flex items-center justify-between text-[10px] font-mono font-bold text-slate-400">
                     <span>{fmtTime(elapsed)}</span>
-                    <span>límite 1:00</span>
+                    <span>limit 1:00</span>
                   </div>
                 </div>
 
@@ -365,7 +365,7 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                         animate={{ opacity: 1 }}
                         className="text-[10px] font-mono text-slate-600 leading-relaxed"
                       >
-                        <span className="text-slate-700">▸</span> Esperando respuesta del servidor…
+                        <span className="text-slate-700">▸</span> Waiting for server response…
                       </motion.p>
                     )}
                     {elapsed >= 10 && (
@@ -374,7 +374,7 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                         animate={{ opacity: 1 }}
                         className="text-[10px] font-mono text-emerald-600 leading-relaxed"
                       >
-                        <span className="text-slate-700">▸</span> Procesando registros…
+                        <span className="text-slate-700">▸</span> Processing records…
                       </motion.p>
                     )}
                     {elapsed >= 50 && (
@@ -383,7 +383,7 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                         animate={{ opacity: 1 }}
                         className="text-[10px] font-mono text-amber-500 leading-relaxed"
                       >
-                        <span className="text-slate-700">▸</span> ⚠ Tiempo casi agotado…
+                        <span className="text-slate-700">▸</span> ⚠ Time almost up…
                       </motion.p>
                     )}
                   </div>
@@ -418,7 +418,7 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                   <p className="text-sm font-black text-slate-900 dark:text-slate-100">{errorTitle}</p>
                   <p className="text-[10px] text-slate-400 font-semibold">
                     Group ID <span className="font-mono text-slate-600 dark:text-slate-300">{groupId}</span>
-                    {' · '}Duración <span className="font-mono text-slate-600 dark:text-slate-300">{fmtTime(elapsed)}</span>
+                    {' · '}Duration <span className="font-mono text-slate-600 dark:text-slate-300">{fmtTime(elapsed)}</span>
                   </p>
                 </div>
 
@@ -464,7 +464,7 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                       : isSuccess === false ? 'text-rose-700 dark:text-rose-300'
                       : 'text-slate-600 dark:text-slate-300'
                     }`}>
-                      {summaryMsg ?? (results.result_sets.length === 0 ? 'SP ejecutado (sin result sets)' : '—')}
+                      {summaryMsg ?? (results.result_sets.length === 0 ? 'SP executed (no result sets)' : '—')}
                     </p>
                     <p className="text-[10px] text-slate-400 font-semibold mt-0.5">
                       Group <span className="font-mono text-slate-600 dark:text-slate-300">{groupId}</span>
@@ -569,13 +569,13 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
               <button type="button" onClick={onClose}
                 className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
               >
-                Cancelar
+                Cancel
               </button>
               <button type="button" onClick={handleRun} disabled={!canRun}
                 className="bg-black hover:bg-neutral-900 disabled:bg-slate-200 dark:disabled:bg-slate-700 disabled:text-slate-400 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
               >
                 <Play className="w-4 h-4" />
-                Ejecutar SP
+                Run SP
               </button>
             </>
           )}
@@ -584,7 +584,7 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
               className="ml-auto bg-rose-600 hover:bg-rose-700 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
             >
               <X className="w-4 h-4" />
-              Cancelar ejecución
+              Cancel execution
             </button>
           )}
           {phase === 'error' && (
@@ -593,13 +593,13 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                 className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
-                Volver al formulario
+                Back to form
               </button>
               <button type="button" onClick={handleRun} disabled={!canRun}
                 className="bg-black hover:bg-neutral-900 disabled:bg-slate-200 dark:disabled:bg-slate-700 disabled:text-slate-400 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
               >
                 <Play className="w-4 h-4" />
-                Reintentar
+                Retry
               </button>
             </>
           )}
@@ -609,12 +609,12 @@ export default function SpRecordPullTestModal({ onClose }: Props) {
                 className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
-                Nueva prueba
+                New test
               </button>
               <button type="button" onClick={onClose}
                 className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
               >
-                Cerrar
+                Close
               </button>
             </>
           )}

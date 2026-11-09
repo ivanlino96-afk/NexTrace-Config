@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Terminal, Loader2, CheckCircle2, XCircle, Database, ChevronDown } from 'lucide-react';
 import { LineCell, LineGroup, LineOperation, DbConfig, SpDebugResult } from '../../domain/entities';
@@ -18,6 +18,7 @@ interface Props {
 
 export default function QuickQueryModal({ cells, groups, operations, dbConfig, onClose, onToast }: Props) {
   const [phase, setPhase] = useState<Phase>('input');
+  const abortRef = useRef<AbortController | null>(null);
   const [selectedCellId, setSelectedCellId] = useState<number | ''>('');
   const [stationMode, setStationMode] = useState<'all' | 'single'>('all');
   const [selectedStation, setSelectedStation] = useState<string>('');
@@ -65,15 +66,21 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
 
   const handleExecute = async () => {
     if (!canExecute) return;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setPhase('executing');
     try {
-      const res = await ApiService.executeQuickQuery({ station_ids: stationIds, database: selectedDb });
+      const res = await ApiService.executeQuickQuery({ station_ids: stationIds, database: selectedDb }, ctrl.signal);
       setResult(res);
       setPhase('success');
-      onToast(`Query ejecutado — ${res.result_sets[0]?.rows?.length ?? 0} registro(s) encontrado(s).`, 'success');
+      onToast(`Query executed — ${res.result_sets[0]?.rows?.length ?? 0} record(s) found.`, 'success');
     } catch (e: unknown) {
-      setErrorMsg(e instanceof Error ? e.message : 'Error desconocido al ejecutar el query.');
+      if ((e as Error).name === 'AbortError') { setPhase('input'); return; }
+      setErrorMsg(e instanceof Error ? e.message : 'Unknown error executing the query.');
       setPhase('error');
+    } finally {
+      abortRef.current = null;
     }
   };
 
@@ -106,7 +113,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
             <div className="flex-1">
               <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 tracking-tight">Quick Query</h2>
               <p className="text-[10px] text-slate-400 font-semibold uppercase tracking-widest mt-0.5">
-                _status_backup · último registro por estación
+                _status_backup · latest record per station
               </p>
             </div>
             {phase !== 'executing' && (
@@ -136,7 +143,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                   {/* Cell selector */}
                   <div className="space-y-1.5">
                     <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                      Celda
+                      Cell
                     </label>
                     <div className="relative">
                       <select
@@ -144,7 +151,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                         onChange={e => handleCellChange(e.target.value === '' ? '' : Number(e.target.value))}
                         className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 appearance-none pr-8 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all"
                       >
-                        <option value="">Selecciona una celda…</option>
+                        <option value="">Select a cell…</option>
                         {cells.map(c => (
                           <option key={c.ID} value={c.ID}>{c.NAME}</option>
                         ))}
@@ -161,12 +168,12 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                       className="space-y-2"
                     >
                       <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                        Estaciones — {stationsForCell.length} en celda
+                        Stations — {stationsForCell.length} in cell
                       </label>
 
                       {stationsForCell.length === 0 ? (
                         <p className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold px-1">
-                          No hay estaciones activas registradas en esta celda.
+                          No active stations registered in this cell.
                         </p>
                       ) : (
                         <>
@@ -180,7 +187,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                                   : 'bg-slate-50 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700 hover:border-slate-400'
                               }`}
                             >
-                              Todas ({stationsForCell.length})
+                              All ({stationsForCell.length})
                             </button>
                             <button
                               type="button"
@@ -191,7 +198,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                                   : 'bg-slate-50 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700 hover:border-slate-400'
                               }`}
                             >
-                              Una estación
+                              One station
                             </button>
                           </div>
 
@@ -208,7 +215,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                                   onChange={e => setSelectedStation(e.target.value)}
                                   className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 appearance-none pr-8 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all"
                                 >
-                                  <option value="">Selecciona StationID…</option>
+                                  <option value="">Select StationID…</option>
                                   {stationsForCell.map(s => (
                                     <option key={s} value={s}>{s}</option>
                                   ))}
@@ -226,7 +233,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                   <div className="space-y-1.5">
                     <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                       <Database className="w-3 h-3" />
-                      Base de datos destino
+                      Target database
                     </label>
                     {dbList.length > 0 ? (
                       <div className="relative">
@@ -235,7 +242,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                           onChange={e => setSelectedDb(e.target.value)}
                           className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 appearance-none pr-8 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all"
                         >
-                          <option value="">Selecciona base de datos…</option>
+                          <option value="">Select database…</option>
                           {dbList.map(db => (
                             <option key={db} value={db}>{db}</option>
                           ))}
@@ -247,7 +254,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                         type="text"
                         value={selectedDb}
                         onChange={e => setSelectedDb(e.target.value)}
-                        placeholder="Ej: CD6_Jackets"
+                        placeholder="E.g: CD6_Jackets"
                         className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2.5 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500 transition-all placeholder:text-slate-400"
                       />
                     )}
@@ -267,7 +274,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                           <div className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                           <div className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                           <span className="ml-1.5 text-[9px] font-mono text-slate-500 flex-1">
-                            {selectedDb} · _status_backup · {stationIds.length} estacion{stationIds.length !== 1 ? 'es' : ''}
+                            {selectedDb} · _status_backup · {stationIds.length} station{stationIds.length !== 1 ? 's' : ''}
                           </span>
                         </div>
                         <pre className="text-[9px] font-mono text-emerald-400 bg-slate-950 px-4 py-3 overflow-x-auto max-h-44 leading-relaxed whitespace-pre">
@@ -299,10 +306,10 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
 
                   <div className="text-center space-y-1">
                     <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      Ejecutando Quick Query…
+                      Running Quick Query…
                     </p>
                     <p className="text-[10px] text-slate-400 font-semibold">
-                      Consultando{' '}
+                      Querying{' '}
                       <span className="font-mono text-slate-600 dark:text-slate-300">
                         [{selectedDb}].[dbo].[_status_backup]
                       </span>
@@ -332,7 +339,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                         <span className="text-amber-400">WHERE StationID IN</span>
                         {' ('}
                         <span className="text-slate-400">
-                          {stationIds.length} estacion{stationIds.length !== 1 ? 'es' : ''}
+                          {stationIds.length} station{stationIds.length !== 1 ? 's' : ''}
                         </span>
                         {')'}
                       </p>
@@ -344,6 +351,13 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                       </p>
                     </div>
                   </div>
+                  <button
+                    onClick={() => abortRef.current?.abort()}
+                    className="bg-rose-600 hover:bg-rose-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Stop
+                  </button>
                 </motion.div>
               )}
 
@@ -368,7 +382,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                     </motion.div>
                     <div>
                       <p className="text-sm font-black text-slate-900 dark:text-slate-100">
-                        {resultSet.rows.length} registro{resultSet.rows.length !== 1 ? 's' : ''} encontrado{resultSet.rows.length !== 1 ? 's' : ''}
+                        {resultSet.rows.length} record{resultSet.rows.length !== 1 ? 's' : ''} found
                       </p>
                       <p className="text-[10px] font-mono text-slate-400 mt-0.5">
                         [{selectedDb}].[dbo].[_status_backup]
@@ -381,7 +395,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                       <div className="bg-[#0B192C] px-3 py-1.5 flex items-center gap-1.5">
                         <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                         <span className="text-[9px] font-mono text-slate-500 flex-1">
-                          _status_backup · último registro · WHERE rn = 1
+                          _status_backup · latest record · WHERE rn = 1
                         </span>
                       </div>
                       <div className="overflow-auto max-h-72 bg-slate-950">
@@ -419,7 +433,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                     </div>
                   ) : (
                     <div className="rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/30 px-4 py-3 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
-                      No se encontraron registros para las estaciones seleccionadas.
+                      No records found for the selected stations.
                     </div>
                   )}
                 </motion.div>
@@ -446,10 +460,10 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
 
                   <div className="text-center space-y-1">
                     <p className="text-sm font-black text-slate-900 dark:text-slate-100">
-                      Error al ejecutar el query
+                      Error executing the query
                     </p>
                     <p className="text-[10px] text-slate-400 font-semibold">
-                      Base de datos:{' '}
+                      Database:{' '}
                       <span className="font-mono text-slate-600 dark:text-slate-300">{selectedDb}</span>
                     </p>
                   </div>
@@ -480,7 +494,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                   onClick={onClose}
                   className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md"
                 >
-                  Cancelar
+                  Cancel
                 </button>
                 <button
                   type="button"
@@ -489,7 +503,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                   className="bg-sky-600 hover:bg-sky-700 disabled:bg-slate-200 dark:disabled:bg-slate-700 disabled:text-slate-400 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md disabled:shadow-none disabled:cursor-not-allowed flex items-center gap-1.5"
                 >
                   <Terminal className="w-3.5 h-3.5" />
-                  Ejecutar Query
+                  Run Query
                 </button>
               </>
             )}
@@ -499,7 +513,7 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                 onClick={onClose}
                 className="ml-auto bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md"
               >
-                Cerrar
+                Close
               </button>
             )}
             {phase === 'error' && (
@@ -509,14 +523,14 @@ export default function QuickQueryModal({ cells, groups, operations, dbConfig, o
                   onClick={() => setPhase('input')}
                   className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md"
                 >
-                  Intentar de nuevo
+                  Try again
                 </button>
                 <button
                   type="button"
                   onClick={onClose}
                   className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95"
                 >
-                  Cerrar
+                  Close
                 </button>
               </>
             )}

@@ -1,10 +1,18 @@
-from fastapi import FastAPI
+import traceback
+from fastapi import FastAPI, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from .presentation.api.v1.endpoints import router as api_router
 from .presentation.api.v1.trace_audit_router import router as trace_audit_router
 from .presentation.api.v1.users_router import router as users_router
+from .presentation.api.v1.lookup_router import router as lookup_router
+from .presentation.api.v1.workflow_router import router as workflow_router
+from .presentation.api.v1.nhc_hierarchy_router import router as nhc_hierarchy_router
+from .presentation.api.v1.area_flow_router import router as area_flow_router
 from .data.database import db_manager
 from .data.repositories.sql_repositories import DbConfigRepositoryImpl
+from .core.config import CORS_ORIGINS
+from .core.security import get_current_user
 
 app = FastAPI(
     title="NexTrace Hierarchy Configurator (NHC) API",
@@ -12,19 +20,32 @@ app = FastAPI(
     version="1.0.0"
 )
 
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    tb = traceback.format_exc()
+    print(f"[500] {request.method} {request.url.path}\n{tb}")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": str(exc) or "Internal server error"},
+    )
+
 # Enable CORS for React local development
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # In production, restrict to intranet domain
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Register routes
-app.include_router(api_router, prefix="/api/v1")
-app.include_router(trace_audit_router, prefix="/api/v1/trace-audit")
-app.include_router(users_router, prefix="/api/v1/users")
+# Register routes (protected by Azure AD bearer token)
+app.include_router(api_router, prefix="/api/v1", dependencies=[Depends(get_current_user)])
+app.include_router(trace_audit_router, prefix="/api/v1/trace-audit", dependencies=[Depends(get_current_user)])
+app.include_router(users_router, prefix="/api/v1/users", dependencies=[Depends(get_current_user)])
+app.include_router(lookup_router, prefix="/api/v1/lookup", dependencies=[Depends(get_current_user)])
+app.include_router(workflow_router, prefix="/api/v1/workflow", dependencies=[Depends(get_current_user)])
+app.include_router(nhc_hierarchy_router, prefix="/api/v1/nhc", dependencies=[Depends(get_current_user)])
+app.include_router(area_flow_router, prefix="/api/v1/area-flow", dependencies=[Depends(get_current_user)])
 
 @app.on_event("startup")
 def startup_event():

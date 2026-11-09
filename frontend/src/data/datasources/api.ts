@@ -1,14 +1,17 @@
-import { DbConfig, DashboardMetrics, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, TraceMappingAnalysis, TraceErrorSample, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser } from '../../domain/entities';
+import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse } from '../../domain/entities';
+import { acquireAccessToken } from '../../config/msalInstance';
 
 const API_BASE_URL = '/api/v1';
 
 export class ApiService {
   private static async request<T>(path: string, options?: RequestInit): Promise<T> {
     const url = `${API_BASE_URL}${path}`;
+    const token = await acquireAccessToken();
     const response = await fetch(url, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
         ...(options?.headers || {}),
       },
     });
@@ -17,7 +20,8 @@ export class ApiService {
       let errorMessage = `HTTP error! status: ${response.status}`;
       try {
         const errorData = await response.json();
-        errorMessage = errorData.detail || errorData.message || errorMessage;
+        const rawMsg = errorData.detail || errorData.message;
+        errorMessage = typeof rawMsg === 'string' ? rawMsg : rawMsg ? JSON.stringify(rawMsg) : errorMessage;
       } catch {
         // use default
       }
@@ -35,6 +39,20 @@ export class ApiService {
   // Dashboard Metrics
   static getMetrics(): Promise<DashboardMetrics> {
     return this.request<DashboardMetrics>('/dashboard/metrics');
+  }
+
+  static submitDashboardKpiSnapshot(dbName: string, metrics: DashboardKpiMetrics): Promise<DashboardKpiSnapshotDiff> {
+    return this.request<DashboardKpiSnapshotDiff>('/dashboard/kpi-snapshot', {
+      method: 'POST',
+      body: JSON.stringify({
+        dbName,
+        cellsCount: metrics.cellsCount,
+        groupsCount: metrics.groupsCount,
+        machinesCount: metrics.machinesCount,
+        activePct: metrics.activePct,
+        mappedPct: metrics.mappedPct,
+      }),
+    });
   }
 
   // Cells
@@ -65,6 +83,10 @@ export class ApiService {
         serial_length: assembly.SerialLength
       }),
     });
+  }
+
+  static getGroupComponents(groupId: number): Promise<GroupComponents> {
+    return this.request<GroupComponents>(`/groups/${groupId}/components`);
   }
 
   // Groups
@@ -124,6 +146,16 @@ export class ApiService {
     });
   }
 
+  static updateStationFields(
+    id: number,
+    data: { station_name: string; station_id: string; op: number; id_group: number; current_op: number }
+  ): Promise<LineOperation> {
+    return this.request<LineOperation>(`/operations/${id}/fields`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
   // Database Connection Config
   static getDbConfig(): Promise<DbConfig> {
     return this.request<DbConfig>('/config');
@@ -176,6 +208,11 @@ export class ApiService {
     return this.request(`/mapping/last-record?${params.toString()}`);
   }
 
+  static fetchSchemaVariants(db: string, stationId: string): Promise<SchemaVariant[]> {
+    const params = new URLSearchParams({ db, station_id: stationId });
+    return this.request<SchemaVariant[]>(`/mapping/schema-variants?${params.toString()}`);
+  }
+
   // Relations and Audit
   static getDbRelations(): Promise<Record<string, string>> {
     return this.request<Record<string, string>>('/config/relations');
@@ -208,16 +245,22 @@ export class ApiService {
     return this.request<WorkflowProject[]>('/workflow/projects');
   }
 
-  static createWorkflowProject(data: { name: string; cell_id: number; cell_name: string }): Promise<WorkflowProject> {
+  static createWorkflowProject(data: { name: string; cell_id: number; cell_name: string; area_id?: number | null; theme?: 'light' | 'dark' }): Promise<WorkflowProject> {
     return this.request<WorkflowProject>('/workflow/projects', {
       method: 'POST',
       body: JSON.stringify(data),
     });
   }
 
+  static getWorkflowModelNumbers(projectId: string, stationId: string): Promise<{ values: string[] }> {
+    return this.request<{ values: string[] }>(
+      `/workflow/model-numbers?project_id=${encodeURIComponent(projectId)}&station_id=${encodeURIComponent(stationId)}`
+    );
+  }
+
   static updateWorkflowProject(
     id: string,
-    data: { nodes: WorkflowNode[]; edges: WorkflowEdge[]; name?: string }
+    data: { nodes: WorkflowNode[]; edges: WorkflowEdge[]; name?: string; theme?: 'light' | 'dark' }
   ): Promise<WorkflowProject> {
     return this.request<WorkflowProject>(`/workflow/projects/${id}`, {
       method: 'PUT',
@@ -228,6 +271,119 @@ export class ApiService {
   static deleteWorkflowProject(id: string): Promise<void> {
     return this.request<void>(`/workflow/projects/${id}`, {
       method: 'DELETE',
+    });
+  }
+
+  static getSerialFlow(stationId: string, opts?: { sampleSize?: number; daysBack?: number }): Promise<SerialFlowResponse> {
+    const params = new URLSearchParams();
+    if (opts?.sampleSize) params.set('sample_size', String(opts.sampleSize));
+    if (opts?.daysBack) params.set('days_back', String(opts.daysBack));
+    const qs = params.toString();
+    return this.request<SerialFlowResponse>(`/trace-audit/serial-flow/${encodeURIComponent(stationId)}${qs ? `?${qs}` : ''}`);
+  }
+
+  // Area Flow (flujo entre Workflow Projects, por Cliente)
+  static getAreaFlow(clientId: number): Promise<{ nodes: AreaFlowNodeResponse[]; edges: AreaFlowEdge[] }> {
+    return this.request<{ nodes: AreaFlowNodeResponse[]; edges: AreaFlowEdge[] }>(`/area-flow/${clientId}`);
+  }
+
+  static updateAreaFlow(
+    clientId: number,
+    data: { nodes: AreaFlowNode[]; edges: AreaFlowEdge[] }
+  ): Promise<{ nodes: AreaFlowNodeResponse[]; edges: AreaFlowEdge[] }> {
+    return this.request<{ nodes: AreaFlowNodeResponse[]; edges: AreaFlowEdge[] }>(`/area-flow/${clientId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  // NHC Hierarchy — Plants
+  static getHierarchyPlants(): Promise<HierarchyPlant[]> {
+    return this.request<HierarchyPlant[]>('/nhc/plants');
+  }
+
+  static createHierarchyPlant(name: string): Promise<HierarchyPlant> {
+    return this.request<HierarchyPlant>('/nhc/plants', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  static updateHierarchyPlant(id: number, name: string): Promise<HierarchyPlant> {
+    return this.request<HierarchyPlant>(`/nhc/plants/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  static deleteHierarchyPlant(id: number): Promise<void> {
+    return this.request<void>(`/nhc/plants/${id}`, { method: 'DELETE' });
+  }
+
+  // NHC Hierarchy — Clients
+  static getHierarchyClients(plantId?: number): Promise<HierarchyClient[]> {
+    const query = plantId != null ? `?plant_id=${plantId}` : '';
+    return this.request<HierarchyClient[]>(`/nhc/clients${query}`);
+  }
+
+  static createHierarchyClient(plantId: number, name: string): Promise<HierarchyClient> {
+    return this.request<HierarchyClient>('/nhc/clients', {
+      method: 'POST',
+      body: JSON.stringify({ plant_id: plantId, name }),
+    });
+  }
+
+  static updateHierarchyClient(id: number, name: string): Promise<HierarchyClient> {
+    return this.request<HierarchyClient>(`/nhc/clients/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  static deleteHierarchyClient(id: number): Promise<void> {
+    return this.request<void>(`/nhc/clients/${id}`, { method: 'DELETE' });
+  }
+
+  // NHC Hierarchy — Areas
+  static getHierarchyAreas(clientId?: number): Promise<HierarchyArea[]> {
+    const query = clientId != null ? `?client_id=${clientId}` : '';
+    return this.request<HierarchyArea[]>(`/nhc/areas${query}`);
+  }
+
+  static createHierarchyArea(clientId: number, name: string, databaseName: string): Promise<HierarchyArea> {
+    return this.request<HierarchyArea>('/nhc/areas', {
+      method: 'POST',
+      body: JSON.stringify({ client_id: clientId, name, database_name: databaseName }),
+    });
+  }
+
+  static updateHierarchyArea(id: number, name: string, databaseName: string): Promise<HierarchyArea> {
+    return this.request<HierarchyArea>(`/nhc/areas/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name, database_name: databaseName }),
+    });
+  }
+
+  static deleteHierarchyArea(id: number): Promise<void> {
+    return this.request<void>(`/nhc/areas/${id}`, { method: 'DELETE' });
+  }
+
+  // Record Pull Destinations
+  static getNextraceServerName(): Promise<string> {
+    return this.request<{ server_name: string }>('/config/nexttrace-server-name')
+      .then(r => r.server_name);
+  }
+
+  static getRecordPullDestinations(): Promise<RecordPullDestination[]> {
+    return this.request<{ destinations: RecordPullDestination[] }>('/config/record-pull-destinations')
+      .then(r => r.destinations);
+  }
+
+  static createRecordPullDestination(params: {
+    server: string; database: string; schema_name: string; table: string;
+  }): Promise<{ id: number }> {
+    return this.request('/config/record-pull-destinations', {
+      method: 'POST', body: JSON.stringify(params),
     });
   }
 
@@ -292,6 +448,7 @@ export class ApiService {
     num_recs_pull: string;
     source_id: number;
     freq_sec: number;
+    destination_id: number;
   }): Promise<{ id: number }> {
     return this.request('/config/record-pull-groups', {
       method: 'POST', body: JSON.stringify(params),
@@ -319,6 +476,39 @@ export class ApiService {
     return this.request<SpDebugResult>(`/config/record-pull-groups/${groupId}/test?debug=${debug}`, {
       method: 'POST',
       signal,
+    });
+  }
+
+  static getRecordPullPendingCounts(groupId: number, signal?: AbortSignal): Promise<PendingCountByStation[]> {
+    return this.request<{ columns: string[]; rows: Record<string, string | null>[] }>(
+      `/config/record-pull-groups/${groupId}/pending-counts`,
+      { signal },
+    ).then(r => r.rows.map(row => ({
+      StationID: row.StationID ?? '',
+      Pending: Number(row.Pending ?? 0),
+    })));
+  }
+
+  static runManualStationPull(groupId: number, stationId: string, fromRecId: number | null, signal?: AbortSignal, debug = 0): Promise<ManualPullResult> {
+    return this.request<SpDebugResult>(`/config/record-pull-groups/${groupId}/manual-pull`, {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({ station_id: stationId, from_rec_id: fromRecId, debug }),
+    }).then(r => {
+      const row = r.result_sets[0]?.rows[0] ?? {};
+      return {
+        moved: Number(row.SuccessfulRecords ?? 0),
+        lastRecId: row.Last_RecID_Processed != null ? Number(row.Last_RecID_Processed) : null,
+        message: row.MSG ?? '',
+        error: row.error === '1',
+      };
+    });
+  }
+
+  static commitRecordPullGroupCursor(groupId: number, lastRecId: number): Promise<{ group_id: number; last_rec_id: number }> {
+    return this.request(`/config/record-pull-groups/${groupId}/cursor`, {
+      method: 'PATCH',
+      body: JSON.stringify({ last_rec_id: lastRecId }),
     });
   }
 
@@ -362,10 +552,11 @@ export class ApiService {
     });
   }
 
-  static executeQuickQuery(params: { station_ids: string[]; database: string }): Promise<SpDebugResult> {
+  static executeQuickQuery(params: { station_ids: string[]; database: string }, signal?: AbortSignal): Promise<SpDebugResult> {
     return this.request<SpDebugResult>('/query/quick', {
       method: 'POST',
       body: JSON.stringify(params),
+      signal,
     });
   }
 
@@ -393,6 +584,48 @@ export class ApiService {
     return this.request<TraceabilityCount>('/trace-audit/traceability-count');
   }
 
+  static checkJobExists(dbName: string): Promise<{ exists: boolean; job_name: string }> {
+    return this.request(`/trace-audit/job-exists?db_name=${encodeURIComponent(dbName)}`);
+  }
+
+  static getJobHistory(top = 200, dbName?: string): Promise<JobHistoryRecord[]> {
+    const db = dbName ? `&db_name=${encodeURIComponent(dbName)}` : '';
+    return this.request<JobHistoryRecord[]>(`/trace-audit/job-history?top=${top}${db}`);
+  }
+
+  static getJobStepHistory(top = 200, dbName?: string): Promise<JobStepHistoryRecord[]> {
+    const db = dbName ? `&db_name=${encodeURIComponent(dbName)}` : '';
+    return this.request<JobStepHistoryRecord[]>(`/trace-audit/job-history-steps?top=${top}${db}`);
+  }
+
+  static createJob(dbName: string): Promise<{ created: boolean; job_name: string }> {
+    return this.request('/trace-audit/create-job', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ db_name: dbName }),
+    });
+  }
+
+  static getIndexFragmentation(): Promise<IndexFragmentationRecord[]> {
+    return this.request<IndexFragmentationRecord[]>('/trace-audit/index-fragmentation');
+  }
+
+  static rebuildIndex(tabla: string, indice: string): Promise<{ success: boolean; ddl: string }> {
+    return this.request('/trace-audit/rebuild-index', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tabla, indice }),
+    });
+  }
+
+  static reorganizeIndex(tabla: string, indice: string): Promise<{ success: boolean; ddl: string }> {
+    return this.request('/trace-audit/reorganize-index', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tabla, indice }),
+    });
+  }
+
   static getTraceBufferByStation(): Promise<TraceBufferByStation[]> {
     return this.request<TraceBufferByStation[]>('/trace-audit/by-station');
   }
@@ -403,6 +636,34 @@ export class ApiService {
 
   static getTraceActiveErrors(stationOp: number): Promise<TraceActiveError[]> {
     return this.request<TraceActiveError[]>(`/trace-audit/active-errors/${stationOp}`);
+  }
+
+  static getTraceErrorVariants(stationOp: number, errorCode: number): Promise<ErrorVariantDetail[]> {
+    return this.request<ErrorVariantDetail[]>(`/trace-audit/error-variants/${stationOp}/${errorCode}`);
+  }
+
+  static validateErrorMessageVariant(
+    stationOp: number,
+    errorCode: number,
+    message: string
+  ): Promise<{ count: number; sample_ids: number[] }> {
+    const params = new URLSearchParams({ message });
+    return this.request<{ count: number; sample_ids: number[] }>(
+      `/trace-audit/error-message-validate/${stationOp}/${errorCode}?${params.toString()}`
+    );
+  }
+
+  static getTraceStationInfo(stationOp: number): Promise<TraceStationInfo[]> {
+    return this.request<TraceStationInfo[]>(`/trace-audit/station-info/${stationOp}`);
+  }
+
+  static getTraceErrorSignature(stationOp: number, errorCode: number): Promise<Array<{
+    signature_id: string | null;
+    headers: string[];
+    first_header: string | null;
+    data_filter_sql: string | null;
+  }>> {
+    return this.request(`/trace-audit/error-signature/${stationOp}/${errorCode}`);
   }
 
   static analyzeTraceMapping(recordId: number): Promise<TraceMappingAnalysis> {
@@ -416,14 +677,25 @@ export class ApiService {
     return this.request<{ data: string }>(`/trace-audit/data-raw/${recordId}`);
   }
 
-  static getTraceErrorSamples(stationOp: number, errorCode: number): Promise<TraceErrorSample[]> {
-    return this.request<TraceErrorSample[]>(`/trace-audit/error-samples/${stationOp}/${errorCode}`);
+  static getTraceErrorSamples(stationOp: number, errorCode: number, dataFilterSql?: string | null): Promise<TraceErrorSample[]> {
+    const qs = dataFilterSql ? `?data_filter_sql=${encodeURIComponent(dataFilterSql)}` : '';
+    return this.request<TraceErrorSample[]>(`/trace-audit/error-samples/${stationOp}/${errorCode}${qs}`);
   }
 
-  static runTraceAuditSql(sql: string): Promise<{ success: boolean; rows_affected: number }> {
+  static getTraceBufferDataSamples(
+    stationOp: number,
+    errorCode: number,
+    dataFilterSql?: string | null,
+  ): Promise<TraceBufferDataSample[]> {
+    const qs = dataFilterSql ? `?data_filter_sql=${encodeURIComponent(dataFilterSql)}` : '';
+    return this.request<TraceBufferDataSample[]>(`/trace-audit/error-samples/${stationOp}/${errorCode}/data${qs}`);
+  }
+
+  static runTraceAuditSql(sql: string, signal?: AbortSignal): Promise<{ success: boolean; rows_affected: number }> {
     return this.request<{ success: boolean; rows_affected: number }>('/trace-audit/run-sql', {
       method: 'POST',
       body: JSON.stringify({ sql }),
+      signal,
     });
   }
 
@@ -439,8 +711,32 @@ export class ApiService {
     return this.request<{ next_position: number }>(`/trace-audit/next-position/${groupId}`);
   }
 
-  static getTraceBufferRecords(): Promise<TraceBufferRecord[]> {
-    return this.request<TraceBufferRecord[]>('/trace-audit/buffer-records');
+  static getTraceBufferRecords(top: number = 50000): Promise<TraceBufferRecord[]> {
+    return this.request<TraceBufferRecord[]>(`/trace-audit/buffer-records?top=${top}`);
+  }
+
+  static validateEmptyTokens(params: {
+    station_op: number;
+    error_code: number;
+    data_filter_sql?: string | null;
+    trailing_comma_count: number;
+  }): Promise<{ total_in_variant: number; records_with_pattern: number; all_match: boolean }> {
+    return this.request('/trace-audit/validate-empty-tokens', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
+  static validateFix(params: {
+    station_op: number;
+    error_code: number;
+    data_filter_sql?: string | null;
+    pattern_sql?: string | null;
+  }): Promise<{ total: number; matching_pattern: number | null; all_match: boolean }> {
+    return this.request('/trace-audit/validate-fix', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
   }
 
   // Plant Users
@@ -457,6 +753,59 @@ export class ApiService {
 
   static deleteUser(id: string): Promise<void> {
     return this.request<void>(`/users/${id}`, { method: 'DELETE' });
+  }
+
+  // Lookup Tool
+  static getLookupDatabases(): Promise<{ databases: string[]; current: string }> {
+    return this.request<{ databases: string[]; current: string }>('/lookup/databases');
+  }
+
+  static getLookupTables(db: string): Promise<{ tables: LookupTableInfo[] }> {
+    return this.request<{ tables: LookupTableInfo[] }>(`/lookup/tables?db=${encodeURIComponent(db)}`);
+  }
+
+  static getLookupDistinct(db: string, table: string, column: string, schema = 'dbo'): Promise<{ values: string[] }> {
+    return this.request<{ values: string[] }>(
+      `/lookup/distinct?db=${encodeURIComponent(db)}&table=${encodeURIComponent(table)}&column=${encodeURIComponent(column)}&schema=${encodeURIComponent(schema)}`
+    );
+  }
+
+  static runLookupQuery(params: {
+    db: string;
+    table: string;
+    schema_name?: string;
+    filters: LookupFilter[];
+    order_by?: string;
+    order_dir?: 'ASC' | 'DESC';
+    top?: number;
+  }, signal?: AbortSignal): Promise<LookupQueryResult> {
+    return this.request<LookupQueryResult>('/lookup/query', {
+      method: 'POST',
+      body: JSON.stringify(params),
+      signal,
+    });
+  }
+
+  static getBlockingSessions(signal?: AbortSignal): Promise<{ columns: string[]; rows: Record<string, string>[] }> {
+    return this.request<{ columns: string[]; rows: Record<string, string>[] }>('/trace-audit/blocking-sessions', { signal });
+  }
+
+  static getSessionDetail(sessionId: number, signal?: AbortSignal): Promise<{
+    session_info: { columns: string[]; rows: Record<string, string>[] };
+    locks: { columns: string[]; rows: Record<string, string>[] };
+  }> {
+    return this.request(`/trace-audit/session-detail/${sessionId}`, { signal });
+  }
+
+  static getSpWho2(signal?: AbortSignal): Promise<{ columns: string[]; rows: Record<string, string>[] }> {
+    return this.request<{ columns: string[]; rows: Record<string, string>[] }>('/trace-audit/sp-who2', { signal });
+  }
+
+  static killSession(sessionId: number): Promise<{ success: boolean; killed: number }> {
+    return this.request<{ success: boolean; killed: number }>('/trace-audit/kill-session', {
+      method: 'POST',
+      body: JSON.stringify({ session_id: sessionId }),
+    });
   }
 }
 

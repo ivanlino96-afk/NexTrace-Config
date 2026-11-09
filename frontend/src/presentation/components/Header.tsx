@@ -1,18 +1,20 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Check, Database, LayoutGrid, Key, User, Lock, FileSpreadsheet, ClipboardCheck, FilePen, LogOut, ChevronDown, GitBranch, SlidersHorizontal, Eye, EyeOff, DatabaseZap } from 'lucide-react';
+import { X, Check, Database, LayoutGrid, Key, User, Lock, FileSpreadsheet, ClipboardCheck, FilePen, LogOut, ChevronDown, GitBranch, SlidersHorizontal, Eye, EyeOff, DatabaseZap, Search, Network } from 'lucide-react';
 
 import { DbConfig } from '../../domain/entities';
 import { CustomDropdown } from './CustomDropdown';
 
-type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow' | 'trace_audit';
+type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow' | 'area_flow' | 'trace_audit' | 'lookup_tool';
 
 const TOGGLEABLE_VIEWS: { key: Exclude<AppView, 'dashboard' | 'settings'>; label: string; Icon: React.FC<{ className?: string }>; iconClass: string }[] = [
   { key: 'trace_analyzer', label: 'Report', Icon: FileSpreadsheet, iconClass: 'text-emerald-600' },
   { key: 'audit', label: 'Audit', Icon: ClipboardCheck, iconClass: 'text-indigo-500' },
   { key: 'trace_input', label: 'TraceInput', Icon: FilePen, iconClass: 'text-violet-500' },
   { key: 'workflow', label: 'Workflow', Icon: GitBranch, iconClass: 'text-sky-500' },
+  { key: 'area_flow', label: 'Area Flow', Icon: Network, iconClass: 'text-amber-500' },
   { key: 'trace_audit', label: 'Trace Audit', Icon: DatabaseZap, iconClass: 'text-violet-500' },
+  { key: 'lookup_tool', label: 'Lookup Tool', Icon: Search, iconClass: 'text-rose-500' },
 ];
 
 interface HeaderProps {
@@ -22,6 +24,7 @@ interface HeaderProps {
   activeView: AppView;
   setActiveView: (view: AppView) => void;
   userRole: 'admin' | 'engineer';
+  userDisplayName: string;
   dbConfig: DbConfig | null;
   onSwitchDatabase: (newDbName: string) => void;
   onLogout: () => void;
@@ -36,6 +39,7 @@ export default function Header({
   activeView,
   setActiveView,
   userRole,
+  userDisplayName,
   dbConfig,
   onSwitchDatabase,
   onLogout,
@@ -144,8 +148,8 @@ export default function Header({
             ))}
           </div>
         ) : (
-          <div className="flex-1 flex items-center justify-center gap-2">
-            <nav className="flex items-center justify-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800">
+          <div className="flex-1 min-w-0 flex items-center justify-center gap-2 overflow-x-auto no-scrollbar">
+            <nav className="flex items-center justify-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 shrink-0">
               <button
                 onClick={() => setActiveView('dashboard')}
                 className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
@@ -209,6 +213,19 @@ export default function Header({
                   <span className="hidden sm:inline">Workflow</span>
                 </button>
               )}
+              {visibleViews.includes('area_flow') && (
+                <button
+                  onClick={() => setActiveView('area_flow')}
+                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                    activeView === 'area_flow'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Network className="w-3.5 h-3.5 text-amber-500" />
+                  <span className="hidden sm:inline">Area Flow</span>
+                </button>
+              )}
               {visibleViews.includes('trace_audit') && (
                 <button
                   onClick={() => setActiveView('trace_audit')}
@@ -222,6 +239,19 @@ export default function Header({
                   <span className="hidden sm:inline">Trace Audit</span>
                 </button>
               )}
+              {visibleViews.includes('lookup_tool') && (
+                <button
+                  onClick={() => setActiveView('lookup_tool')}
+                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                    activeView === 'lookup_tool'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5 text-slate-400" />
+                  <span className="hidden sm:inline">Lookup</span>
+                </button>
+              )}
               <button
                 onClick={() => setActiveView('settings')}
                 className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
@@ -230,8 +260,8 @@ export default function Header({
                     : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
-                <Database className="w-3.5 h-3.5 text-slate-400" />
-                <span className="hidden sm:inline">DB Settings</span>
+                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+                <span className="hidden sm:inline">Settings</span>
                 {userRole === 'engineer' && <Lock className="w-3 h-3 ml-0.5 text-slate-400 shrink-0" />}
               </button>
             </nav>
@@ -330,7 +360,7 @@ export default function Header({
                     ? 'bg-slate-100 dark:bg-slate-800'
                     : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
-                title="Cuenta"
+                title="Account"
               >
                 <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-black text-white shadow-xs ${
                   userRole === 'admin'
@@ -363,7 +393,7 @@ export default function Header({
                           {userRole === 'admin' ? <Key className="w-3.5 h-3.5 text-amber-400" /> : <User className="w-3.5 h-3.5 text-white" />}
                         </div>
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 dark:text-slate-50 leading-none font-mono truncate">sa</p>
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-50 leading-none font-mono truncate">{userDisplayName}</p>
                           <span className={`mt-1 inline-block text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full leading-none ${
                             userRole === 'admin'
                               ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400'
@@ -376,13 +406,13 @@ export default function Header({
                     </div>
 
                     {/* Logout */}
-                    <div className="p-1.5">
+                    <div className="p-1.5 flex flex-col gap-0.5">
                       <button
                         onClick={() => { setMenuOpen(false); onLogout(); }}
                         className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-rose-50 dark:hover:bg-rose-950/20 hover:text-rose-600 dark:hover:text-rose-400 transition-colors group"
                       >
                         <LogOut className="w-3.5 h-3.5 text-slate-400 group-hover:text-rose-500 transition-colors" />
-                        Cerrar sesión
+                        Log out
                       </button>
                     </div>
                   </motion.div>

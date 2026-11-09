@@ -1,10 +1,10 @@
 import { useState, useCallback } from 'react';
-import { WizardState, LineCell, AssemblyDef, LineGroup, LineOperation } from '../../domain/entities';
-import { 
-  createCellUseCase, 
-  createAssemblyUseCase, 
-  createGroupUseCase, 
-  createOperationUseCase 
+import { WizardState, GroupEntry, MachineEntry, LineCell, AssemblyDef, LineGroup, LineOperation } from '../../domain/entities';
+import {
+  createCellUseCase,
+  createAssemblyUseCase,
+  createGroupUseCase,
+  createOperationUseCase
 } from '../../di';
 import { ToastType } from '../components/Toast';
 
@@ -19,6 +19,28 @@ interface UseWizardViewModelProps {
   setLoading?: (loading: boolean) => void;
   dbName?: string;
 }
+
+const defaultGroupEntry = (groups: LineGroup[]): GroupEntry => ({
+  mode: 'select',
+  selectedGroupId: groups[0]?.id || '',
+  newGroupOP: '',
+  newGroupDesc: '',
+  newGroupIsAsm: true,
+  newGroupForceUtt: false,
+  newGroupForceEmpty: false,
+  newGroupPlcPass: '9999',
+  committed: false
+});
+
+const defaultMachineEntry = (): MachineEntry => ({
+  newStationID: '',
+  newStationName: '',
+  newStationComplexFtq: false,
+  newStationFtqRes: true,
+  newStationFtqUtt: false,
+  newStationDoNotMove: false,
+  committed: false
+});
 
 export function useWizardViewModel({
   cells,
@@ -43,21 +65,8 @@ export function useWizardViewModel({
     newAssemblyParent: '',
     newAssemblyMainSerial: true,
     newAssemblySerialLength: '12',
-    groupMode: 'select',
-    selectedGroupId: groups[0]?.id || '',
-    newGroupOP: '',
-    newGroupDesc: '',
-    newGroupIsAsm: true,
-    newGroupForceUtt: false,
-    newGroupForceEmpty: false,
-    newGroupPlcPass: '9999',
-    stationMode: 'create',
-    newStationID: '',
-    newStationName: '',
-    newStationComplexFtq: false,
-    newStationFtqRes: true,
-    newStationFtqUtt: false,
-    newStationDoNotMove: false
+    groupEntries: [defaultGroupEntry(groups)],
+    machineEntries: [defaultMachineEntry()]
   }), [cells, assemblies, groups]);
 
   const [wizardState, setWizardState] = useState<WizardState>(defaultWizardState);
@@ -93,10 +102,7 @@ export function useWizardViewModel({
   }, []);
 
   const handleWizardChange = useCallback((updates: Partial<WizardState>) => {
-    setWizardState(prev => {
-      const next = { ...prev, ...updates };
-      return next;
-    });
+    setWizardState(prev => ({ ...prev, ...updates }));
     triggerCodeFlash();
   }, [triggerCodeFlash]);
 
@@ -203,16 +209,15 @@ export function useWizardViewModel({
         showToast('Nomenclature Error: Cell Name is required to build a new sector.', 'error');
         return;
       }
-      
+
       const cellName = cells.find(c => c.ID === Number(wizardState.selectedCellId))?.NAME || 'NEW_CELL_PENDING';
       appendLog(`set ACTIVE_CELL_ID=${wizardState.selectedCellId || 'NEW'}`, [
         `Referenced Cell: '${cellName}'`
       ]);
-      
+
       setCurrentStep(2);
       handleWizardChange({ currentStep: 2 });
     } else if (currentStepNum === 2) {
-      // Step 2: Component (Assembly Def)
       if (wizardState.assemblyMode === 'select' && !wizardState.selectedAssemblyName) {
         showToast('Nomenclature Error: Please select an active Assembly Component.', 'error');
         return;
@@ -230,63 +235,75 @@ export function useWizardViewModel({
       setCurrentStep(3);
       handleWizardChange({ currentStep: 3 });
     } else if (currentStepNum === 3) {
-      // Step 3: Group
-      if (wizardState.groupMode === 'select' && !wizardState.selectedGroupId) {
-        showToast('Nomenclature Error: Please align this station with an active Operation Group.', 'error');
-        return;
-      }
-      if (wizardState.groupMode === 'create') {
-        const opVal = parseInt(wizardState.newGroupOP);
-        if (isNaN(opVal)) {
-          showToast('Nomenclature Error: Operation Group OP must be an integer.', 'error');
+      // Validate all group entries
+      for (let i = 0; i < wizardState.groupEntries.length; i++) {
+        const entry = wizardState.groupEntries[i];
+        if (entry.mode === 'select' && !entry.selectedGroupId) {
+          showToast(`Group ${i + 1}: Please select or create an Operation Group.`, 'error');
           return;
         }
-        if (opVal % 5 !== 0) {
-          showToast('Nomenclature Error: Operation (OP) code must be a multiple of 5 (plant rule).', 'error');
-          return;
-        }
-        if (!wizardState.newGroupDesc.trim()) {
-          showToast('Nomenclature Error: Group Description / Operational Name is required.', 'error');
-          return;
+        if (entry.mode === 'create') {
+          const opVal = parseInt(entry.newGroupOP);
+          if (isNaN(opVal)) {
+            showToast(`Group ${i + 1}: Operation Group OP must be an integer.`, 'error');
+            return;
+          }
+          if (!entry.newGroupDesc.trim()) {
+            showToast(`Group ${i + 1}: Group Description is required.`, 'error');
+            return;
+          }
         }
       }
 
-      const grp = groups.find(g => g.id === Number(wizardState.selectedGroupId));
-      const activeGrpId = wizardState.groupMode === 'create' ? 'NEW' : (wizardState.selectedGroupId || 'REF');
-      const grpDesc = grp ? grp.Description : 'NEW_GROUP_PENDING';
-      appendLog(`set ACTIVE_GROUP_ID=${activeGrpId}`, [
-        `Referenced Operation Group: '${grpDesc}'`
+      // Ensure machineEntries length matches groupEntries
+      const currentMachines = wizardState.machineEntries;
+      const needed = wizardState.groupEntries.length;
+      let newMachines = [...currentMachines];
+      while (newMachines.length < needed) newMachines.push(defaultMachineEntry());
+      newMachines = newMachines.slice(0, needed);
+
+      appendLog(`set GROUP_COUNT=${needed}`, [
+        `${needed} Operation Group(s) staged for commit.`
       ]);
 
       setCurrentStep(4);
-      handleWizardChange({ currentStep: 4 });
+      handleWizardChange({ currentStep: 4, machineEntries: newMachines });
     } else if (currentStepNum === 4) {
-      // Step 4: Machine / Station
-      if (!wizardState.newStationID.trim()) {
-        showToast('Nomenclature Error: StationID is required for PLC mapping.', 'error');
-        return;
-      }
-      const duplicateId = operations.some(
-        op => op.StationID.toUpperCase() === wizardState.newStationID.toUpperCase()
-      );
-      if (duplicateId) {
-        showToast('Collision Warning: StationID is already registered in the plant cluster.', 'error');
-        return;
-      }
-      if (!wizardState.newStationName.trim()) {
-        showToast('Nomenclature Error: Station descriptive name is required.', 'error');
-        return;
+      // Validate all machine entries before advancing
+      for (let i = 0; i < wizardState.machineEntries.length; i++) {
+        const machine = wizardState.machineEntries[i];
+        if (machine.committed) continue;
+        if (!machine.newStationID.trim()) {
+          showToast(`Machine ${i + 1}: StationID is required.`, 'error');
+          return;
+        }
+        const duplicateInDB = operations.some(
+          op => op.StationID.toUpperCase() === machine.newStationID.toUpperCase()
+        );
+        const duplicateInWizard = wizardState.machineEntries.some(
+          (m, j) => j !== i && m.newStationID.trim() && m.newStationID.toUpperCase() === machine.newStationID.toUpperCase()
+        );
+        if (duplicateInDB || duplicateInWizard) {
+          showToast(`Machine ${i + 1}: StationID '${machine.newStationID}' is already registered.`, 'error');
+          return;
+        }
+        if (!machine.newStationName.trim()) {
+          showToast(`Machine ${i + 1}: Station name is required.`, 'error');
+          return;
+        }
       }
 
-      appendLog(`set STATION_ID=${wizardState.newStationID.toUpperCase()}`, [
-        `Target Station Name: '${wizardState.newStationName}'`,
-        `FTQ Verification Matrix: ${wizardState.newStationComplexFtq ? 'ENABLED' : 'DISABLED'}`
-      ]);
+      wizardState.machineEntries.forEach((m, i) => {
+        appendLog(`set STATION_ID_${i + 1}=${m.newStationID.toUpperCase()}`, [
+          `Target Station Name: '${m.newStationName}'`,
+          `FTQ Verification Matrix: ${m.newStationComplexFtq ? 'ENABLED' : 'DISABLED'}`
+        ]);
+      });
 
       setCurrentStep(5);
       handleWizardChange({ currentStep: 5 });
     }
-  }, [wizardState, operations, cells, groups, showToast, setCurrentStep, handleWizardChange, appendLog]);
+  }, [wizardState, operations, cells, showToast, setCurrentStep, handleWizardChange, appendLog]);
 
   const handlePrevStep = useCallback((currentStepNum: number) => {
     const prev = currentStepNum - 1;
@@ -301,7 +318,6 @@ export function useWizardViewModel({
     try {
       let finalCellId = Number(wizardState.selectedCellId);
       let finalAssemblyName = wizardState.selectedAssemblyName;
-      let finalGroupId = Number(wizardState.selectedGroupId);
 
       // 1. Cell Creation
       if (wizardState.cellMode === 'create' && wizardState.newCellName.trim()) {
@@ -319,49 +335,59 @@ export function useWizardViewModel({
         });
       }
 
-      // 3. Group Creation
-      if (wizardState.groupMode === 'create' && wizardState.newGroupOP.trim()) {
-        finalGroupId = await handleAddGroupInline({
-          id_CELL: finalCellId,
-          OP: parseInt(wizardState.newGroupOP),
-          Description: wizardState.newGroupDesc.trim(),
-          AssemblyName: finalAssemblyName,
-          isAsmOP_or_FTC: wizardState.newGroupIsAsm ? 1 : 0,
-          Force_UTT_Check: wizardState.newGroupForceUtt ? 1 : 0,
-          Force_EmptySerials: wizardState.newGroupForceEmpty ? 1 : 0,
-          PLC_PassValue: wizardState.newGroupPlcPass || '9999'
-        });
+      const targetDbName = dbName || 'NexTrace_CD6';
+      const committedIds: string[] = [];
+
+      // 3. For each group+machine pair
+      for (let i = 0; i < wizardState.groupEntries.length; i++) {
+        const groupEntry = wizardState.groupEntries[i];
+        const machineEntry = wizardState.machineEntries[i];
+
+        let finalGroupId = Number(groupEntry.selectedGroupId);
+
+        if (groupEntry.mode === 'create' && groupEntry.newGroupOP.trim() && !groupEntry.committed) {
+          finalGroupId = await handleAddGroupInline({
+            id_CELL: finalCellId,
+            OP: parseInt(groupEntry.newGroupOP),
+            Description: groupEntry.newGroupDesc.trim(),
+            AssemblyName: finalAssemblyName,
+            isAsmOP_or_FTC: groupEntry.newGroupIsAsm ? 1 : 0,
+            Force_UTT_Check: groupEntry.newGroupForceUtt ? 1 : 0,
+            Force_EmptySerials: groupEntry.newGroupForceEmpty ? 1 : 0,
+            PLC_PassValue: groupEntry.newGroupPlcPass || '9999'
+          });
+        }
+
+        if (!machineEntry.committed) {
+          const matchedGroup = groups.find(g => g.id === finalGroupId) || { OP: parseInt(groupEntry.newGroupOP) || 0 };
+          const newOperation: Omit<LineOperation, 'ID'> = {
+            id_GROUP: finalGroupId,
+            StationOP: matchedGroup.OP,
+            StationID: machineEntry.newStationID.trim().toUpperCase(),
+            StationName: machineEntry.newStationName.trim(),
+            Deleted: 0,
+            Complex_FTQ: machineEntry.newStationComplexFtq ? 1 : 0,
+            FTQ_DATA_Result: machineEntry.newStationComplexFtq && machineEntry.newStationFtqRes ? 1 : null,
+            FTQ_DATA_UTT: machineEntry.newStationComplexFtq && machineEntry.newStationFtqUtt ? 0 : null,
+            DoNotMove: machineEntry.newStationDoNotMove ? 1 : 0
+          };
+
+          const cmdStr = `sqlcmd -S SERVER -Q "INSERT INTO TA_LINE_OPERATION (...) VALUES (${finalGroupId}, '${newOperation.StationID}', ...)"`;
+          await createOperationUseCase.execute(newOperation);
+          committedIds.push(newOperation.StationID);
+          appendLog(cmdStr, [
+            "(1 row affected)",
+            `StationID ${newOperation.StationID} successfully committed into ${targetDbName} database.`
+          ]);
+        }
       }
 
-      // 4. Create Operation (Station)
-      const matchedGroup = groups.find(g => g.id === finalGroupId) || { OP: parseInt(wizardState.newGroupOP) || 0 };
-
-      const newOperation: Omit<LineOperation, 'ID'> = {
-        id_GROUP: finalGroupId,
-        StationOP: matchedGroup.OP,
-        StationID: wizardState.newStationID.trim().toUpperCase(),
-        StationName: wizardState.newStationName.trim(),
-        Deleted: 0,
-        Complex_FTQ: wizardState.newStationComplexFtq ? 1 : 0,
-        FTQ_DATA_Result: wizardState.newStationComplexFtq && wizardState.newStationFtqRes ? 1 : null,
-        FTQ_DATA_UTT: wizardState.newStationComplexFtq && wizardState.newStationFtqUtt ? 0 : null,
-        DoNotMove: wizardState.newStationDoNotMove ? 1 : 0
-      };
-
-      const targetDbName = dbName || 'NexTrace_CD6';
-      const cmdStr = `sqlcmd -S SERVER -Q "INSERT INTO TA_LINE_OPERATION (id_GROUP, StationOP, StationID, StationName, Complex_FTQ, DoNotMove) VALUES (${newOperation.id_GROUP}, ${newOperation.StationOP}, '${newOperation.StationID}', '${newOperation.StationName}', ${newOperation.Complex_FTQ}, ${newOperation.DoNotMove})"`;
-      await createOperationUseCase.execute(newOperation);
       await refreshData();
 
-      appendLog(cmdStr, [
-        "(1 row affected)",
-        `StationID ${newOperation.StationID} successfully committed into ${targetDbName} database.`
-      ]);
-
-      // Exit Wizard and reset state
       setCurrentStep(null);
       setWizardState(defaultWizardState());
-      showToast(`Station ${newOperation.StationID} successfully committed into ${targetDbName}!`, 'success');
+      const summary = committedIds.length > 0 ? committedIds.join(', ') : 'stations already committed';
+      showToast(`${committedIds.length} station(s) committed into ${targetDbName}: ${summary}`, 'success');
     } catch (err: any) {
       showToast(err.message || 'Error executing SQL transactions', 'error');
     } finally {
@@ -377,6 +403,10 @@ export function useWizardViewModel({
     }
   }, [setCurrentStep, defaultWizardState, showToast]);
 
+  const resetWizard = useCallback(() => {
+    setWizardState(defaultWizardState());
+  }, [defaultWizardState]);
+
   return {
     wizardState,
     showCodeFlash,
@@ -389,6 +419,7 @@ export function useWizardViewModel({
     handleAddCellInline,
     handleAddAssemblyInline,
     handleAddGroupInline,
-    handleAddOperationInline
+    handleAddOperationInline,
+    resetWizard
   };
 }

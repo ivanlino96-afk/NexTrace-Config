@@ -30,9 +30,9 @@ export function useWorkflowViewModel({ showToast }: UseWorkflowViewModelProps) {
     loadProjects();
   }, [loadProjects]);
 
-  const createProject = useCallback(async (name: string, cellId: number, cellName: string) => {
+  const createProject = useCallback(async (name: string, cellId: number, cellName: string, areaId?: number | null) => {
     try {
-      const project = await ApiService.createWorkflowProject({ name, cell_id: cellId, cell_name: cellName });
+      const project = await ApiService.createWorkflowProject({ name, cell_id: cellId, cell_name: cellName, area_id: areaId ?? null });
       setProjects(prev => [...prev, project]);
       setSelectedProject(project);
       setShowCreateModal(false);
@@ -55,6 +55,22 @@ export function useWorkflowViewModel({ showToast }: UseWorkflowViewModelProps) {
       showToast(e.message || 'Error saving workflow', 'error');
     } finally {
       setSaving(false);
+    }
+  }, [selectedProject, showToast]);
+
+  const toggleProjectTheme = useCallback(async () => {
+    if (!selectedProject) return;
+    const newTheme: 'light' | 'dark' = selectedProject.theme === 'dark' ? 'light' : 'dark';
+    try {
+      const updated = await ApiService.updateWorkflowProject(selectedProject.id, {
+        nodes: selectedProject.nodes,
+        edges: selectedProject.edges,
+        theme: newTheme,
+      });
+      setProjects(prev => prev.map(p => p.id === updated.id ? updated : p));
+      setSelectedProject(prev => prev?.id === updated.id ? updated : prev);
+    } catch (e: any) {
+      showToast(e.message || 'Error updating workflow theme', 'error');
     }
   }, [selectedProject, showToast]);
 
@@ -86,6 +102,7 @@ export function useWorkflowViewModel({ showToast }: UseWorkflowViewModelProps) {
     setShowCreateModal,
     createProject,
     saveProject,
+    toggleProjectTheme,
     deleteProject,
     selectProject,
     closeProject,

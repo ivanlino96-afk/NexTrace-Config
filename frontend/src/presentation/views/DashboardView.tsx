@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { useAuth } from '../context/AuthContext';
 import {
   Plus,
   Search,
@@ -28,6 +29,7 @@ import {
   PlayCircle,
   GitMerge,
   MoreVertical,
+  RefreshCw,
   Folder,
   FolderPlus,
   Calendar,
@@ -44,10 +46,18 @@ import {
   Radio,
   ImageIcon,
   Maximize2,
+  Pencil,
+  Download,
 } from 'lucide-react';
-import { LineCell, LineGroup, AssemblyDef, LineOperation, PlantUser, TraceBufferTotals } from '../../domain/entities';
+import * as XLSX from 'xlsx';
+import { LineCell, LineGroup, AssemblyDef, LineOperation, PlantUser, TraceBufferTotals, TraceBufferByStation, JobStepHistoryRecord } from '../../domain/entities';
+import EditStationModal from '../components/EditStationModal';
+import KpiCard from '../components/KpiCard';
 import { useDatabase } from '../context/DatabaseContext';
 import { ApiService } from '../../data/datasources/api';
+import { getStationsByErrorUseCase } from '../../di';
+import { useGroupComponentsViewModel } from '../viewmodels/useGroupComponentsViewModel';
+import { useDashboardKpiViewModel } from '../viewmodels/useDashboardKpiViewModel';
 
 interface DashboardProps {
   cells: LineCell[];
@@ -60,10 +70,11 @@ interface DashboardProps {
   onEditMapping: (op: LineOperation) => void;
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
   userRole: 'admin' | 'engineer';
-  setUserRole: (role: 'admin' | 'engineer') => void;
   dbName?: string;
   mappedGroupIds?: Set<number>;
   onRunParse: (op: LineOperation) => void;
+  onViewBufferRecords: () => void;
+  onUpdateStationFields: (op: LineOperation, data: { station_name: string; station_id: string; op: number; id_group: number; current_op: number }) => Promise<void>;
 }
 
 const HERO_PARTICLES = Array.from({ length: 30 }, (_, i) => ({
@@ -77,6 +88,28 @@ const HERO_PARTICLES = Array.from({ length: 30 }, (_, i) => ({
   colorIdx: i % 3 === 0 ? 1 : 0,
 }));
 
+function buildStationExportRows(
+  ops: LineOperation[],
+  groups: LineGroup[],
+  cells: LineCell[],
+  mappedGroupIds: Set<number>
+) {
+  return ops.map(op => {
+    const group = groups.find(g => g.id === op.id_GROUP);
+    const cell = cells.find(c => c.ID === group?.id_CELL);
+    return {
+      'Structure Node': op.StationName,
+      'Cell': cell?.NAME ?? '',
+      'Station ID': op.StationID,
+      'OP': op.StationOP,
+      'Assembly': group?.AssemblyName ?? '',
+      'Mapped': mappedGroupIds.has(op.id_GROUP) ? 'Mapped' : '',
+      'Status': op.Deleted === 0 ? 'ONLINE' : 'OFFLINE',
+      'Safety': op.DoNotMove === 1 ? 'SAFETY' : '',
+    };
+  });
+}
+
 export default function Dashboard({
   cells: propsCells,
   groups: propsGroups,
@@ -88,20 +121,24 @@ export default function Dashboard({
   onEditMapping,
   onToast,
   userRole,
-  setUserRole,
   dbName: propsDbName,
   mappedGroupIds = new Set<number>(),
   onRunParse,
+  onViewBufferRecords,
+  onUpdateStationFields,
 }: DashboardProps) {
   const context = useDatabase();
-  const nexteerMode = context?.nexteerMode ?? false;
   const cells = context?.cells || propsCells;
   const groups = context?.groups || propsGroups;
   const assemblies = context?.assemblies || propsAssemblies;
   const operations = context?.operations || propsOperations;
-  const targetDb = context?.targetDb || propsDbName || 'Planta Juárez 61';
+  const targetDb = context?.targetDb || propsDbName || 'Juárez Plant 61';
+  const { account } = useAuth();
+  const currentUserName = (account?.name || account?.username || 'Usuario').split(' ')[0];
   const [searchTerm, setSearchTerm] = useState('');
-  const [chartRange, setChartRange] = useState<'7D' | '15D' | '30D'>('15D');
+  const [jobChartRange, setJobChartRange] = useState<60 | 100 | 200>(60);
+  const [jobStepHistory, setJobStepHistory] = useState<JobStepHistoryRecord[]>([]);
+  const [loadingJobSteps, setLoadingJobSteps] = useState(false);
   const [openDropdownOpId, setOpenDropdownOpId] = useState<number | null>(null);
   const [spHoverIdx, setSpHoverIdx] = useState<number | null>(null);
   const [selectedCellFilter, setSelectedCellFilter] = useState<string>('All');
@@ -112,6 +149,8 @@ export default function Dashboard({
   const [headersError, setHeadersError] = useState<string | null>(null);
   const [collapsedCells, setCollapsedCells] = useState<Set<number>>(new Set());
   const [isTableModalOpen, setIsTableModalOpen] = useState(false);
+  const [editStationModalOpen, setEditStationModalOpen] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const toggleCell = (cellId: number) =>
     setCollapsedCells(prev => {
       const next = new Set(prev);
@@ -214,7 +253,7 @@ export default function Dashboard({
   const [plantUsers, setPlantUsers] = useState<PlantUser[]>([]);
   useEffect(() => {
     ApiService.getUsers().then(setPlantUsers).catch(() => {});
-  }, []);
+  }, [targetDb]);
 
   // Buffer + traceability live counters
   const [bufferTotals, setBufferTotals] = useState<TraceBufferTotals | null>(null);
@@ -222,7 +261,32 @@ export default function Dashboard({
   useEffect(() => {
     ApiService.getTraceBufferTotals().then(setBufferTotals).catch(() => {});
     ApiService.getTraceabilityCount().then(r => setTraceabilityCount(r.count)).catch(() => {});
-  }, []);
+  }, [targetDb]);
+
+  // Top Stations with Errors
+  const [stations, setStations] = useState<TraceBufferByStation[]>([]);
+  const [loadingStations, setLoadingStations] = useState(false);
+  const loadStations = useCallback(async () => {
+    setLoadingStations(true);
+    try {
+      setStations(await getStationsByErrorUseCase.execute());
+    } catch {
+      // silent
+    } finally {
+      setLoadingStations(false);
+    }
+  }, [targetDb]);
+  useEffect(() => {
+    loadStations();
+  }, [loadStations]);
+
+  useEffect(() => {
+    setLoadingJobSteps(true);
+    ApiService.getJobStepHistory(200, targetDb)
+      .then(setJobStepHistory)
+      .catch(() => {})
+      .finally(() => setLoadingJobSteps(false));
+  }, [targetDb]);
 
   // Create folder wizard inputs state
   const [newFolderName, setNewFolderName] = useState('');
@@ -266,12 +330,29 @@ export default function Dashboard({
   const totalCells = cells.length;
   const totalGroups = groups.length;
   const totalMachines = operations.length;
-  const onlineCount = operations.filter(op => op.Deleted === 0).length;
-  const deletedCount = operations.filter(op => op.Deleted !== 0).length;
-  const safetyCount = operations.filter(op => op.DoNotMove === 1).length;
-  const onlinePct = totalMachines > 0 ? Math.round((onlineCount / totalMachines) * 100) : 0;
   const avgGroupsPerCell = totalCells > 0 ? (totalGroups / totalCells).toFixed(1) : '—';
   const avgStationsPerGroup = totalGroups > 0 ? (totalMachines / totalGroups).toFixed(1) : '—';
+
+  // Unfiltered aggregates for KPI cards / snapshot (must not fluctuate with search/filter)
+  const activeCountAll = operations.filter(op => op.Deleted === 0).length;
+  const inactiveCountAll = operations.length - activeCountAll;
+  const activePctAll = operations.length > 0 ? Math.round((activeCountAll / operations.length) * 100) : 0;
+
+  const mappedMachinesCountAll = operations.filter(op => mappedGroupIds.has(op.id_GROUP)).length;
+  const mappedMachinesPctAll = operations.length > 0 ? Math.round((mappedMachinesCountAll / operations.length) * 100) : 0;
+
+  const dashboardReady = !(context?.loading ?? false);
+  const { trends } = useDashboardKpiViewModel(
+    targetDb,
+    {
+      cellsCount: totalCells,
+      groupsCount: totalGroups,
+      machinesCount: totalMachines,
+      activePct: activePctAll,
+      mappedPct: mappedMachinesPctAll,
+    },
+    dashboardReady,
+  );
 
   // Filter and build hierarchy
   const filteredOperations = operations.filter(op => {
@@ -283,7 +364,7 @@ export default function Dashboard({
     const matchesCell = selectedCellFilter === 'All' || parentGroup.id_CELL === Number(selectedCellFilter);
 
     // Search by name, StationID, or OP number
-    const matchesSearch = 
+    const matchesSearch =
       op.StationID.toLowerCase().includes(searchTerm.toLowerCase()) ||
       op.StationName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       String(op.StationOP).includes(searchTerm) ||
@@ -292,18 +373,62 @@ export default function Dashboard({
     return matchesCell && matchesSearch;
   });
 
+  const activeCount = filteredOperations.filter(op => op.Deleted === 0).length;
+  const inactiveCount = filteredOperations.length - activeCount;
+  const activePct = filteredOperations.length > 0 ? Math.round((activeCount / filteredOperations.length) * 100) : 0;
+
+  const mappedMachinesCount = filteredOperations.filter(op => mappedGroupIds.has(op.id_GROUP)).length;
+  const mappedMachinesPct = filteredOperations.length > 0 ? Math.round((mappedMachinesCount / filteredOperations.length) * 100) : 0;
+
+  const handleExportCsv = useCallback(() => {
+    const rows = buildStationExportRows(filteredOperations, groups, cells, mappedGroupIds);
+    if (rows.length === 0) return;
+    const columns = Object.keys(rows[0]);
+    const header = columns.join(',');
+    const body = rows.map(r =>
+      columns.map(c => {
+        const val = String((r as Record<string, unknown>)[c] ?? '');
+        return val.includes(',') || val.includes('"') ? `"${val.replace(/"/g, '""')}"` : val;
+      }).join(',')
+    );
+    const csv = '﻿' + [header, ...body].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `structure_nodes_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setIsExportMenuOpen(false);
+  }, [filteredOperations, groups, cells, mappedGroupIds]);
+
+  const handleExportExcel = useCallback(() => {
+    const rows = buildStationExportRows(filteredOperations, groups, cells, mappedGroupIds);
+    if (rows.length === 0) return;
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Structure Nodes');
+    XLSX.writeFile(wb, `structure_nodes_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    setIsExportMenuOpen(false);
+  }, [filteredOperations, groups, cells, mappedGroupIds]);
+
   return (
     <div className="flex-1 flex flex-col w-full mx-auto bg-neutral-50 dark:bg-neutral-950 min-h-[calc(100vh-5.5rem)] overflow-hidden transition-colors font-sans">
 
 
       {/* 1. MAIN PANEL: STATS, FILTERS, HIERARCHICAL GRID */}
-      <section className="flex-1 px-16 py-5 overflow-y-auto custom-scrollbar space-y-5">
+      <section className="flex-1 px-4 sm:px-8 lg:px-16 xl:px-24 py-5 overflow-y-auto custom-scrollbar space-y-5">
         
-        {/* Welcome Header */}
+        {/* Welcome title */}
+        <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-neutral-900 dark:text-neutral-50">
+          Welcome back, {currentUserName}
+        </h2>
+
+        {/* Monitor Header */}
         <div className="flex items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-slate-50 flex items-center gap-2">
-              <LayoutDashboard className="w-7 h-7 text-sky-600 shrink-0" />
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50 flex items-center gap-2">
+              <LayoutDashboard className="w-6 h-6 text-sky-600 shrink-0" />
               Monitor
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl">
@@ -312,29 +437,46 @@ export default function Dashboard({
           </div>
           <button
             onClick={onStartWizard}
-            className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-[13px] font-semibold transition-all active:scale-95 shadow-sm flex items-center justify-center gap-2 cursor-pointer shrink-0"
+            className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-[13px] font-semibold transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer shrink-0"
           >
             <Plus className="w-4 h-4" strokeWidth={2.5} /> New Machine Wizard
           </button>
         </div>
 
         {/* KPI cards */}
-        <div className="flex items-center gap-8">
-          {([
-            { label: 'Total Cells',     value: String(totalCells),  Icon: LayoutGrid, iconBg: 'bg-sky-100 dark:bg-sky-900/40',        iconColor: 'text-sky-600' },
-            { label: 'Op Groups',       value: String(totalGroups), Icon: Layers,     iconBg: 'bg-emerald-100 dark:bg-emerald-900/40', iconColor: 'text-emerald-600' },
-            { label: 'Active Stations', value: String(onlineCount), Icon: Radio,      iconBg: 'bg-violet-100 dark:bg-violet-900/40',  iconColor: 'text-violet-600' },
-          ] as { label: string; value: string; Icon: React.ElementType; iconBg: string; iconColor: string }[]).map((k) => (
-            <div key={k.label} className="w-1/4 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-100 dark:border-neutral-800 shadow-sm px-4 py-6 flex items-center gap-3">
-              <div className={`w-10 h-10 rounded-xl ${k.iconBg} flex items-center justify-center shrink-0`}>
-                <k.Icon className={`w-5 h-5 ${k.iconColor}`} />
-              </div>
-              <div>
-                <p className="text-[11px] text-neutral-400 font-medium leading-tight">{k.label}</p>
-                <p className="text-[22px] font-bold text-neutral-900 dark:text-neutral-100 tracking-tight leading-none mt-2">{k.value}</p>
-              </div>
-            </div>
-          ))}
+        <div className="flex items-stretch gap-8">
+          <KpiCard
+            label="Total Cells"
+            value={String(totalCells)}
+            icon={<LayoutGrid className="w-5 h-5" />}
+            accent="sky"
+            trend={trends.cells}
+            caption={trends.cells?.caption}
+          />
+          <KpiCard
+            label="Op Groups"
+            value={String(totalGroups)}
+            icon={<Layers className="w-5 h-5" />}
+            accent="emerald"
+            trend={trends.groups}
+            caption={trends.groups?.caption}
+          />
+          <KpiCard
+            label="Active Stations"
+            value={`${activePctAll}%`}
+            icon={<Radio className="w-5 h-5" />}
+            accent="emerald"
+            trend={trends.active}
+            progress={{ pct: activePctAll, caption: `${activeCountAll} active / ${inactiveCountAll} inactive`, barColorClass: 'bg-emerald-600' }}
+          />
+          <KpiCard
+            label="Machines Mapped"
+            value={`${mappedMachinesPctAll}%`}
+            icon={<Map className="w-5 h-5" />}
+            accent="sky"
+            trend={trends.mapped}
+            progress={{ pct: mappedMachinesPctAll, caption: `${mappedMachinesCountAll} / ${operations.length} stations`, barColorClass: 'bg-sky-600' }}
+          />
         </div>
 
         {/* Search Input */}
@@ -401,9 +543,34 @@ export default function Dashboard({
                   >
                     View All <ArrowUpRight className="w-3.5 h-3.5" />
                   </button>
-                  <button className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer">
-                    <MoreVertical className="w-4 h-4" />
-                  </button>
+                  <div className="relative">
+                    <button
+                      onClick={() => setIsExportMenuOpen(v => !v)}
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                      title="Export"
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+                    {isExportMenuOpen && (
+                      <>
+                        <div className="fixed inset-0 z-30" onClick={() => setIsExportMenuOpen(false)} />
+                        <div className="absolute right-0 mt-1 w-44 rounded-xl bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 shadow-lg py-1 z-40">
+                          <button
+                            onClick={handleExportCsv}
+                            className="w-full flex items-center gap-2 px-3 py-2 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors text-left cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#1a73e8]" />Export CSV
+                          </button>
+                          <button
+                            onClick={handleExportExcel}
+                            className="w-full flex items-center gap-2 px-3 py-2 text-[11px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors text-left cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-emerald-600" />Export Excel
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -438,7 +605,15 @@ export default function Dashboard({
                 </div>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                   <div>
-                    <h3 className="text-[17px] font-semibold text-neutral-900 dark:text-neutral-100 leading-snug">Buffer table transit</h3>
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-[17px] font-semibold text-neutral-900 dark:text-neutral-100 leading-snug">Buffer table transit</h3>
+                      <button
+                        onClick={onViewBufferRecords}
+                        className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-[12px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
+                      >
+                        View All <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                     <div className="mt-4">
                       {bufferTotals ? (() => {
                         const total = bufferTotals.total || 1;
@@ -453,16 +628,16 @@ export default function Dashboard({
                             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-2.5">
                               <span className="flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
                                 <span className="w-2 h-2 rounded-full bg-[#34a853]" />
-                                Sin error <span className="font-semibold text-neutral-700 dark:text-neutral-200">{bufferTotals.no_error.toLocaleString()}</span>
+                                No error <span className="font-semibold text-neutral-700 dark:text-neutral-200">{bufferTotals.no_error.toLocaleString()}</span>
                               </span>
                               <span className="flex items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
                                 <span className="w-2 h-2 rounded-full bg-rose-500" />
-                                Con error <span className="font-semibold text-rose-600 dark:text-rose-400">{bufferTotals.with_error.toLocaleString()}</span>
+                                With error <span className="font-semibold text-rose-600 dark:text-rose-400">{bufferTotals.with_error.toLocaleString()}</span>
                               </span>
                             </div>
                             <div className="mt-4">
                               <p className="text-[26px] font-semibold text-neutral-900 dark:text-neutral-100 tracking-tight leading-none">{bufferTotals.total.toLocaleString()}</p>
-                              <p className="text-[12px] text-neutral-400 dark:text-neutral-500 mt-1.5">Registros en buffer</p>
+                              <p className="text-[12px] text-neutral-400 dark:text-neutral-500 mt-1.5">Buffer records</p>
                             </div>
                           </>
                         );
@@ -481,7 +656,7 @@ export default function Dashboard({
                     {plantUsers.length === 0 ? (
                       <div className="flex flex-col items-center justify-center py-5 text-center gap-1">
                         <Users className="w-7 h-7 text-neutral-300 dark:text-neutral-600" />
-                        <p className="text-[11px] text-neutral-400">Sin usuarios registrados</p>
+                        <p className="text-[11px] text-neutral-400">No registered users</p>
                       </div>
                     ) : plantUsers.map((m) => (
                       <div key={m.id} className="flex items-center gap-3 p-2 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors">
@@ -514,185 +689,284 @@ export default function Dashboard({
           {/* RIGHT: Chart + Top Problemas */}
           <div className="flex flex-col gap-5">
 
-          {/* Chart — Transacciones en SQL */}
+          {/* Chart — Duración del Job por SP */}
           {(() => {
-            const today = new Date();
-            const fmtShort = (d: Date) => `${d.getDate()}/${d.getMonth()+1}`;
-            const fmtLong  = (d: Date) => d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' });
-            const fmtTip   = (d: Date) => d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
-            const days = chartRange === '7D' ? 7 : chartRange === '30D' ? 30 : 15;
-            const dateFrom = new Date(today); dateFrom.setDate(today.getDate() - (days - 1));
-            const xLabels   = Array.from({ length: days }, (_, i) => { const d = new Date(dateFrom); d.setDate(dateFrom.getDate() + i); return fmtShort(d); });
-            const tipLabels = Array.from({ length: days }, (_, i) => { const d = new Date(dateFrom); d.setDate(dateFrom.getDate() + i); return fmtTip(d); });
-            const allVals: Record<string, number[]> = {
-              '7D':  [150, 175, 205, 182, 212, 248, 230],
-              '15D': [150, 118, 142, 128, 172, 205, 182, 160, 212, 248, 285, 238, 218, 236, 230],
-              '30D': [120, 135, 115, 142, 158, 172, 155, 185, 172, 160, 148, 182, 205, 195, 220, 210, 195, 238, 230, 215, 178, 192, 148, 260, 238, 250, 265, 245, 238, 230],
-            };
-            const vals = allVals[chartRange];
+            const STEP_PALETTE = [
+              { line0: '#22d3ee', line1: '#0d9488', area: '#2dd4bf' },
+              { line0: '#0091FF', line1: '#0284C7', area: '#0284C7' },
+              { line0: '#FBBF24', line1: '#d97706', area: '#FBBF24' },
+            ];
+            const stepGroups = jobStepHistory.reduce<Record<string, JobStepHistoryRecord[]>>((acc, r) => {
+              (acc[r.step_name] ??= []).push(r);
+              return acc;
+            }, {});
+            const stepSeries = (Object.entries(stepGroups) as [string, JobStepHistoryRecord[]][]).map(([name, records], idx) => ({
+              name,
+              palette: STEP_PALETTE[idx] ?? STEP_PALETTE[0],
+              pts: [...records].reverse().slice(-jobChartRange),
+            })).filter(s => s.pts.length > 0);
+
             const W = 560, H = 210;
             const mL = 42, mB = 36, mT = 10, mR = 10;
             const cW = W - mL - mR, cH = H - mT - mB;
-            const vMin = 0, vMax = 300;
-            const toX = (i: number) => mL + (i / (vals.length - 1)) * cW;
-            const toY = (v: number) => mT + cH - ((v - vMin) / (vMax - vMin)) * cH;
-            const pts: [number,number][] = vals.map((v, i) => [toX(i), toY(v)]);
-            const yTicks = [50, 100, 150, 200, 250, 300];
-            const smooth = (p: [number,number][]) => {
-              let d = `M ${p[0][0]},${p[0][1]}`;
-              for (let i = 0; i < p.length - 1; i++) {
-                const p0 = p[Math.max(0, i-1)], p1 = p[i], p2 = p[i+1], p3 = p[Math.min(p.length-1, i+2)];
-                const cp1x = p1[0] + (p2[0] - p0[0]) / 6, cp1y = p1[1] + (p2[1] - p0[1]) / 6;
-                const cp2x = p2[0] - (p3[0] - p1[0]) / 6, cp2y = p2[1] - (p3[1] - p1[1]) / 6;
-                d += ` C ${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+            const refPts = stepSeries[0]?.pts ?? [];
+            const allVals = stepSeries.flatMap(s => s.pts.map(p => p.duration_seconds));
+            const yMax = Math.max(...(allVals.length ? allVals : [10]), 10);
+            const toX = (i: number, len: number) => mL + (i / Math.max(len - 1, 1)) * cW;
+            const toY = (v: number) => mT + cH - (v / yMax) * cH;
+            const smooth = (ps: { x: number; y: number }[]) => {
+              if (ps.length < 2) return '';
+              let d = `M ${ps[0].x} ${ps[0].y}`;
+              for (let i = 1; i < ps.length; i++) {
+                const p0 = ps[i - 2] ?? ps[0];
+                const p1 = ps[i - 1];
+                const p2 = ps[i];
+                const p3 = ps[Math.min(i + 1, ps.length - 1)];
+                const cp1x = p1.x + (p2.x - p0.x) / 6;
+                const cp1y = p1.y + (p2.y - p0.y) / 6;
+                const cp2x = p2.x - (p3.x - p1.x) / 6;
+                const cp2y = p2.y - (p3.y - p1.y) / 6;
+                d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
               }
               return d;
             };
-            const smoothArea = (p: [number,number][]) =>
-              smooth(p) + ` L ${p[p.length-1][0]},${mT+cH} L ${p[0][0]},${mT+cH} Z`;
-            const labelStep = days <= 7 ? 1 : days <= 15 ? 2 : 4;
+            const ySteps = 5;
+            const yTicks = Array.from({ length: ySteps + 1 }, (_, i) => Math.round((yMax / ySteps) * i));
+            const xLabelStep = Math.max(1, Math.ceil(refPts.length / 8));
+            const xLabels = refPts.map((p, i) =>
+              i % xLabelStep === 0 || i === refPts.length - 1
+                ? { i, label: p.run_datetime.slice(11, 16), len: refPts.length }
+                : null
+            ).filter(Boolean) as { i: number; label: string; len: number }[];
+
+            const fmtDuration = (s: number) => s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+            const lastDur = stepSeries[0]?.pts[stepSeries[0].pts.length - 1]?.duration_seconds ?? 0;
+            const avgDur = stepSeries[0]
+              ? stepSeries[0].pts.reduce((s, p) => s + p.duration_seconds, 0) / stepSeries[0].pts.length
+              : 0;
+            const trendPct = avgDur > 0 ? Math.round(((lastDur - avgDur) / avgDur) * 100) : 0;
+            const trendDown = trendPct <= 0;
+
             return (
               <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl flex flex-col p-6">
-
                 {/* Header */}
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h3 className="text-[15px] font-semibold text-neutral-800 dark:text-neutral-100">Transacciones en SQL</h3>
-                    <p className="text-[12px] text-neutral-400 mt-0.5">Tendencia de estaciones activas</p>
+                    <h3 className="text-[15px] font-semibold text-neutral-800 dark:text-neutral-100">Job Duration by SP</h3>
+                    <p className="text-[12px] text-neutral-400 mt-0.5">{targetDb} — Parse Results</p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="flex gap-0.5 bg-neutral-100 dark:bg-neutral-800 rounded-lg p-0.5">
-                      {(['7D','15D','30D'] as const).map(r => (
-                        <button key={r} type="button"
-                          onClick={() => setChartRange(r)}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${r === chartRange ? 'bg-red-600 text-white shadow-sm' : 'text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-200'}`}>
-                          {r}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-1.5 border border-neutral-200 dark:border-neutral-700 rounded-lg px-2.5 py-1.5 bg-white dark:bg-neutral-800 cursor-pointer select-none">
-                      <Calendar className="w-3.5 h-3.5 text-neutral-400 shrink-0"/>
-                      <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap">{fmtLong(dateFrom)} – {fmtLong(today)}</span>
-                    </div>
+                  <div className="flex items-center gap-1">
+                    {([60, 100, 200] as const).map(r => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setJobChartRange(r)}
+                        className={`px-3 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer ${
+                          jobChartRange === r
+                            ? 'bg-sky-600 text-white'
+                            : 'text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300'
+                        }`}
+                      >
+                        {r}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
                 {/* KPI */}
-                <div className="mt-3 flex items-end gap-2">
-                  <p className="text-[36px] font-semibold text-neutral-900 dark:text-neutral-100 tabular-nums leading-none tracking-tight">{vals[0]}</p>
-                  <span className="flex items-center gap-1 text-[13px] font-semibold text-teal-500 mb-1">
-                    <TrendingUp className="w-4 h-4" />+12%
-                  </span>
-                </div>
+                {stepSeries.length > 0 && (
+                  <div className="mt-3 flex items-baseline gap-2">
+                    <span className="text-[24px] font-semibold text-neutral-900 dark:text-neutral-100 tabular-nums leading-none tracking-tight">{fmtDuration(lastDur)}</span>
+                    <span className={`flex items-center gap-0.5 text-[13px] font-semibold mb-1 ${trendDown ? 'text-teal-500' : 'text-rose-500'}`}>
+                      <TrendingUp className="w-4 h-4" />
+                      {trendDown ? '' : '+'}{trendPct}%
+                    </span>
+                    <span className="text-[11px] text-neutral-400 dark:text-neutral-500">last step</span>
+                  </div>
+                )}
 
                 {/* Chart */}
                 <div className="mt-4" onMouseLeave={() => setSpHoverIdx(null)}>
-                  <svg
-                    width="100%"
-                    viewBox={`0 0 ${W} ${H}`}
-                    style={{ cursor: 'crosshair', display: 'block', aspectRatio: `${W}/${H}` }}
-                    onMouseMove={(e) => {
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      const svgX = ((e.clientX - rect.left) / rect.width) * W;
-                      const idx = Math.max(0, Math.min(vals.length - 1, Math.round((svgX - mL) / cW * (vals.length - 1))));
-                      setSpHoverIdx(idx);
-                    }}
-                  >
-                    <defs>
-                      <linearGradient id="txArea" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#2dd4bf" stopOpacity="0.35"/>
-                        <stop offset="100%" stopColor="#2dd4bf" stopOpacity="0.03"/>
-                      </linearGradient>
-                      <linearGradient id="txLine" x1={mL} y1="0" x2={W - mR} y2="0" gradientUnits="userSpaceOnUse">
-                        <stop offset="0%" stopColor="#22d3ee"/>
-                        <stop offset="100%" stopColor="#0d9488"/>
-                      </linearGradient>
-                    </defs>
+                  {loadingJobSteps ? (
+                    <div className="flex items-center justify-center h-40">
+                      <Loader2 className="w-6 h-6 animate-spin text-neutral-300" />
+                    </div>
+                  ) : stepSeries.length === 0 ? (
+                    <div className="flex items-center justify-center h-40 text-[12px] text-neutral-400">No job data</div>
+                  ) : (
+                    <svg
+                      width="100%"
+                      viewBox={`0 0 ${W} ${H}`}
+                      style={{ cursor: 'crosshair', display: 'block', aspectRatio: `${W}/${H}` }}
+                      onMouseMove={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const svgX = ((e.clientX - rect.left) / rect.width) * W;
+                        const len = refPts.length;
+                        const idx = Math.max(0, Math.min(len - 1, Math.round((svgX - mL) / cW * (len - 1))));
+                        setSpHoverIdx(idx);
+                      }}
+                    >
+                      <defs>
+                        {stepSeries.map((series, idx) => (
+                          <g key={series.name}>
+                            <linearGradient id={`dbStepArea${idx}`} x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor={series.palette.area} stopOpacity="0.35" />
+                              <stop offset="100%" stopColor={series.palette.area} stopOpacity="0.03" />
+                            </linearGradient>
+                            <linearGradient id={`dbStepLine${idx}`} x1={mL} y1="0" x2={W - mR} y2="0" gradientUnits="userSpaceOnUse">
+                              <stop offset="0%" stopColor={series.palette.line0} />
+                              <stop offset="100%" stopColor={series.palette.line1} />
+                            </linearGradient>
+                          </g>
+                        ))}
+                      </defs>
 
-                    {/* Y grid lines */}
-                    {yTicks.map(t => (
-                      <g key={t}>
-                        <line x1={mL} y1={toY(t)} x2={W-mR} y2={toY(t)} stroke="#f1f5f9" strokeWidth="1"/>
-                        <text x={mL-6} y={toY(t)+3.5} textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui,sans-serif">{t}</text>
-                      </g>
-                    ))}
-
-                    {/* X baseline */}
-                    <line x1={mL} y1={mT+cH} x2={W-mR} y2={mT+cH} stroke="#e2e8f0" strokeWidth="0.8"/>
-
-                    {/* Area fill */}
-                    <path d={smoothArea(pts)} fill="url(#txArea)"/>
-
-                    {/* Gradient stroke line */}
-                    <path d={smooth(pts)} fill="none" stroke="url(#txLine)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
-
-                    {/* Hover interaction */}
-                    {spHoverIdx !== null && (() => {
-                      const tx = pts[spHoverIdx][0], ty = pts[spHoverIdx][1];
-                      const tw = 118, th = 52;
-                      const ttx = Math.max(mL + tw/2 + 4, Math.min(W - mR - tw/2 - 4, tx));
-                      const tty = mT + 4;
-                      return (
-                        <g pointerEvents="none">
-                          <line x1={tx} y1={mT} x2={tx} y2={mT+cH} stroke="#2dd4bf" strokeWidth="1" strokeDasharray="4 3" opacity="0.65"/>
-                          <circle cx={tx} cy={ty} r="5" fill="#0d9488" stroke="white" strokeWidth="2.5"/>
-                          <rect x={ttx - tw/2} y={tty} width={tw} height={th} rx="8" fill="#0f172a" fillOpacity="0.92"/>
-                          <text x={ttx} y={tty+15} textAnchor="middle" fontSize="9" fill="#94a3b8" fontFamily="system-ui,sans-serif">{tipLabels[spHoverIdx]}</text>
-                          <text x={ttx} y={tty+31} textAnchor="middle" fontSize="13" fontWeight="700" fill="white" fontFamily="system-ui,sans-serif">{vals[spHoverIdx]}</text>
-                          <text x={ttx} y={tty+45} textAnchor="middle" fontSize="8.5" fill="#94a3b8" fontFamily="system-ui,sans-serif">transacciones</text>
+                      {/* Y grid */}
+                      {yTicks.map(t => (
+                        <g key={t}>
+                          <line x1={mL} y1={toY(t)} x2={W - mR} y2={toY(t)} stroke="#f1f5f9" strokeWidth="1" />
+                          <text x={mL - 6} y={toY(t) + 3.5} textAnchor="end" fontSize="9" fill="#94a3b8" fontFamily="system-ui,sans-serif">{t}</text>
                         </g>
-                      );
-                    })()}
+                      ))}
 
-                    {/* X axis labels */}
-                    {xLabels.map((lbl, i) => i % labelStep === 0 && (
-                      <text key={i} x={toX(i)} y={mT+cH+18} textAnchor="middle" fontSize="9" fill="#94a3b8" fontFamily="system-ui,sans-serif">{lbl}</text>
-                    ))}
+                      {/* X baseline */}
+                      <line x1={mL} y1={mT + cH} x2={W - mR} y2={mT + cH} stroke="#e2e8f0" strokeWidth="0.8" />
 
-                    {/* Fecha */}
-                    <text x={mL + cW/2} y={H-1} textAnchor="middle" fontSize="8" fill="#94a3b8" fontFamily="system-ui,sans-serif">Fecha</text>
-                  </svg>
+                      {/* Areas */}
+                      {stepSeries.map((series, idx) => {
+                        const coords = series.pts.map((p, i) => ({ x: toX(i, series.pts.length), y: toY(p.duration_seconds) }));
+                        const lp = smooth(coords);
+                        const ap = coords.length > 0
+                          ? lp + ` L ${coords[coords.length - 1].x} ${mT + cH} L ${coords[0].x} ${mT + cH} Z`
+                          : '';
+                        return <path key={`db-area-${series.name}`} d={ap} fill={`url(#dbStepArea${idx})`} />;
+                      })}
+
+                      {/* Lines */}
+                      {stepSeries.map((series, idx) => {
+                        const coords = series.pts.map((p, i) => ({ x: toX(i, series.pts.length), y: toY(p.duration_seconds) }));
+                        return (
+                          <path
+                            key={`db-line-${series.name}`}
+                            d={smooth(coords)}
+                            fill="none"
+                            stroke={`url(#dbStepLine${idx})`}
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        );
+                      })}
+
+                      {/* Hover */}
+                      {spHoverIdx !== null && refPts[spHoverIdx] && (() => {
+                        const refX = toX(spHoverIdx, refPts.length);
+                        const tw = 140, th = 16 + stepSeries.length * 18;
+                        const ttx = Math.max(mL + tw / 2 + 4, Math.min(W - mR - tw / 2 - 4, refX));
+                        const tty = mT + 4;
+                        return (
+                          <g pointerEvents="none">
+                            <line x1={refX} y1={mT} x2={refX} y2={mT + cH} stroke="#2dd4bf" strokeWidth="1" strokeDasharray="4 3" opacity="0.55" />
+                            {stepSeries.map((series, idx) => {
+                              const pt = series.pts[Math.min(spHoverIdx, series.pts.length - 1)];
+                              const cy = pt ? toY(pt.duration_seconds) : mT + cH;
+                              return <circle key={idx} cx={refX} cy={cy} r="5" fill={series.palette.line1} stroke="white" strokeWidth="2" />;
+                            })}
+                            <rect x={ttx - tw / 2} y={tty} width={tw} height={th} rx="8" fill="#0f172a" fillOpacity="0.92" />
+                            <text x={ttx} y={tty + 13} textAnchor="middle" fontSize="9" fill="#94a3b8" fontFamily="system-ui,sans-serif">{refPts[spHoverIdx]?.run_datetime.slice(11, 16)}</text>
+                            {stepSeries.map((series, idx) => {
+                              const pt = series.pts[Math.min(spHoverIdx, series.pts.length - 1)];
+                              return (
+                                <text key={idx} x={ttx} y={tty + 13 + (idx + 1) * 18} textAnchor="middle" fontSize="11" fontWeight="700" fill={series.palette.line0} fontFamily="system-ui,sans-serif">
+                                  {series.name}: {pt ? fmtDuration(pt.duration_seconds) : '—'}
+                                </text>
+                              );
+                            })}
+                          </g>
+                        );
+                      })()}
+
+                      {/* X labels */}
+                      {xLabels.map(({ i, label, len }) => (
+                        <text key={i} x={toX(i, len)} y={mT + cH + 18} textAnchor="middle" fontSize="9" fill="#94a3b8" fontFamily="system-ui,sans-serif">{label}</text>
+                      ))}
+                      <text x={mL + cW / 2} y={H - 1} textAnchor="middle" fontSize="8" fill="#94a3b8" fontFamily="system-ui,sans-serif">Time</text>
+                    </svg>
+                  )}
                 </div>
+
+                {/* Legend */}
+                {stepSeries.length > 0 && (
+                  <div className="flex items-center gap-3 mt-2 flex-wrap">
+                    {stepSeries.map(series => (
+                      <span key={series.name} className="flex items-center gap-1.5 text-[10px] font-bold text-neutral-500 dark:text-neutral-400">
+                        <span className="w-3 h-1.5 rounded-full inline-block" style={{ background: `linear-gradient(90deg, ${series.palette.line0}, ${series.palette.line1})` }} />
+                        {series.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })()}
 
-          {/* RIGHT: Top Problems */}
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5" style={{ minHeight: 320 }}>
+          {/* RIGHT: Top Stations with Errors */}
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5">
             <div className="flex items-start justify-between">
               <div>
-                <h3 className="text-[15px] font-semibold text-neutral-800 dark:text-neutral-100">Top Problemas</h3>
-                <p className="text-[12px] text-neutral-400 mt-0.5">Operaciones con alertas activas</p>
+                <h3 className="text-[15px] font-semibold text-neutral-800 dark:text-neutral-100">Top Stations with Errors</h3>
+                <p className="text-[12px] text-neutral-400 mt-0.5">
+                  {(() => {
+                    const affected = stations.filter(s => s.With_Error > 0);
+                    return affected.length > 0 ? `${Math.min(affected.length, 8)} affected stations` : 'No stations with errors';
+                  })()}
+                </p>
               </div>
-              <button type="button" className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 cursor-pointer p-0.5">
-                <MoreVertical className="w-4 h-4" />
+              <button
+                onClick={loadStations}
+                disabled={loadingStations}
+                className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 cursor-pointer p-0.5 transition-colors disabled:opacity-50"
+              >
+                {loadingStations ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
               </button>
             </div>
             {(() => {
-              const ftqNullCount = operations.filter(o => o.FTQ_DATA_Result === null).length;
-              const uttNullCount = operations.filter(o => o.FTQ_DATA_UTT === null).length;
-              const gblue = ['bg-[#e8f0fe]','bg-[#d2e3fc]','bg-[#669df6]','bg-[#4285f4]','bg-[#1a73e8]','bg-[#1967d2]'];
-              const problems = [
-                { label: 'Do Not Move',    count: safetyCount,  shades: gblue },
-                { label: 'FTQ sin config', count: ftqNullCount, shades: gblue },
-                { label: 'Eliminadas',     count: deletedCount, shades: gblue },
-                { label: 'UTT sin config', count: uttNullCount, shades: gblue },
-              ];
-              const maxCount = Math.max(...problems.map(p => p.count), 1);
+              if (loadingStations) {
+                return <div className="mt-5 flex items-center justify-center py-8"><Loader2 className="w-5 h-5 animate-spin text-neutral-400" /></div>;
+              }
+              const affected = stations.filter(s => s.With_Error > 0);
+              if (affected.length === 0) {
+                return <div className="mt-5 flex items-center justify-center py-8"><p className="text-[12px] text-neutral-400">No stations with errors</p></div>;
+              }
+              const top = [...affected].sort((a, b) => b.With_Error - a.With_Error).slice(0, 8);
+              const maxErr = Math.max(...top.map(s => s.With_Error), 1);
               const TILES = 6;
+              const shades = ['bg-[#e8f0fe]','bg-[#d2e3fc]','bg-[#669df6]','bg-[#4285f4]','bg-[#1a73e8]','bg-[#1967d2]'];
               return (
                 <div className="mt-5 flex flex-col gap-4">
-                  {problems.map(({ label, count, shades }) => {
-                    const filled = Math.max(count > 0 ? 1 : 0, Math.round((count / maxCount) * TILES));
+                  {top.map(s => {
+                    const filled = Math.max(s.With_Error > 0 ? 1 : 0, Math.round((s.With_Error / maxErr) * TILES));
                     return (
-                      <div key={label} className="flex items-center gap-3">
-                        <span className="text-[12px] font-medium text-neutral-500 dark:text-neutral-400 w-24 shrink-0 leading-tight">{label}</span>
+                      <div
+                        key={s.StationOP}
+                        className="flex items-center gap-3 cursor-pointer group"
+                        onClick={onViewBufferRecords}
+                      >
+                        <div className="w-24 shrink-0">
+                          <p className="text-[12px] font-medium text-neutral-800 dark:text-neutral-200 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors">OP {s.StationOP}</p>
+                          <p className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400 truncate">{s.StationID}</p>
+                        </div>
                         <div className="flex gap-0.5 flex-1">
                           {Array.from({ length: TILES }, (_, i) => (
-                            <div key={i} className={`h-6 flex-1 rounded-md ${i < filled ? shades[i] : 'bg-neutral-100 dark:bg-neutral-800'}`} />
+                            <div
+                              key={i}
+                              className={`h-6 flex-1 rounded-md transition-colors ${
+                                i < filled ? shades[i] : 'bg-neutral-100 dark:bg-neutral-800'
+                              }`}
+                            />
                           ))}
                         </div>
-                        <span className="text-[13px] font-semibold text-neutral-800 dark:text-neutral-100 w-6 text-right tabular-nums">{count}</span>
+                        <span className="text-[13px] font-semibold text-neutral-800 dark:text-neutral-100 tabular-nums shrink-0">{s.With_Error}</span>
                       </div>
                     );
                   })}
@@ -922,7 +1196,7 @@ export default function Dashboard({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            onClick={() => setSelectedFromTree(false)}
+            onClick={() => { setSelectedFromTree(false); setEditStationModalOpen(false); }}
             className="fixed inset-0 z-60 bg-black/50 backdrop-blur-sm"
           />
 
@@ -942,9 +1216,19 @@ export default function Dashboard({
                   <Cpu className="w-5 h-5 text-[#1a73e8]" />
                 </div>
                 <div>
-                  <h2 className="text-lg font-semibold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight">
-                    {selectedOp.StationName}
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-lg font-semibold tracking-tight text-neutral-900 dark:text-neutral-50 leading-tight">
+                      {selectedOp.StationName}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setEditStationModalOpen(true)}
+                      aria-label="Edit station"
+                      className="text-neutral-400 hover:text-sky-500 dark:hover:text-sky-400 transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                   <p className="text-[11px] text-neutral-400 font-medium mt-0.5">
                     Station specs &amp; configuration
                   </p>
@@ -952,7 +1236,7 @@ export default function Dashboard({
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedFromTree(false)}
+                onClick={() => { setSelectedFromTree(false); setEditStationModalOpen(false); }}
                 className="text-[11px] font-medium text-neutral-500 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 px-3 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ml-3"
               >
                 Close
@@ -1021,57 +1305,7 @@ export default function Dashboard({
                 </div>
               </div>
 
-              {/* Assembly Component */}
-              {(() => {
-                const parentGroup = groups.find(g => g.id === selectedOp.id_GROUP);
-                const activeAssembly = assemblies.find(asm => asm.Name === parentGroup?.AssemblyName);
-                const subComponents = assemblies.filter(asm => asm.Parent === activeAssembly?.Name);
-                return (
-                  <div>
-                    <h3 className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400 mb-3">Assembly Component</h3>
-                    {activeAssembly ? (
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between py-2.5 px-4 bg-[#e8f0fe] dark:bg-[#1a73e8]/10 rounded-xl border border-[#d2e3fc] dark:border-[#1a73e8]/20">
-                          <span className="font-mono text-[11px] text-[#1a73e8]">{activeAssembly.Name}</span>
-                          <span className="text-[10px] text-[#1a73e8]/70 truncate ml-2 max-w-36">{activeAssembly.Description || 'No description'}</span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div className="py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block mb-1">Level</span>
-                            <span className="text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
-                              {activeAssembly.Parent ? `Sub (${activeAssembly.Parent})` : 'Main Assembly'}
-                            </span>
-                          </div>
-                          <div className="py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block mb-1">Traceability</span>
-                            <span className="text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
-                              {activeAssembly.MainSerial ? `Serial (${activeAssembly.SerialLength || 'Any'} dg)` : 'Lot/Group'}
-                            </span>
-                          </div>
-                        </div>
-                        {subComponents.length > 0 && (
-                          <div className="space-y-1.5">
-                            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block px-1">
-                              Child components ({subComponents.length})
-                            </span>
-                            {subComponents.map(sub => (
-                              <div key={sub.id} className="flex items-center justify-between py-2 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
-                                <span className="font-mono text-[10px] text-[#1a73e8]">{sub.Name}</span>
-                                <span className="text-[10px] text-neutral-400 truncate ml-2 max-w-36">{sub.Description}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="flex items-center gap-2 py-3 px-4 bg-amber-50 dark:bg-amber-950/20 rounded-xl border border-amber-100 dark:border-amber-900/40 text-[11px] text-amber-700 dark:text-amber-400">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        No assembly registered in [TA_ASSEMBLY_DEF] for this station.
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
+              <AssemblyComponentSection selectedOp={selectedOp} groups={groups} assemblies={assemblies} />
 
               {/* Mapping Headers */}
               <div>
@@ -1177,6 +1411,19 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
         </>
       )}
       </AnimatePresence>
+
+      <EditStationModal
+        isOpen={editStationModalOpen}
+        op={selectedOp}
+        onClose={() => setEditStationModalOpen(false)}
+        onSave={async (data) => {
+          if (!selectedOp) return;
+          await onUpdateStationFields(selectedOp, data);
+          setEditStationModalOpen(false);
+          setSelectedFromTree(false);
+          setSelectedOp(null);
+        }}
+      />
 
       {/* FOLDER DETAIL MODAL */}
       <AnimatePresence>
@@ -1471,6 +1718,93 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
       )}
       </AnimatePresence>
 
+    </div>
+  );
+}
+
+interface AssemblyComponentSectionProps {
+  selectedOp: LineOperation;
+  groups: LineGroup[];
+  assemblies: AssemblyDef[];
+}
+
+function AssemblyComponentSection({ selectedOp, groups, assemblies }: AssemblyComponentSectionProps) {
+  const parentGroup = groups.find(g => g.id === selectedOp.id_GROUP);
+  const activeAssembly = assemblies.find(asm => asm.Name === parentGroup?.AssemblyName);
+  const { lotComponents, assembledComponents } = useGroupComponentsViewModel(parentGroup?.id ?? null);
+
+  return (
+    <div>
+      <h3 className="text-[10px] font-semibold uppercase tracking-widest text-neutral-400 mb-3">Assembly Component</h3>
+      <div className={`flex items-center gap-2 py-2 px-4 rounded-xl border mb-3 ${
+        parentGroup?.isAsmOP_or_FTC === 1
+          ? 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/40'
+          : 'bg-neutral-50 dark:bg-neutral-900 border-neutral-100 dark:border-neutral-800'
+      }`}>
+        <span className={`w-2 h-2 rounded-full shrink-0 ${
+          parentGroup?.isAsmOP_or_FTC === 1 ? 'bg-emerald-400' : 'bg-neutral-400'
+        }`} />
+        <span className={`text-[10px] font-bold uppercase tracking-widest ${
+          parentGroup?.isAsmOP_or_FTC === 1
+            ? 'text-emerald-700 dark:text-emerald-400'
+            : 'text-neutral-500'
+        }`}>
+          {parentGroup?.isAsmOP_or_FTC === 1 ? 'Assembles component' : 'No component assembly'}
+        </span>
+      </div>
+      {activeAssembly ? (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between py-2.5 px-4 bg-[#e8f0fe] dark:bg-[#1a73e8]/10 rounded-xl border border-[#d2e3fc] dark:border-[#1a73e8]/20">
+            <span className="font-mono text-[11px] text-[#1a73e8]">{activeAssembly.Name}</span>
+            <span className="text-[10px] text-[#1a73e8]/70 truncate ml-2 max-w-36">{activeAssembly.Description || 'No description'}</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block mb-1">Level</span>
+              <span className="text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+                {activeAssembly.Parent ? `Sub (${activeAssembly.Parent})` : 'Main Assembly'}
+              </span>
+            </div>
+            <div className="py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block mb-1">Traceability</span>
+              <span className="text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+                {activeAssembly.MainSerial ? `Serial (${activeAssembly.SerialLength || 'Any'} dg)` : 'Lot/Group'}
+              </span>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 py-3 px-4 bg-amber-50 dark:bg-amber-950/20 rounded-xl border border-amber-100 dark:border-amber-900/40 text-[11px] text-amber-700 dark:text-amber-400">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          No assembly registered in [TA_ASSEMBLY_DEF] for this station.
+        </div>
+      )}
+      {lotComponents.length > 0 && (
+        <div className="space-y-1.5 mt-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block px-1">
+            Lot Components ({lotComponents.length})
+          </span>
+          {lotComponents.map(c => (
+            <div key={c.Name} className="flex items-center justify-between py-2 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+              <span className="font-mono text-[10px] text-[#1a73e8]">{c.Name}</span>
+              <span className="text-[10px] text-neutral-400 truncate ml-2 max-w-36">{c.Description}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {assembledComponents.length > 0 && (
+        <div className="space-y-1.5 mt-2">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block px-1">
+            Assembled Components ({assembledComponents.length})
+          </span>
+          {assembledComponents.map(c => (
+            <div key={c.Name} className="flex items-center justify-between py-2 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
+              <span className="font-mono text-[10px] text-[#1a73e8]">{c.Name}</span>
+              <span className="text-[10px] text-neutral-400 truncate ml-2 max-w-36">{c.Description}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

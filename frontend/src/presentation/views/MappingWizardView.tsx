@@ -1,5 +1,5 @@
-import { Database, MapPin, Cpu, Hash, Layers, CheckCircle, AlertCircle, Table, GitMerge, Link2, BarChart2, GitCompare, User, Lock, AlertTriangle } from 'lucide-react';
-import { LineOperation, LineGroup } from '../../domain/entities';
+import { Database, MapPin, Cpu, Hash, Layers, CheckCircle, AlertCircle, Table, GitMerge, Link2, BarChart2, GitCompare, User, Lock, AlertTriangle, GitFork } from 'lucide-react';
+import { LineOperation, LineGroup, SchemaVariant, AssemblyDef } from '../../domain/entities';
 import { CustomDropdown } from '../components/CustomDropdown';
 import { LastStationRecord, MappingRow } from '../viewmodels/useMappingWizardViewModel';
 
@@ -43,6 +43,9 @@ interface MappingWizardViewProps {
   lastRecord: LastStationRecord | null;
   loadingRecord: boolean;
   recordError: string | null;
+  schemaVariants?: SchemaVariant[];
+  selectedVariantId?: number | 'union';
+  onSelectVariant?: (id: number | 'union') => void;
   mappingRows: MappingRow[];
   editableRows: MappingRow[];
   onEditRow: (index: number, field: keyof MappingRow, value: MappingRow[keyof MappingRow]) => void;
@@ -51,6 +54,7 @@ interface MappingWizardViewProps {
   currentHeaders?: string[];
   credentials?: { username: string; password: string };
   onCredentialChange?: (field: 'username' | 'password', value: string) => void;
+  assemblyList?: AssemblyDef[];
 }
 
 const NUM_INPUT = "w-12 text-center font-mono text-[11px] bg-slate-100 dark:bg-slate-700/60 border border-transparent focus:border-sky-400 focus:bg-white dark:focus:bg-slate-700 rounded-lg px-1 py-1.5 outline-none transition-colors";
@@ -70,6 +74,9 @@ export default function MappingWizardView({
   lastRecord,
   loadingRecord,
   recordError,
+  schemaVariants = [],
+  selectedVariantId = 'union',
+  onSelectVariant,
   mappingRows,
   editableRows,
   onEditRow,
@@ -78,6 +85,7 @@ export default function MappingWizardView({
   currentHeaders = [],
   credentials = { username: '', password: '' },
   onCredentialChange,
+  assemblyList = [],
 }: MappingWizardViewProps) {
   const parentGroup = groups.find(g => g.id === op.id_GROUP);
   const assemblyName = parentGroup?.AssemblyName || '—';
@@ -98,9 +106,9 @@ export default function MappingWizardView({
                 <span className="text-[9px] font-black text-sky-600 dark:text-sky-400 uppercase tracking-widest font-mono">Step 1 of N</span>
                 <span className="h-px flex-1 bg-sky-200 dark:bg-sky-900/50" />
               </div>
-              <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Validación de Información</h2>
+              <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Information Validation</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Confirma los datos de la estación seleccionada y elige la base de datos desde donde se extraerán los headers para el mapeo.
+                Confirm the selected station's data and choose the database from which headers will be extracted for mapping.
               </p>
             </div>
           </div>
@@ -109,7 +117,7 @@ export default function MappingWizardView({
 
             <div>
               <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block mb-3">
-                Resumen de Estación
+                Station Summary
               </label>
               <div className="border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
 
@@ -177,13 +185,13 @@ export default function MappingWizardView({
 
             <div className="space-y-2">
               <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
-                Base de datos de extracción de headers
+                Header Extraction Database
               </label>
 
               {loadingDatabases ? (
                 <div className="flex items-center gap-2 text-xs text-slate-500 bg-slate-50 dark:bg-slate-800/40 rounded-xl px-4 py-3 border border-slate-200 dark:border-slate-700">
                   <span className="w-3.5 h-3.5 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
-                  Cargando bases de datos disponibles…
+                  Loading available databases…
                 </div>
               ) : (
                 <CustomDropdown
@@ -194,15 +202,15 @@ export default function MappingWizardView({
                   }))}
                   selectedValue={mappingDb}
                   onSelect={onSelectDb}
-                  placeholder="-- Selecciona una base de datos --"
-                  searchPlaceholder="Buscar base de datos..."
+                  placeholder="-- Select a database --"
+                  searchPlaceholder="Search database..."
                   icon={<Database className="w-4 h-4 text-indigo-500" />}
                 />
               )}
 
               {!loadingDatabases && availableDatabases.length === 0 && (
                 <p className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
-                  No se encontraron bases de datos. Verifica la conexión al servidor.
+                  No databases found. Check the server connection.
                 </p>
               )}
             </div>
@@ -224,9 +232,9 @@ export default function MappingWizardView({
                 <span className="text-[9px] font-black text-sky-600 dark:text-sky-400 uppercase tracking-widest font-mono">Step 2 of N</span>
                 <span className="h-px flex-1 bg-sky-200 dark:bg-sky-900/50" />
               </div>
-              <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Extracción de Headers</h2>
+              <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Schema Identification</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Resultado del último registro encontrado en <span className="font-mono font-bold text-sky-600 dark:text-sky-400">[{mappingDb}]</span> para <span className="font-mono font-bold text-slate-700 dark:text-slate-300">{op.StationID}</span>.
+                Analysis of schema variants detected in <span className="font-mono font-bold text-sky-600 dark:text-sky-400">[{mappingDb}]</span> for <span className="font-mono font-bold text-slate-700 dark:text-slate-300">{op.StationID}</span>. If multiple schemas exist, select the variant or use the union to cover the full history.
               </p>
             </div>
           </div>
@@ -238,7 +246,7 @@ export default function MappingWizardView({
                 <span className="absolute inset-0 rounded-full border-4 border-t-slate-400 dark:border-t-slate-500 animate-spin" />
               </div>
               <div className="text-center space-y-1.5">
-                <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Ejecutando query…</p>
+                <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Running query…</p>
                 <p className="text-[10px] text-slate-400 font-mono leading-relaxed">
                   SELECT TOP 1 * FROM [{mappingDb}].[dbo]<br />
                   .[_status_backup] WHERE StationID = '{op.StationID}'<br />
@@ -252,7 +260,7 @@ export default function MappingWizardView({
             <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 rounded-2xl p-5 flex items-start gap-3">
               <AlertCircle className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
               <div>
-                <p className="text-xs font-bold text-rose-700 dark:text-rose-400">Error al ejecutar el query</p>
+                <p className="text-xs font-bold text-rose-700 dark:text-rose-400">Error running the query</p>
                 <p className="text-[11px] text-rose-600 dark:text-rose-500 mt-1 font-mono">{recordError}</p>
               </div>
             </div>
@@ -262,8 +270,81 @@ export default function MappingWizardView({
             <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/30 rounded-2xl p-5 flex items-start gap-3">
               <AlertCircle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
               <div>
-                <p className="text-xs font-bold text-amber-700 dark:text-amber-400">Sin registros encontrados</p>
+                <p className="text-xs font-bold text-amber-700 dark:text-amber-400">No records found</p>
                 <p className="text-[11px] text-amber-600 dark:text-amber-500 mt-1">{lastRecord.message}</p>
+              </div>
+            </div>
+          )}
+
+          {!loadingRecord && !recordError && lastRecord && lastRecord.row && schemaVariants.length > 1 && (
+            <div className="rounded-2xl border border-amber-400/30 bg-amber-500/5 dark:bg-amber-900/10 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <div className="w-6 h-6 rounded-lg bg-amber-500/20 flex items-center justify-center shrink-0">
+                  <GitFork className="w-3.5 h-3.5 text-amber-500" />
+                </div>
+                <span className="text-[10px] font-black uppercase tracking-widest text-amber-600 dark:text-amber-400">
+                  Schema Evolution — {schemaVariants.length} variants detected
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {/* Union option */}
+                <button
+                  onClick={() => onSelectVariant?.('union')}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all ${
+                    selectedVariantId === 'union'
+                      ? 'border-sky-400 bg-sky-50 dark:bg-sky-900/20'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 hover:border-sky-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 mb-1">
+                    <div className={`w-3 h-3 rounded-full border-2 shrink-0 ${selectedVariantId === 'union' ? 'border-sky-500 bg-sky-500' : 'border-slate-400'}`} />
+                    <span className="text-[10px] font-black uppercase tracking-widest text-sky-600 dark:text-sky-400">Union — all fields</span>
+                    <span className="text-[9px] font-bold text-sky-500 bg-sky-100 dark:bg-sky-900/40 px-1.5 py-0.5 rounded-full ml-auto">Recommended</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1 ml-5">
+                    {Array.from(new Set(schemaVariants.flatMap(v => v.headers))).map(h => (
+                      <span key={h} className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/30 text-sky-700 dark:text-sky-300">
+                        {h}
+                      </span>
+                    ))}
+                  </div>
+                </button>
+
+                {/* Individual variants */}
+                {schemaVariants.map(v => (
+                  <button
+                    key={v.variant_id}
+                    onClick={() => onSelectVariant?.(v.variant_id)}
+                    className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all ${
+                      selectedVariantId === v.variant_id
+                        ? 'border-sky-400 bg-sky-50 dark:bg-sky-900/20'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 hover:border-sky-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 mb-1">
+                      <div className={`w-3 h-3 rounded-full border-2 shrink-0 ${selectedVariantId === v.variant_id ? 'border-sky-500 bg-sky-500' : 'border-slate-400'}`} />
+                      <span className="text-[10px] font-black text-slate-700 dark:text-slate-200">
+                        Schema {v.variant_id === 0 ? 'current' : `previous ${v.variant_id}`}
+                      </span>
+                      <span className="text-[9px] font-mono text-slate-400 ml-auto">
+                        {v.record_count.toLocaleString()} records
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 ml-5">
+                      <span className="text-[9px] text-slate-400 font-mono whitespace-nowrap">
+                        {v.first_seen?.slice(0, 10) ?? '—'} → {v.last_seen?.slice(0, 10) ?? '—'}
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {v.headers.map(h => (
+                          <span key={h} className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300">
+                            {h}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </button>
+                ))}
               </div>
             </div>
           )}
@@ -277,9 +358,9 @@ export default function MappingWizardView({
                     <BarChart2 className="w-3.5 h-3.5 text-white" />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <span className="text-[9px] font-black uppercase tracking-widest text-indigo-400 block">Registros globales</span>
+                    <span className="text-[9px] font-black uppercase tracking-widest text-indigo-400 block">Global Records</span>
                     <span className="text-xs font-black text-indigo-700 dark:text-indigo-300">
-                      {lastRecord.total_count.toLocaleString()} registros con STATUS = '9999' para{' '}
+                      {lastRecord.total_count.toLocaleString()} records with STATUS = '9999' for{' '}
                       <span className="font-mono">{op.StationID}</span> en <span className="font-mono">[{mappingDb}]</span>
                     </span>
                   </div>
@@ -291,7 +372,7 @@ export default function MappingWizardView({
 
               <div className="flex items-center justify-between">
                 <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">
-                  Columnas encontradas
+                  Columns Found
                 </label>
                 <span className="text-[9px] font-mono font-bold text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-900/30 border border-sky-200 dark:border-sky-800/40 px-2.5 py-0.5 rounded-full">
                   {lastRecord.columns.length} cols · [{lastRecord.table_name}]
@@ -300,8 +381,8 @@ export default function MappingWizardView({
 
               <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-xs">
                 <div className="grid grid-cols-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700 px-4 py-2">
-                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Columna</span>
-                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Valor</span>
+                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Column</span>
+                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">Value</span>
                 </div>
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
                   {lastRecord.columns.map((col, i) => {
@@ -347,11 +428,11 @@ export default function MappingWizardView({
                 <span className="text-[9px] font-black text-sky-600 dark:text-sky-400 uppercase tracking-widest font-mono">Step 3 of N</span>
                 <span className="h-px flex-1 bg-sky-200 dark:bg-sky-900/50" />
               </div>
-              <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Mapeo de Headers</h2>
+              <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Header Mapping</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Revisa y ajusta los valores de cada fila antes de ejecutar el INSERT en{' '}
+                Review and adjust the values of each row before executing the INSERT into{' '}
                 <span className="font-mono font-bold text-slate-700 dark:text-slate-300">[TA_LINE_OPERATION_MAP]</span>.
-                Los campos en gris son de solo lectura.
+                Fields in gray are read-only.
               </p>
             </div>
           </div>
@@ -360,9 +441,9 @@ export default function MappingWizardView({
             <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/30 rounded-2xl p-5 flex items-start gap-3">
               <AlertCircle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
               <div>
-                <p className="text-xs font-bold text-amber-700 dark:text-amber-400">Sin headers mapeables</p>
+                <p className="text-xs font-bold text-amber-700 dark:text-amber-400">No mappable headers</p>
                 <p className="text-[11px] text-amber-600 dark:text-amber-500 mt-1">
-                  No se encontraron columnas Name/Data no nulas en el registro extraído.
+                  No non-null Name/Data columns found in the extracted record.
                 </p>
               </div>
             </div>
@@ -371,170 +452,173 @@ export default function MappingWizardView({
 
               <div className="flex items-center justify-between">
                 <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">
-                  Registros a insertar
+                  Records to Insert
                 </label>
                 <span className="text-[9px] font-mono font-bold text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-900/30 border border-sky-200 dark:border-sky-800/40 px-2.5 py-0.5 rounded-full">
-                  {editableRows.length} filas · id_GROUP {op.id_GROUP}
+                  {editableRows.length} rows · id_GROUP {op.id_GROUP}
                 </span>
               </div>
 
               {/* Horizontally scrollable editable table */}
               <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-xs">
                 <div className="overflow-x-auto custom-scrollbar">
-                  <table className="w-full border-collapse text-left" style={{ minWidth: '1400px' }}>
+                  <table className="w-full border-collapse text-left" style={{ minWidth: '1600px' }}>
                     <thead>
                       <tr className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700">
                         <th className={TH_LEFT} style={{ minWidth: '2rem' }}>#</th>
-                        <th className={TH} style={{ minWidth: '60px' }}>id_GROUP</th>
                         <th className={TH_LEFT} style={{ minWidth: '180px' }}>NAME_IN_HEADER</th>
                         <th className={TH} style={{ minWidth: '70px' }}>IN_TABLE</th>
                         <th className={TH_LEFT} style={{ minWidth: '150px' }}>DISPLAY_NAME</th>
-                        <th className={TH} style={{ minWidth: '55px' }}>POS</th>
-                        <th className={TH} style={{ minWidth: '55px' }}>FTC</th>
-                        <th className={TH} style={{ minWidth: '90px' }}>TYPE</th>
-                        <th className={TH} style={{ minWidth: '65px' }}>FTQ_Error</th>
-                        <th className={TH} style={{ minWidth: '100px' }}>FTQ_ErrGrp</th>
-                        <th className={TH} style={{ minWidth: '65px' }}>FTQ_Ord</th>
-                        <th className={TH} style={{ minWidth: '60px' }}>Report</th>
-                        <th className={TH} style={{ minWidth: '110px' }}>AssemblyName</th>
-                        <th className={TH} style={{ minWidth: '65px' }}>Numeric</th>
-                        <th className={TH} style={{ minWidth: '65px' }}>Multiplier</th>
-                        <th className={TH} style={{ minWidth: '90px' }}>UOMCode</th>
-                        <th className={TH} style={{ minWidth: '60px' }}>Y_Axis</th>
-                        <th className={TH} style={{ minWidth: '60px' }}>X_Axis</th>
+                        <th className={TH} style={{ minWidth: '45px' }}>POS</th>
+                        <th className={TH} style={{ minWidth: '40px' }}>FTC</th>
+                        <th className={TH} style={{ minWidth: '110px' }}>TYPE</th>
+                        <th className={TH} style={{ minWidth: '55px' }}>FTQ Err</th>
+                        <th className={TH} style={{ minWidth: '100px' }}>FTQ ErrGrp</th>
+                        <th className={TH} style={{ minWidth: '60px' }}>FTQ Ord</th>
+                        <th className={TH} style={{ minWidth: '50px' }}>Report</th>
+                        <th className={TH} style={{ minWidth: '130px' }}>AssemblyName</th>
+                        <th className={TH} style={{ minWidth: '55px' }}>Numeric</th>
+                        <th className={TH} style={{ minWidth: '75px' }}>Multiplier</th>
+                        <th className={TH} style={{ minWidth: '80px' }}>UOMCode</th>
+                        <th className={TH} style={{ minWidth: '50px' }}>Y Axis</th>
+                        <th className={TH} style={{ minWidth: '50px' }}>X Axis</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {editableRows.map((row, i) => (
-                        <tr
-                          key={row.NAME_IN_TABLE}
-                          className={`transition-colors hover:bg-sky-50/40 dark:hover:bg-sky-900/10 ${
-                            i % 2 === 0 ? 'bg-white dark:bg-slate-900/20' : 'bg-slate-50/40 dark:bg-slate-800/20'
-                          }`}
-                        >
-                          <td className="px-3 py-2">
-                            <span className="text-[10px] font-mono text-slate-400">{i + 1}</span>
-                          </td>
+                      {editableRows.map((row, i) => {
+                        const chk = "w-3.5 h-3.5 accent-sky-600 cursor-pointer";
+                        const inp = "w-full rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-800 dark:text-slate-100 focus:outline-none focus:border-sky-400 transition-all";
+                        return (
+                          <tr
+                            key={row.NAME_IN_TABLE + i}
+                            className={`transition-colors hover:bg-sky-50/40 dark:hover:bg-sky-900/10 ${
+                              i % 2 === 0 ? 'bg-white dark:bg-slate-900/20' : 'bg-slate-50/40 dark:bg-slate-800/20'
+                            }`}
+                          >
+                            <td className="px-3 py-2">
+                              <span className="text-[10px] font-mono text-slate-400">{i + 1}</span>
+                            </td>
 
-                          {/* id_GROUP — editable number */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="number" min={1} value={row.id_GROUP}
-                              onChange={e => onEditRow(i, 'id_GROUP', Number(e.target.value))}
-                              className={NUM_INPUT} />
-                          </td>
+                            {/* NAME_IN_HEADER — read-only */}
+                            <td className="px-3 py-2">
+                              <span className="text-[11px] font-mono font-medium text-slate-700 dark:text-slate-200 block truncate max-w-45">{row.NAME_IN_HEADER}</span>
+                            </td>
 
-                          {/* NAME_IN_HEADER — read-only */}
-                          <td className="px-3 py-2">
-                            <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 block truncate max-w-45">{row.NAME_IN_HEADER}</span>
-                          </td>
+                            {/* NAME_IN_TABLE — read-only */}
+                            <td className="px-3 py-2 text-center">
+                              <span className="text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400">{row.NAME_IN_TABLE}</span>
+                            </td>
 
-                          {/* NAME_IN_TABLE — read-only */}
-                          <td className="px-3 py-2 text-center">
-                            <span className="text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400">{row.NAME_IN_TABLE}</span>
-                          </td>
+                            {/* DISPLAY_NAME — editable text */}
+                            <td className="px-3 py-2">
+                              <input type="text" value={row.DISPLAY_NAME}
+                                onChange={e => onEditRow(i, 'DISPLAY_NAME', e.target.value)}
+                                className={inp} />
+                            </td>
 
-                          {/* DISPLAY_NAME — editable text */}
-                          <td className="px-3 py-2">
-                            <input type="text" value={row.DISPLAY_NAME}
-                              onChange={e => onEditRow(i, 'DISPLAY_NAME', e.target.value)}
-                              className={TEXT_INPUT} />
-                          </td>
+                            {/* POSITION — read-only */}
+                            <td className="px-3 py-2 text-center">
+                              <span className="text-[11px] font-mono text-slate-500">{row.POSITION}</span>
+                            </td>
 
-                          {/* POSITION — read-only */}
-                          <td className="px-3 py-2 text-center">
-                            <span className="text-[11px] font-mono text-slate-500">{row.POSITION}</span>
-                          </td>
+                            {/* FTC — checkbox */}
+                            <td className="px-3 py-2 text-center">
+                              <input type="checkbox" checked={row.FTC === 1}
+                                onChange={e => onEditRow(i, 'FTC', e.target.checked ? 1 : 0)}
+                                className={chk} />
+                            </td>
 
-                          {/* FTC */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="number" min={0} value={row.FTC}
-                              onChange={e => onEditRow(i, 'FTC', Number(e.target.value))}
-                              className={NUM_INPUT} />
-                          </td>
+                            {/* TYPE — select dropdown */}
+                            <td className="px-3 py-2">
+                              <select value={row.TYPE ?? ''}
+                                onChange={e => onEditRow(i, 'TYPE', e.target.value === '' ? null : e.target.value)}
+                                className={inp}>
+                                <option value="">— type —</option>
+                                {assemblyList.map(a => (
+                                  <option key={a.id} value={a.Name}>{a.Name}{a.Description ? ` — ${a.Description}` : ''}</option>
+                                ))}
+                              </select>
+                            </td>
 
-                          {/* TYPE — nullable text */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="text" value={row.TYPE ?? ''}
-                              placeholder="NULL"
-                              onChange={e => onEditRow(i, 'TYPE', e.target.value === '' ? null : e.target.value)}
-                              className={NULL_INPUT} />
-                          </td>
+                            {/* FTQ_Error — checkbox */}
+                            <td className="px-3 py-2 text-center">
+                              <input type="checkbox" checked={row.FTQ_Error === 1}
+                                onChange={e => onEditRow(i, 'FTQ_Error', e.target.checked ? 1 : 0)}
+                                className={chk} />
+                            </td>
 
-                          {/* FTQ_Error */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="number" min={0} value={row.FTQ_Error}
-                              onChange={e => onEditRow(i, 'FTQ_Error', Number(e.target.value))}
-                              className={NUM_INPUT} />
-                          </td>
+                            {/* FTQ_ErrorGroup */}
+                            <td className="px-3 py-2">
+                              <input type="text" value={row.FTQ_ErrorGroup ?? ''}
+                                placeholder="NULL"
+                                onChange={e => onEditRow(i, 'FTQ_ErrorGroup', e.target.value === '' ? null : e.target.value)}
+                                className={inp} />
+                            </td>
 
-                          {/* FTQ_ErrorGroup — nullable text */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="text" value={row.FTQ_ErrorGroup ?? ''}
-                              placeholder="NULL"
-                              onChange={e => onEditRow(i, 'FTQ_ErrorGroup', e.target.value === '' ? null : e.target.value)}
-                              className={NULL_INPUT} />
-                          </td>
+                            {/* FTQ_TestOrder */}
+                            <td className="px-3 py-2">
+                              <input type="number" min={0} value={row.FTQ_TestOrder}
+                                onChange={e => onEditRow(i, 'FTQ_TestOrder', Number(e.target.value))}
+                                className={inp} />
+                            </td>
 
-                          {/* FTQ_TestOrder */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="number" min={0} value={row.FTQ_TestOrder}
-                              onChange={e => onEditRow(i, 'FTQ_TestOrder', Number(e.target.value))}
-                              className={NUM_INPUT} />
-                          </td>
+                            {/* Report — checkbox */}
+                            <td className="px-3 py-2 text-center">
+                              <input type="checkbox" checked={row.Report === 1}
+                                onChange={e => onEditRow(i, 'Report', e.target.checked ? 1 : 0)}
+                                className={chk} />
+                            </td>
 
-                          {/* Report */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="number" min={0} value={row.Report}
-                              onChange={e => onEditRow(i, 'Report', Number(e.target.value))}
-                              className={NUM_INPUT} />
-                          </td>
+                            {/* AssemblyName — select dropdown */}
+                            <td className="px-3 py-2">
+                              <select value={row.AssemblyName ?? ''}
+                                onChange={e => onEditRow(i, 'AssemblyName', e.target.value === '' ? null : e.target.value)}
+                                className={inp}>
+                                <option value="">— none —</option>
+                                {assemblyList.map(a => (
+                                  <option key={a.id} value={a.Name}>{a.Name}{a.Description ? ` — ${a.Description}` : ''}</option>
+                                ))}
+                              </select>
+                            </td>
 
-                          {/* AssemblyName — nullable text */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="text" value={row.AssemblyName ?? ''}
-                              placeholder="NULL"
-                              onChange={e => onEditRow(i, 'AssemblyName', e.target.value === '' ? null : e.target.value)}
-                              className={NULL_INPUT} />
-                          </td>
+                            {/* Numeric — checkbox */}
+                            <td className="px-3 py-2 text-center">
+                              <input type="checkbox" checked={row.Numeric === 1}
+                                onChange={e => onEditRow(i, 'Numeric', e.target.checked ? 1 : 0)}
+                                className={chk} />
+                            </td>
 
-                          {/* Numeric */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="number" min={0} value={row.Numeric}
-                              onChange={e => onEditRow(i, 'Numeric', Number(e.target.value))}
-                              className={NUM_INPUT} />
-                          </td>
+                            {/* Multiplier */}
+                            <td className="px-3 py-2">
+                              <input type="number" step="any" value={row.Multiplier}
+                                onChange={e => onEditRow(i, 'Multiplier', Number(e.target.value))}
+                                className={inp} />
+                            </td>
 
-                          {/* Multiplier */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="number" min={0} value={row.Multiplier}
-                              onChange={e => onEditRow(i, 'Multiplier', Number(e.target.value))}
-                              className={NUM_INPUT} />
-                          </td>
+                            {/* UOMCode */}
+                            <td className="px-3 py-2">
+                              <input type="text" value={row.UOMCode ?? ''}
+                                placeholder="[Nm]…"
+                                onChange={e => onEditRow(i, 'UOMCode', e.target.value === '' ? null : e.target.value)}
+                                className={inp} />
+                            </td>
 
-                          {/* UOMCode — nullable text */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="text" value={row.UOMCode ?? ''}
-                              placeholder="NULL"
-                              onChange={e => onEditRow(i, 'UOMCode', e.target.value === '' ? null : e.target.value)}
-                              className={NULL_INPUT} />
-                          </td>
+                            {/* Y_Axis — checkbox */}
+                            <td className="px-3 py-2 text-center">
+                              <input type="checkbox" checked={row.Y_Axis === 1}
+                                onChange={e => onEditRow(i, 'Y_Axis', e.target.checked ? 1 : 0)}
+                                className={chk} />
+                            </td>
 
-                          {/* Y_Axis */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="number" min={0} value={row.Y_Axis}
-                              onChange={e => onEditRow(i, 'Y_Axis', Number(e.target.value))}
-                              className={NUM_INPUT} />
-                          </td>
-
-                          {/* X_Axis */}
-                          <td className="px-3 py-2 text-center">
-                            <input type="number" min={0} value={row.X_Axis}
-                              onChange={e => onEditRow(i, 'X_Axis', Number(e.target.value))}
-                              className={NUM_INPUT} />
-                          </td>
-
-                        </tr>
-                      ))}
+                            {/* X_Axis — checkbox */}
+                            <td className="px-3 py-2 text-center">
+                              <input type="checkbox" checked={row.X_Axis === 1}
+                                onChange={e => onEditRow(i, 'X_Axis', e.target.checked ? 1 : 0)}
+                                className={chk} />
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -544,7 +628,7 @@ export default function MappingWizardView({
               {insertSql && (
                 <div className="space-y-2">
                   <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">
-                    Query a ejecutar
+                    Query to Execute
                   </label>
                   <div className="bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-xs">
                     <div className="flex items-center gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80">
@@ -582,9 +666,9 @@ export default function MappingWizardView({
                 <span className="text-[9px] font-black text-rose-600 dark:text-rose-400 uppercase tracking-widest font-mono">Step 4 of 4</span>
                 <span className="h-px flex-1 bg-rose-200 dark:bg-rose-900/50" />
               </div>
-              <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Comparación y Confirmación</h2>
+              <h2 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight">Comparison and Confirmation</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Revisa qué registros existen actualmente vs. los que se insertarán. El mapeo viejo será eliminado y reemplazado.
+                Review which records currently exist vs. those that will be inserted. The old mapping will be deleted and replaced.
               </p>
             </div>
           </div>
@@ -595,14 +679,14 @@ export default function MappingWizardView({
             {/* Current mapping */}
             <div className="rounded-2xl overflow-hidden border border-rose-200 dark:border-rose-900/40 shadow-xs">
               <div className="flex items-center justify-between bg-rose-50 dark:bg-rose-950/30 px-4 py-2.5 border-b border-rose-200 dark:border-rose-900/40">
-                <span className="text-[9px] font-black uppercase tracking-widest text-rose-600 dark:text-rose-400">Mapeo Actual</span>
+                <span className="text-[9px] font-black uppercase tracking-widest text-rose-600 dark:text-rose-400">Current Mapping</span>
                 <span className="text-[9px] font-mono font-bold text-rose-500 bg-rose-100 dark:bg-rose-900/40 px-2 py-0.5 rounded-full border border-rose-200 dark:border-rose-800/50">
-                  {currentHeaders.length} registros
+                  {currentHeaders.length} records
                 </span>
               </div>
               <div className="divide-y divide-rose-100 dark:divide-rose-900/20 max-h-64 overflow-y-auto custom-scrollbar">
                 {currentHeaders.length === 0 ? (
-                  <div className="px-4 py-3 text-[10px] text-slate-400 italic">Sin registros previos.</div>
+                  <div className="px-4 py-3 text-[10px] text-slate-400 italic">No previous records.</div>
                 ) : currentHeaders.map((h, i) => (
                   <div key={i} className="flex items-center gap-2.5 px-4 py-2 bg-white dark:bg-slate-900/20">
                     <span className="text-[8px] font-black text-rose-400 font-mono w-4 text-right shrink-0">{i + 1}</span>
@@ -615,14 +699,14 @@ export default function MappingWizardView({
             {/* New mapping */}
             <div className="rounded-2xl overflow-hidden border border-emerald-200 dark:border-emerald-900/40 shadow-xs">
               <div className="flex items-center justify-between bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2.5 border-b border-emerald-200 dark:border-emerald-900/40">
-                <span className="text-[9px] font-black uppercase tracking-widest text-emerald-600 dark:text-emerald-400">Nuevo Mapeo</span>
+                <span className="text-[9px] font-black uppercase tracking-widest text-emerald-600 dark:text-emerald-400">New Mapping</span>
                 <span className="text-[9px] font-mono font-bold text-emerald-500 bg-emerald-100 dark:bg-emerald-900/40 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800/50">
-                  {editableRows.length} registros
+                  {editableRows.length} records
                 </span>
               </div>
               <div className="divide-y divide-emerald-100 dark:divide-emerald-900/20 max-h-64 overflow-y-auto custom-scrollbar">
                 {editableRows.length === 0 ? (
-                  <div className="px-4 py-3 text-[10px] text-slate-400 italic">Sin filas a insertar.</div>
+                  <div className="px-4 py-3 text-[10px] text-slate-400 italic">No rows to insert.</div>
                 ) : editableRows.map((row, i) => (
                   <div key={i} className="flex items-center gap-2.5 px-4 py-2 bg-white dark:bg-slate-900/20">
                     <span className="text-[8px] font-black text-emerald-500 font-mono w-4 text-right shrink-0">{i + 1}</span>
@@ -638,12 +722,12 @@ export default function MappingWizardView({
           <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/30 rounded-2xl p-4 flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
             <div>
-              <p className="text-xs font-bold text-amber-700 dark:text-amber-400">Operación destructiva</p>
+              <p className="text-xs font-bold text-amber-700 dark:text-amber-400">Destructive operation</p>
               <p className="text-[11px] text-amber-600 dark:text-amber-500 mt-1 leading-relaxed">
-                Al confirmar se eliminarán <strong>todos los registros</strong> de{' '}
-                <span className="font-mono">[TA_LINE_OPERATION_MAP]</span> donde{' '}
-                <span className="font-mono">id_GROUP = {op.id_GROUP}</span> y se insertará el nuevo mapeo con {editableRows.length} fila(s).
-                Esta acción no se puede deshacer.
+                Confirming will delete <strong>all records</strong> from{' '}
+                <span className="font-mono">[TA_LINE_OPERATION_MAP]</span> where{' '}
+                <span className="font-mono">id_GROUP = {op.id_GROUP}</span> and insert the new mapping with {editableRows.length} row(s).
+                This action cannot be undone.
               </p>
             </div>
           </div>
@@ -651,14 +735,14 @@ export default function MappingWizardView({
           {/* Credentials */}
           <div className="space-y-3">
             <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
-              Autorización requerida
+              Authorization Required
             </label>
             <div className="space-y-2">
               <div className="relative">
                 <User className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  placeholder="Usuario"
+                  placeholder="Username"
                   value={credentials.username}
                   onChange={e => onCredentialChange?.('username', e.target.value)}
                   autoComplete="off"
@@ -669,7 +753,7 @@ export default function MappingWizardView({
                 <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="password"
-                  placeholder="Contraseña"
+                  placeholder="Password"
                   value={credentials.password}
                   onChange={e => onCredentialChange?.('password', e.target.value)}
                   autoComplete="new-password"

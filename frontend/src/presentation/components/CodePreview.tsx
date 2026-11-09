@@ -88,81 +88,43 @@ export default function CodePreview({ state, showFlash, cmdLogs, dbName }: CodeP
       sql += `  ORDER BY id DESC;\n\n`;
     }
 
-    // 3. Group (TA_LINE_GROUP)
-    const asmNameString = state.assemblyMode === 'create' 
-      ? esc(state.newAssemblyName, 'PENDING_ASM') 
+    // 3 & 4. Groups + Operations (one per entry)
+    const asmNameString = state.assemblyMode === 'create'
+      ? esc(state.newAssemblyName, 'PENDING_ASM')
       : esc(state.selectedAssemblyName, 'PENDING_ASM');
 
-    if (state.groupMode === 'create') {
-      const opNum = state.newGroupOP || '0';
-      const grpDesc = esc(state.newGroupDesc, 'New Group Description');
-      const isAsmVal = state.newGroupIsAsm ? 1 : 0;
-      const forceUttVal = state.newGroupForceUtt ? 1 : 0;
-      const forceEmptyVal = state.newGroupForceEmpty ? 1 : 0;
-      const plcPassVal = esc(state.newGroupPlcPass || '9999');
+    state.groupEntries.forEach((grpEntry, i) => {
+      const machEntry = state.machineEntries[i];
+      sql += `-- ENTRY ${i + 1}: GROUP + MACHINE -----------------------------------\n`;
 
-      sql += `-- LEVEL 2: OPERATION GROUPS\n`;
-      sql += `INSERT INTO [${targetDb}].[dbo].[TA_LINE_GROUP] (\n`;
-      sql += `    [id_CELL],\n`;
-      sql += `    [OP],\n`;
-      sql += `    [Description],\n`;
-      sql += `    [AssemblyName],\n`;
-      sql += `    [isAsmOP_or_FTC],\n`;
-      sql += `    [Force_UTT_Check],\n`;
-      sql += `    [Force_EmptySerials],\n`;
-      sql += `    [PLC_PassValue]\n`;
-      sql += `) \n`;
-      sql += `VALUES (\n`;
-      sql += `    @cell_id,\n`;
-      sql += `    ${opNum},\n`;
-      sql += `    '${grpDesc}',\n`;
-      sql += `    '${asmNameString}',\n`;
-      sql += `    ${isAsmVal},\n`;
-      sql += `    ${forceUttVal},\n`;
-      sql += `    ${forceEmptyVal},\n`;
-      sql += `    '${plcPassVal}'\n`;
-      sql += `);\n`;
-      sql += `DECLARE @group_id INT = SCOPE_IDENTITY(); -- Captured auto-increment ID\n`;
-      sql += `DECLARE @station_op INT = ${opNum};\n\n`;
-    } else {
-      const gid = state.selectedGroupId || '@group_id';
-      sql += `-- LEVEL 2: REFERENCE EXISTING OPERATION GROUP (ID: ${gid})\n`;
-      sql += `DECLARE @group_id INT = ${gid};\n`;
-      sql += `DECLARE @station_op INT = (SELECT TOP 1 [OP] FROM [${targetDb}].[dbo].[TA_LINE_GROUP] WHERE [id] = @group_id);\n\n`;
-    }
+      if (grpEntry.mode === 'create') {
+        const opNum = grpEntry.newGroupOP || '0';
+        const grpDesc = esc(grpEntry.newGroupDesc, 'New Group Description');
+        const isAsmVal = grpEntry.newGroupIsAsm ? 1 : 0;
+        const forceUttVal = grpEntry.newGroupForceUtt ? 1 : 0;
+        const forceEmptyVal = grpEntry.newGroupForceEmpty ? 1 : 0;
+        const plcPassVal = esc(grpEntry.newGroupPlcPass || '9999');
+        sql += `INSERT INTO [${targetDb}].[dbo].[TA_LINE_GROUP] ([id_CELL],[OP],[Description],[AssemblyName],[isAsmOP_or_FTC],[Force_UTT_Check],[Force_EmptySerials],[PLC_PassValue])\n`;
+        sql += `VALUES (@cell_id, ${opNum}, '${grpDesc}', '${asmNameString}', ${isAsmVal}, ${forceUttVal}, ${forceEmptyVal}, '${plcPassVal}');\n`;
+        sql += `DECLARE @group_id_${i + 1} INT = SCOPE_IDENTITY();\n`;
+        sql += `DECLARE @station_op_${i + 1} INT = ${opNum};\n\n`;
+      } else {
+        const gid = grpEntry.selectedGroupId || `@group_id_${i + 1}`;
+        sql += `DECLARE @group_id_${i + 1} INT = ${gid};\n`;
+        sql += `DECLARE @station_op_${i + 1} INT = (SELECT TOP 1 [OP] FROM [${targetDb}].[dbo].[TA_LINE_GROUP] WHERE [id] = @group_id_${i + 1});\n\n`;
+      }
 
-    // 4. Operation (TA_LINE_OPERATION)
-    const stId = esc(state.newStationID, 'STATION_ID_PENDING');
-    const stName = esc(state.newStationName, 'New Station / Machine');
-    const complexFtqVal = state.newStationComplexFtq ? 1 : 0;
-    const ftqResVal = state.newStationComplexFtq && state.newStationFtqRes ? 1 : 'NULL';
-    const ftqUttVal = state.newStationComplexFtq && state.newStationFtqUtt ? 0 : 'NULL';
-    const doNotMoveVal = state.newStationDoNotMove ? 1 : 0;
-
-    sql += `-- CREATE MACHINE -----------------------------------\n`;
-    sql += `/*\n`;
-    sql += `INSERT INTO [${targetDb}].[dbo].[TA_LINE_OPERATION]  (\n`;
-    sql += `     [id_GROUP]\n`;
-    sql += `    ,[StationOP]\n`;
-    sql += `    ,[StationID]\n`;
-    sql += `    ,[StationName]\n`;
-    sql += `    ,[Deleted]\n`;
-    sql += `    ,[Complex_FTQ]\n`;
-    sql += `    ,[FTQ_DATA_Result]\n`;
-    sql += `    ,[FTQ_DATA_UTT]\n`;
-    sql += `    ,[DoNotMove])\n`;
-    sql += `VALUES(\n`;
-    sql += `     @group_id\n`;
-    sql += `    ,@station_op                                       -- OP identification number\n`;
-    sql += `    ,'${stId}'                              -- StationID\n`;
-    sql += `    ,'${stName}'  -- StationName\n`;
-    sql += `    ,0                           -- \n`;
-    sql += `    ,${complexFtqVal}                           -- \n`;
-    sql += `    ,${ftqResVal}                        -- \n`;
-    sql += `    ,${ftqUttVal}                        -- \n`;
-    sql += `    ,${doNotMoveVal}\n`;
-    sql += `)\n`;
-    sql += `*/\n\n`;
+      if (machEntry) {
+        const stId = esc(machEntry.newStationID, 'STATION_ID_PENDING');
+        const stName = esc(machEntry.newStationName, 'New Station / Machine');
+        const complexFtqVal = machEntry.newStationComplexFtq ? 1 : 0;
+        const ftqResVal = machEntry.newStationComplexFtq && machEntry.newStationFtqRes ? 1 : 'NULL';
+        const ftqUttVal = machEntry.newStationComplexFtq && machEntry.newStationFtqUtt ? 0 : 'NULL';
+        const doNotMoveVal = machEntry.newStationDoNotMove ? 1 : 0;
+        sql += `/*\nINSERT INTO [${targetDb}].[dbo].[TA_LINE_OPERATION] ([id_GROUP],[StationOP],[StationID],[StationName],[Deleted],[Complex_FTQ],[FTQ_DATA_Result],[FTQ_DATA_UTT],[DoNotMove])\n`;
+        sql += `VALUES (@group_id_${i + 1}, @station_op_${i + 1}, '${stId}', '${stName}', 0, ${complexFtqVal}, ${ftqResVal}, ${ftqUttVal}, ${doNotMoveVal});\n*/\n\n`;
+      }
+    });
 
     sql += `-- MACHINES ---------------------------------------------\n`;
     sql += `SELECT \n`;
@@ -202,25 +164,30 @@ export default function CodePreview({ state, showFlash, cmdLogs, dbName }: CodeP
             mainSerial: state.newAssemblyMainSerial ? 1 : 0,
             serialLength: state.newAssemblySerialLength ? parseInt(state.newAssemblySerialLength) || null : null
           },
-          group: {
-            mode: state.groupMode,
-            id: state.groupMode === 'select' ? state.selectedGroupId : 'PENDING_IDENTITY',
-            op: state.groupMode === 'select' ? '[REFERENCED]' : parseInt(state.newGroupOP) || 0,
-            description: state.groupMode === 'select' ? '[REFERENCED]' : state.newGroupDesc || '',
-            isAsmOP_or_FTC: state.newGroupIsAsm ? 1 : 0,
-            forceUtt: state.newGroupForceUtt ? 1 : 0,
-            forceEmpty: state.newGroupForceEmpty ? 1 : 0,
-            plcPassValue: state.newGroupPlcPass || '9999'
-          },
-          station: {
-            station_id: state.newStationID || 'PENDING',
-            station_name: state.newStationName || 'PENDING',
-            deleted: 0,
-            complex_ftq: state.newStationComplexFtq ? 1 : 0,
-            ftq_res: state.newStationFtqRes ? 1 : null,
-            ftq_utt: state.newStationFtqUtt ? 1 : null,
-            do_not_move: state.newStationDoNotMove ? 1 : 0
-          }
+          entries: state.groupEntries.map((g, i) => {
+            const m = state.machineEntries[i];
+            return {
+              group: {
+                mode: g.mode,
+                id: g.mode === 'select' ? g.selectedGroupId : 'PENDING_IDENTITY',
+                op: g.mode === 'select' ? '[REFERENCED]' : parseInt(g.newGroupOP) || 0,
+                description: g.mode === 'select' ? '[REFERENCED]' : g.newGroupDesc || '',
+                isAsmOP_or_FTC: g.newGroupIsAsm ? 1 : 0,
+                forceUtt: g.newGroupForceUtt ? 1 : 0,
+                forceEmpty: g.newGroupForceEmpty ? 1 : 0,
+                plcPassValue: g.newGroupPlcPass || '9999'
+              },
+              station: m ? {
+                station_id: m.newStationID || 'PENDING',
+                station_name: m.newStationName || 'PENDING',
+                deleted: 0,
+                complex_ftq: m.newStationComplexFtq ? 1 : 0,
+                ftq_res: m.newStationFtqRes ? 1 : null,
+                ftq_utt: m.newStationFtqUtt ? 1 : null,
+                do_not_move: m.newStationDoNotMove ? 1 : 0
+              } : null
+            };
+          })
         },
         compiledAt: new Date().toISOString()
       },
@@ -231,16 +198,19 @@ export default function CodePreview({ state, showFlash, cmdLogs, dbName }: CodeP
 
   const getEnvText = () => {
     const activeCellStr = state.cellMode === 'select' ? state.selectedCellId : 'NEW';
-    const activeOpStr = state.groupMode === 'select' ? 'REF' : (state.newGroupOP || 'PENDING');
+    const firstGroup = state.groupEntries[0];
+    const activeOpStr = firstGroup?.mode === 'select' ? 'REF' : (firstGroup?.newGroupOP || 'PENDING');
+    const firstMachine = state.machineEntries[0];
     return `# NexTrace Hierarchy Configuration Environment Variables
 NEXTRACE_DB_SERVER="nxtrace-sql-prod.intranet.local"
 NEXTRACE_DB_PORT="1433"
 NEXTRACE_DB_NAME="${targetDb}"
 NEXTRACE_ACTIVE_CELL_ID="${activeCellStr}"
 NEXTRACE_ACTIVE_OP_NUMBER="${activeOpStr}"
-NEXTRACE_STATION_ID="${state.newStationID || 'SD-PENDING'}"
-NEXTRACE_STATION_NAME="${state.newStationName || 'PENDING'}"
-NEXTRACE_PLC_PASS_VAL="${state.newGroupPlcPass || '9999'}"
+NEXTRACE_STATION_COUNT="${state.machineEntries.length}"
+NEXTRACE_STATION_ID="${firstMachine?.newStationID || 'SD-PENDING'}"
+NEXTRACE_STATION_NAME="${firstMachine?.newStationName || 'PENDING'}"
+NEXTRACE_PLC_PASS_VAL="${firstGroup?.newGroupPlcPass || '9999'}"
 `;
   };
 

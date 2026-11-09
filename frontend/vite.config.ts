@@ -16,6 +16,8 @@ export default defineConfig(() => {
         '/api': {
           target: 'http://localhost:8000',
           changeOrigin: true,
+          proxyTimeout: 600000,
+          timeout: 600000,
         }
       },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

@@ -163,14 +163,14 @@ export default function LoginView({ onLogin }: Props) {
     const pe = !pass.trim();
     setUserErr(ue);
     setPassErr(pe);
-    if (ue || pe) { setMsg('Ingresa usuario y contraseña para continuar.'); return; }
+    if (ue || pe) { setMsg('Enter username and password to continue.'); return; }
     if (user.trim() === AUTH_USER && pass === AUTH_PASS) {
       setMsg('');
       localStorage.setItem(SESSION_KEY, '1');
       setIsExiting(true);
       setTimeout(onLogin, 650);
     } else {
-      setMsg('Credenciales incorrectas. Intenta de nuevo.');
+      setMsg('Incorrect credentials. Try again.');
       setUserErr(true);
       setPassErr(true);
     }
@@ -208,9 +208,9 @@ export default function LoginView({ onLogin }: Props) {
         <header>
           <div className="eps-title">
             NexTrace Hierarchy Configurator
-            <small>Manufacturing · Dirección electroasistida</small>
+            <small>Manufacturing · Electric Power Steering</small>
           </div>
-          <div className="eps-ref">Ref NHC-2.0<br />Vista de montaje</div>
+          <div className="eps-ref">Ref NHC-2.0<br />Assembly view</div>
         </header>
 
         {/* ── BODY: left=form, right=animation ── */}
@@ -236,7 +236,7 @@ export default function LoginView({ onLogin }: Props) {
                   onClick={() => { setActiveTab('password'); setMsg(''); }}
                 >
                   <User size={12} />
-                  Usuario
+                  User
                 </button>
                 <button
                   className={`login-tab${activeTab === 'sso' ? ' active' : ''}`}
@@ -247,23 +247,23 @@ export default function LoginView({ onLogin }: Props) {
                 </button>
               </div>
 
-              {/* — USUARIO / PASSWORD TAB — */}
+              {/* — USER / PASSWORD TAB — */}
               {activeTab === 'password' && (
                 <>
                   <div className={`eps-field${userErr ? ' err' : ''}`}>
-                    <label htmlFor="nhc-user">Usuario</label>
+                    <label htmlFor="nhc-user">Username</label>
                     <input
                       id="nhc-user"
                       type="text"
                       autoComplete="username"
-                      placeholder="tu.usuario"
+                      placeholder="your.username"
                       value={user}
                       onChange={e => { setUser(e.target.value); clearField('u'); }}
                       onKeyDown={onKey}
                     />
                   </div>
                   <div className={`eps-field${passErr ? ' err' : ''}`}>
-                    <label htmlFor="nhc-pass">Contraseña</label>
+                    <label htmlFor="nhc-pass">Password</label>
                     <input
                       id="nhc-pass"
                       type="password"
@@ -280,12 +280,12 @@ export default function LoginView({ onLogin }: Props) {
               {/* — SSO TAB — */}
               {activeTab === 'sso' && (
                 <div className="eps-field">
-                  <label htmlFor="nhc-sso">Correo corporativo</label>
+                  <label htmlFor="nhc-sso">Corporate email</label>
                   <input
                     id="nhc-sso"
                     type="email"
                     autoComplete="email"
-                    placeholder="nombre@nexteer.com"
+                    placeholder="name@nexteer.com"
                     value={ssoEmail}
                     onChange={e => setSsoEmail(e.target.value)}
                   />
@@ -295,7 +295,7 @@ export default function LoginView({ onLogin }: Props) {
               <p className="eps-msg">{msg}</p>
 
               <button className="eps-btn" onClick={handleSubmit}>
-                {activeTab === 'password' ? 'Iniciar sesión' : 'Continuar con SSO'}
+                {activeTab === 'password' ? 'Sign in' : 'Continue with SSO'}
                 <ArrowRight size={16} />
               </button>
 
@@ -312,42 +312,42 @@ export default function LoginView({ onLogin }: Props) {
             {/* Readout */}
             <div className="eps-readout">
               {ready
-                ? <span className="eps-count">SISTEMA CALIBRADO · LISTO</span>
-                : <>ENSAMBLANDO <span className="eps-count">{count}/10</span></>
+                ? <span className="eps-count">SYSTEM CALIBRATED · READY</span>
+                : <>ASSEMBLING <span className="eps-count">{count}/10</span></>
               }
             </div>
 
             {/* Floating labels */}
             <div className={`eps-tag r${tags.has('t-rack') ? ' on' : ''}`} style={{ left: '15%', top: '60%' }}>
-              <span className="eps-code">01</span><span className="eps-dot" />Barra cremallera <span className="eps-en">/ rack</span>
+              <span className="eps-code">01</span><span className="eps-dot" />Rack bar <span className="eps-en">/ rack</span>
             </div>
             <div className={`eps-tag l${tags.has('t-housing') ? ' on' : ''}`} style={{ left: '38%', top: '54%' }}>
-              <span className="eps-code">02</span><span className="eps-dot" />Carcasa fundida <span className="eps-en">/ housing</span>
+              <span className="eps-code">02</span><span className="eps-dot" />Cast housing <span className="eps-en">/ housing</span>
             </div>
             <div className={`eps-tag r${tags.has('t-belt') ? ' on' : ''} hide-sm`} style={{ left: '54%', top: '62%' }}>
-              <span className="eps-code">03</span><span className="eps-dot" />Husillo de bolas + correa
+              <span className="eps-code">03</span><span className="eps-dot" />Ball screw + belt
             </div>
             <div className={`eps-tag l${tags.has('t-pinion') ? ' on' : ''}`} style={{ left: '50%', top: '40%' }}>
-              <span className="eps-code">04</span><span className="eps-dot" />Piñón + sensor de par
+              <span className="eps-code">04</span><span className="eps-dot" />Pinion + torque sensor
             </div>
             <div className={`eps-tag l${tags.has('t-motor') ? ' on' : ''}`} style={{ left: '66%', top: '20%' }}>
-              <span className="eps-code">05</span><span className="eps-dot" />Motor eléctrico <span className="eps-en">/ assist</span>
+              <span className="eps-code">05</span><span className="eps-dot" />Electric motor <span className="eps-en">/ assist</span>
             </div>
             <div className={`eps-tag r${tags.has('t-ecu') ? ' on' : ''} hide-sm`} style={{ left: '30%', top: '70%' }}>
-              <span className="eps-code">06</span><span className="eps-dot" />Unidad de control <span className="eps-en">/ ECU</span>
+              <span className="eps-code">06</span><span className="eps-dot" />Control unit <span className="eps-en">/ ECU</span>
             </div>
             <div className={`eps-tag r${tags.has('t-boot') ? ' on' : ''} hide-sm`} style={{ left: '20%', top: '72%' }}>
-              <span className="eps-code">07</span><span className="eps-dot" />Fuelles <span className="eps-en">/ bellows</span>
+              <span className="eps-code">07</span><span className="eps-dot" />Bellows
             </div>
             <div className={`eps-tag r${tags.has('t-brackets') ? ' on' : ''} hide-sm`} style={{ left: '42%', top: '78%' }}>
-              <span className="eps-code">08</span><span className="eps-dot" />Soportes de anclaje
+              <span className="eps-code">08</span><span className="eps-dot" />Mounting brackets
             </div>
             <div className={`eps-tag l${tags.has('t-rods') ? ' on' : ''}`} style={{ right: '5%', top: '14%' }}>
-              <span className="eps-code">09</span><span className="eps-dot" />Bieletas + rótulas
+              <span className="eps-code">09</span><span className="eps-dot" />Tie rods + ball joints
             </div>
 
             {/* ── EPS SVG (original, blue accent) ── */}
-            <svg key={animKey} id="rig" viewBox="0 0 1120 480" role="img" aria-label="Cremallera de dirección electroasistida">
+            <svg key={animKey} id="rig" viewBox="0 0 1120 480" role="img" aria-label="Electric power steering rack">
               <defs>
                 <linearGradient id="alu" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0" stopColor="#fdfdfe"/><stop offset=".12" stopColor="#e6eaed"/>
@@ -515,8 +515,8 @@ export default function LoginView({ onLogin }: Props) {
 
         {/* ── FOOTER ── */}
         <footer>
-          <span>Secuencia de montaje</span>
-          <button className="eps-replay" onClick={replay}>Repetir</button>
+          <span>Assembly sequence</span>
+          <button className="eps-replay" onClick={replay}>Replay</button>
         </footer>
       </div>
     </div>

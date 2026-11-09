@@ -34,10 +34,10 @@ const FREQ_SUBDAY_MAP: Record<ScheduleType, number> = {
 };
 
 const SCHEDULE_OPTIONS: [ScheduleType, string][] = [
-  ['once',    'Una vez al día'],
-  ['seconds', 'Cada N segundos'],
-  ['minutes', 'Cada N minutos'],
-  ['hours',   'Cada N horas'],
+  ['once',    'Once a day'],
+  ['seconds', 'Every N seconds'],
+  ['minutes', 'Every N minutes'],
+  ['hours',   'Every N hours'],
 ];
 
 interface GroupDropdownProps {
@@ -100,7 +100,7 @@ function GroupDropdown({ groups, value, onChange, disabled }: GroupDropdownProps
             <span className="truncate text-slate-900 dark:text-slate-100">{selected.Description}</span>
           </div>
         ) : (
-          <span className="text-slate-400 dark:text-slate-500">Seleccionar grupo…</span>
+          <span className="text-slate-400 dark:text-slate-500">Select group…</span>
         )}
         <ChevronDown className={`w-3.5 h-3.5 shrink-0 ml-2 transition-transform duration-200 ${
           open ? 'rotate-180 text-sky-500' : 'text-slate-400'
@@ -117,7 +117,7 @@ function GroupDropdown({ groups, value, onChange, disabled }: GroupDropdownProps
                 type="text"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                placeholder="Buscar por nombre o ID…"
+                placeholder="Search by name or ID…"
                 className="flex-1 bg-transparent text-xs text-slate-700 dark:text-slate-200 outline-none placeholder-slate-400"
                 onClick={e => e.stopPropagation()}
               />
@@ -125,7 +125,7 @@ function GroupDropdown({ groups, value, onChange, disabled }: GroupDropdownProps
           )}
           <div className="overflow-y-auto max-h-52 p-1.5 space-y-0.5">
             {filtered.length === 0 ? (
-              <p className="text-[10px] text-slate-400 text-center py-4">Sin resultados</p>
+              <p className="text-[10px] text-slate-400 text-center py-4">No results</p>
             ) : filtered.map(g => (
               <button
                 key={g.ID}
@@ -262,9 +262,9 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
       });
       setCreatedJobName(result.job_name);
       setPhase('success');
-      onToast(`Job "${result.job_name}" creado correctamente`, 'success');
+      onToast(`Job "${result.job_name}" created successfully`, 'success');
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Error desconocido');
+      setErrorMsg(err instanceof Error ? err.message : 'Unknown error');
       setPhase('error');
     }
   }
@@ -302,7 +302,7 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                 SQL Server Agent · Record Pull Groups
               </p>
               <h2 className="text-sm font-black tracking-tight text-slate-900 dark:text-slate-100">
-                Crear SQL Agent Job
+                Create SQL Agent Job
               </h2>
             </div>
           </div>
@@ -332,15 +332,15 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                 {/* Job Name */}
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                    Nombre del Job
-                    <span className="ml-1.5 font-normal normal-case text-slate-400">requerido</span>
+                    Job Name
+                    <span className="ml-1.5 font-normal normal-case text-slate-400">required</span>
                   </label>
                   <input
                     type="text"
                     autoFocus
                     value={form.jobName}
                     onChange={e => setForm(f => ({ ...f, jobName: e.target.value }))}
-                    placeholder="Ej. RecPullGroup9-CD6"
+                    placeholder="E.g. RecPullGroup9-CD6"
                     className={inputClass}
                   />
                 </div>
@@ -349,7 +349,7 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
                     Record Pull Group
-                    <span className="ml-1.5 font-normal normal-case text-slate-400">ID se usa en el step</span>
+                    <span className="ml-1.5 font-normal normal-case text-slate-400">ID used in the step</span>
                   </label>
                   <GroupDropdown
                     groups={pullGroups}
@@ -361,7 +361,7 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                 {/* Schedule */}
                 <div className="space-y-3">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                    Frecuencia de ejecución
+                    Execution frequency
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     {SCHEDULE_OPTIONS.map(([type, label]) => (
@@ -384,7 +384,7 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                     {form.scheduleType !== 'once' && (
                       <div className="space-y-1.5">
                         <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                          Intervalo ({form.scheduleType})
+                          Interval ({form.scheduleType})
                         </label>
                         <input
                           type="number"
@@ -397,7 +397,7 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                     )}
                     <div className="space-y-1.5">
                       <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                        Hora de inicio
+                        Start time
                       </label>
                       <input
                         type="time"
@@ -412,7 +412,7 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                 {/* Enabled toggle */}
                 <div className="space-y-2">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
-                    Estado al crear
+                    Status on creation
                     <span className="ml-1.5 font-normal normal-case text-slate-400">
                       sp_add_job @enabled
                     </span>
@@ -439,14 +439,14 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                         }`}>
                           {form.enabled === val && <div className="w-1 h-1 rounded-full bg-white" />}
                         </div>
-                        {val ? '1 — Habilitado' : '0 — Deshabilitado'}
+                        {val ? '1 — Enabled' : '0 — Disabled'}
                       </button>
                     ))}
                   </div>
                   <p className="text-[10px] text-slate-400 font-semibold">
                     {form.enabled
-                      ? 'El job se ejecutará según el schedule configurado.'
-                      : 'El job se creará pausado. Actívalo manualmente desde SSMS cuando sea necesario.'}
+                      ? 'The job will run according to the configured schedule.'
+                      : 'The job will be created paused. Enable it manually from SSMS when needed.'}
                   </p>
                 </div>
               </motion.div>
@@ -475,8 +475,8 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                     Group ID <span className="font-mono text-slate-600 dark:text-slate-300">{form.groupId}</span>
                     {' · '}
                     {form.scheduleType === 'once'
-                      ? `Una vez al día ${form.startTime}`
-                      : `Cada ${form.interval} ${form.scheduleType}`}
+                      ? `Once a day ${form.startTime}`
+                      : `Every ${form.interval} ${form.scheduleType}`}
                   </span>
                 </div>
 
@@ -496,7 +496,7 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                       {copied
                         ? <ClipboardCheck className="w-2.5 h-2.5" />
                         : <Copy className="w-2.5 h-2.5" />}
-                      {copied ? 'Copiado' : 'Copiar'}
+                      {copied ? 'Copied' : 'Copy'}
                     </button>
                   </div>
                   <pre className="text-[10px] font-mono text-emerald-400 bg-slate-950 px-4 py-4 overflow-x-auto max-h-80 leading-relaxed whitespace-pre">
@@ -526,10 +526,10 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
 
                 <div className="text-center space-y-1">
                   <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Creando SQL Server Agent Job…
+                    Creating SQL Server Agent Job…
                   </p>
                   <p className="text-[10px] text-slate-400 font-semibold">
-                    Ejecutando SPs en <span className="font-mono text-slate-600 dark:text-slate-300">msdb</span>
+                    Running SPs in <span className="font-mono text-slate-600 dark:text-slate-300">msdb</span>
                   </p>
                 </div>
 
@@ -589,7 +589,7 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                   <CheckCircle2 className="w-8 h-8 text-emerald-500" />
                 </motion.div>
                 <div className="text-center space-y-1">
-                  <p className="text-sm font-black text-slate-900 dark:text-slate-100">Job creado exitosamente</p>
+                  <p className="text-sm font-black text-slate-900 dark:text-slate-100">Job created successfully</p>
                   <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">{createdJobName}</p>
                 </div>
                 <div className="w-full rounded-xl overflow-hidden border border-emerald-100 dark:border-emerald-900/30 bg-emerald-50 dark:bg-emerald-950/20">
@@ -599,10 +599,10 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                   </div>
                   <div className="px-4 py-3 space-y-1">
                     <p className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
-                      Job registrado en SQL Server Agent
+                      Job registered in SQL Server Agent
                     </p>
                     <p className="text-[10px] font-mono text-slate-500">
-                      @enabled = {form.enabled ? '1 → se ejecutará en schedule' : '0 → creado deshabilitado'}
+                      @enabled = {form.enabled ? '1 → will run on schedule' : '0 → created disabled'}
                     </p>
                   </div>
                 </div>
@@ -629,7 +629,7 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                 </motion.div>
 
                 <div className="text-center space-y-1">
-                  <p className="text-sm font-black text-slate-900 dark:text-slate-100">Error al crear el job</p>
+                  <p className="text-sm font-black text-slate-900 dark:text-slate-100">Error creating job</p>
                   <p className="text-[10px] text-slate-400 font-semibold">Job: <span className="font-mono text-slate-600 dark:text-slate-300">{form.jobName}</span></p>
                 </div>
 
@@ -655,12 +655,12 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
               <button type="button" onClick={onClose}
                 className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
               >
-                Cancelar
+                Cancel
               </button>
               <button type="button" onClick={() => setPhase('preview')} disabled={!canProceed}
                 className="bg-black hover:bg-neutral-900 disabled:bg-slate-200 dark:disabled:bg-slate-700 disabled:text-slate-400 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
               >
-                Ver SQL
+                View SQL
                 <ChevronRight className="w-4 h-4" />
               </button>
             </>
@@ -671,25 +671,25 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                 className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
-                Atrás
+                Back
               </button>
               <button type="button" onClick={handleCreate}
                 className="bg-black hover:bg-neutral-900 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
               >
-                Crear Job
+                Create Job
               </button>
             </>
           )}
           {phase === 'executing' && (
             <p className="text-[10px] text-slate-400 font-semibold mx-auto">
-              Procesando, por favor espera…
+              Processing, please wait…
             </p>
           )}
           {phase === 'success' && (
             <button type="button" onClick={onClose}
               className="ml-auto bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
             >
-              Cerrar
+              Close
             </button>
           )}
           {phase === 'error' && (
@@ -698,12 +698,12 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
                 className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
-                Intentar de nuevo
+                Try again
               </button>
               <button type="button" onClick={onClose}
                 className="bg-rose-600 hover:bg-rose-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
               >
-                Cerrar
+                Close
               </button>
             </>
           )}

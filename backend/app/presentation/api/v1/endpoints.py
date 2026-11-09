@@ -10,14 +10,19 @@ from ....data.repositories.sql_repositories import (
     AssemblyRepositoryImpl,
     GroupRepositoryImpl,
     OperationRepositoryImpl,
-    DbConfigRepositoryImpl
+    DbConfigRepositoryImpl,
+    GroupComponentsRepositoryImpl,
+    DashboardKpiRepositoryImpl
 )
 from ....usecases.hierarchy_usecases import (
     CellsUseCase,
     AssembliesUseCase,
     GroupsUseCase,
     OperationsUseCase,
-    DbConfigUseCase
+    DbConfigUseCase,
+    UpdateStationFieldsUseCase,
+    GroupComponentsUseCase,
+    DashboardKpiUseCase
 )
 import re as _re
 import pyodbc as _pyodbc
@@ -27,11 +32,16 @@ from ...schemas.hierarchy_schemas import (
     GroupCreate, GroupResponse,
     OperationCreate, OperationResponse,
     DbConfigSchema, DashboardMetricsResponse,
+    DashboardKpiSnapshotRequest, DashboardKpiSnapshotResponse,
     AssistantQueryRequest, AssistantQueryResponse,
     RunParseRequest, RunParseResponse, RunParseRecord, ParseStep,
     ExecutionDetail, TraceabilityInsertInfo, GenealogyInfo, BufferMoveInfo,
+    StationFieldsUpdateRequest,
+    GroupComponentItem, GroupComponentsResponse,
 )
 from ....domain.entities import AssemblyDef, LineGroup, LineOperation, DbConfig
+from ....domain.exceptions import EntityInUseError
+from ....core.security import require_admin
 
 router = APIRouter()
 
@@ -39,11 +49,14 @@ router = APIRouter()
 def handle_exception(e: Exception):
     err_str = str(e)
     print(f"Exception intercepted: {err_str}")
-    
+
+    if isinstance(e, EntityInUseError):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
     if isinstance(e, ValueError):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
         
-    if isinstance(e, IntegrityError):
+    if isinstance(e, (IntegrityError, _pyodbc.IntegrityError)):
         if "2627" in err_str or "2601" in err_str or "UNIQUE constraint failed" in err_str:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -55,10 +68,10 @@ def handle_exception(e: Exception):
                 detail="Error de Estructura: No se puede registrar la entidad debido a que el elemento padre referenciado no es válido."
             )
             
-    if isinstance(e, OperationalError) or "Shared memory connection failure" in err_str.lower() or "timeout" in err_str.lower():
+    if isinstance(e, (OperationalError, _pyodbc.OperationalError)) or "shared memory connection failure" in err_str.lower() or "timeout" in err_str.lower():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="El servidor de base de datos no responde. Los queries del Wizard han sido guardados temporalmente en cola de descarga local."
+            detail="No se pudo conectar al servidor de base de datos. Verifica la conexión e intenta de nuevo."
         )
         
     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err_str)
@@ -84,6 +97,15 @@ def get_operations_usecase(session: Session = Depends(get_db_session)) -> Operat
 def get_config_usecase() -> DbConfigUseCase:
     return DbConfigUseCase(DbConfigRepositoryImpl())
 
+def get_update_station_fields_usecase(session: Session = Depends(get_db_session)) -> UpdateStationFieldsUseCase:
+    return UpdateStationFieldsUseCase(OperationRepositoryImpl(session), GroupRepositoryImpl(session))
+
+def get_group_components_usecase(session: Session = Depends(get_db_session)) -> GroupComponentsUseCase:
+    return GroupComponentsUseCase(GroupComponentsRepositoryImpl(session))
+
+def get_dashboard_kpi_usecase() -> DashboardKpiUseCase:
+    return DashboardKpiUseCase(DashboardKpiRepositoryImpl())
+
 
 # Endpoints
 
@@ -105,6 +127,19 @@ def get_dashboard_metrics(
     except Exception as e:
         handle_exception(e)
 
+@router.post("/dashboard/kpi-snapshot", response_model=DashboardKpiSnapshotResponse, dependencies=[Depends(require_admin)])
+def submit_dashboard_kpi_snapshot(
+    req: DashboardKpiSnapshotRequest,
+    uc: DashboardKpiUseCase = Depends(get_dashboard_kpi_usecase),
+):
+    try:
+        return uc.capture_and_diff(
+            req.dbName, req.cellsCount, req.groupsCount,
+            req.machinesCount, req.activePct, req.mappedPct,
+        )
+    except Exception as e:
+        handle_exception(e)
+
 # Cells
 @router.get("/cells", response_model=List[CellResponse])
 def get_cells(cells_uc: CellsUseCase = Depends(get_cells_usecase)):
@@ -113,7 +148,7 @@ def get_cells(cells_uc: CellsUseCase = Depends(get_cells_usecase)):
     except Exception as e:
         handle_exception(e)
 
-@router.post("/cells", response_model=CellResponse)
+@router.post("/cells", response_model=CellResponse, dependencies=[Depends(require_admin)])
 def create_cell(cell: CellCreate, cells_uc: CellsUseCase = Depends(get_cells_usecase)):
     try:
         return cells_uc.create(cell.name)
@@ -128,7 +163,7 @@ def get_assemblies(assemblies_uc: AssembliesUseCase = Depends(get_assemblies_use
     except Exception as e:
         handle_exception(e)
 
-@router.post("/assemblies", response_model=AssemblyResponse)
+@router.post("/assemblies", response_model=AssemblyResponse, dependencies=[Depends(require_admin)])
 def create_assembly(assembly: AssemblyCreate, assemblies_uc: AssembliesUseCase = Depends(get_assemblies_usecase)):
     try:
         domain_asm = AssemblyDef(
@@ -151,7 +186,7 @@ def get_groups(groups_uc: GroupsUseCase = Depends(get_groups_usecase)):
     except Exception as e:
         handle_exception(e)
 
-@router.post("/groups", response_model=GroupResponse)
+@router.post("/groups", response_model=GroupResponse, dependencies=[Depends(require_admin)])
 def create_group(group: GroupCreate, groups_uc: GroupsUseCase = Depends(get_groups_usecase)):
     try:
         domain_grp = LineGroup(
@@ -169,6 +204,17 @@ def create_group(group: GroupCreate, groups_uc: GroupsUseCase = Depends(get_grou
     except Exception as e:
         handle_exception(e)
 
+@router.get("/groups/{group_id}/components", response_model=GroupComponentsResponse)
+def get_group_components(group_id: int, components_uc: GroupComponentsUseCase = Depends(get_group_components_usecase)):
+    try:
+        result = components_uc.get_group_components(group_id)
+        return GroupComponentsResponse(
+            lot_components=[GroupComponentItem(Name=c.Name, Description=c.Description) for c in result.lot_components],
+            assembled_components=[GroupComponentItem(Name=c.Name, Description=c.Description) for c in result.assembled_components]
+        )
+    except Exception as e:
+        handle_exception(e)
+
 # Operations
 @router.get("/operations", response_model=List[OperationResponse])
 def get_operations(ops_uc: OperationsUseCase = Depends(get_operations_usecase)):
@@ -177,7 +223,7 @@ def get_operations(ops_uc: OperationsUseCase = Depends(get_operations_usecase)):
     except Exception as e:
         handle_exception(e)
 
-@router.post("/operations", response_model=OperationResponse)
+@router.post("/operations", response_model=OperationResponse, dependencies=[Depends(require_admin)])
 def create_operation(op: OperationCreate, ops_uc: OperationsUseCase = Depends(get_operations_usecase)):
     try:
         domain_op = LineOperation(
@@ -202,6 +248,24 @@ def delete_operation(id: int):
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Operaciones de eliminación desactivadas. Esta aplicación unicamente permite consultas (SELECT) e inserciones (INSERT)."
     )
+
+@router.patch("/operations/{id}/fields", response_model=OperationResponse, dependencies=[Depends(require_admin)])
+def update_station_fields(
+    id: int,
+    body: StationFieldsUpdateRequest,
+    uc: UpdateStationFieldsUseCase = Depends(get_update_station_fields_usecase)
+):
+    try:
+        return uc.execute(
+            op_id=id,
+            id_group=body.id_group,
+            station_name=body.station_name,
+            station_id=body.station_id,
+            new_op=body.op,
+            current_op=body.current_op,
+        )
+    except Exception as e:
+        handle_exception(e)
 
 @router.get("/mapped-group-ids", response_model=List[int])
 def get_mapped_group_ids():
@@ -237,7 +301,7 @@ def get_db_config(config_uc: DbConfigUseCase = Depends(get_config_usecase)):
     except Exception as e:
         handle_exception(e)
 
-@router.post("/config", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/config", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_admin)])
 def save_db_config(config: DbConfigSchema, config_uc: DbConfigUseCase = Depends(get_config_usecase)):
     try:
         domain_cfg = DbConfig(
@@ -377,7 +441,7 @@ def get_record_pull_sources():
     except Exception as e:
         handle_exception(e)
 
-@router.post("/config/record-pull-sources", status_code=status.HTTP_201_CREATED)
+@router.post("/config/record-pull-sources", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin)])
 def create_record_pull_source(req: RecordPullSourceCreate):
     try:
         inserted_id = db_manager.insert_record_pull_source(
@@ -397,6 +461,7 @@ class RecordPullGroupCreate(BaseModel):
     num_recs_pull: str
     source_id: int
     freq_sec: int
+    destination_id: int = 1
 
 @router.get("/config/record-pull-groups")
 def get_record_pull_groups():
@@ -405,7 +470,7 @@ def get_record_pull_groups():
     except Exception as e:
         handle_exception(e)
 
-@router.post("/config/record-pull-groups", status_code=status.HTTP_201_CREATED)
+@router.post("/config/record-pull-groups", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin)])
 def create_record_pull_group(req: RecordPullGroupCreate):
     try:
         inserted_id = db_manager.insert_record_pull_group(
@@ -414,6 +479,7 @@ def create_record_pull_group(req: RecordPullGroupCreate):
             num_recs_pull=req.num_recs_pull,
             source_id=req.source_id,
             freq_sec=req.freq_sec,
+            destination_id=req.destination_id,
         )
         return {"id": inserted_id}
     except Exception as e:
@@ -431,7 +497,7 @@ def get_record_pull_stations():
     except Exception as e:
         handle_exception(e)
 
-@router.post("/config/record-pull-stations", status_code=status.HTTP_201_CREATED)
+@router.post("/config/record-pull-stations", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin)])
 def create_record_pull_station(req: RecordPullStationCreate):
     try:
         inserted_id = db_manager.insert_record_pull_station(
@@ -455,7 +521,7 @@ class AgentJobCreate(BaseModel):
     start_time_int: int
     enabled: bool = True
 
-@router.post("/config/agent-jobs")
+@router.post("/config/agent-jobs", dependencies=[Depends(require_admin)])
 def create_agent_job(payload: AgentJobCreate):
     try:
         return db_manager.create_sql_agent_job(
@@ -481,7 +547,7 @@ def list_agent_jobs():
 class AgentJobToggle(BaseModel):
     enabled: bool
 
-@router.patch("/config/agent-jobs/{job_name}/toggle")
+@router.patch("/config/agent-jobs/{job_name}/toggle", dependencies=[Depends(require_admin)])
 def toggle_agent_job(job_name: str, payload: AgentJobToggle):
     try:
         return db_manager.toggle_sql_agent_job(job_name, payload.enabled)
@@ -489,10 +555,44 @@ def toggle_agent_job(job_name: str, payload: AgentJobToggle):
         handle_exception(e)
 
 
-@router.post("/config/record-pull-groups/{group_id}/test")
+@router.post("/config/record-pull-groups/{group_id}/test", dependencies=[Depends(require_admin)])
 def test_record_pull_sp(group_id: int, debug: int = 1):
     try:
         return db_manager.execute_sp_record_pull_debug(group_id, debug)
+    except Exception as e:
+        handle_exception(e)
+
+@router.get("/config/record-pull-groups/{group_id}/pending-counts")
+def get_record_pull_pending_counts(group_id: int):
+    try:
+        return db_manager.get_record_pull_pending_counts(group_id)
+    except Exception as e:
+        handle_exception(e)
+
+class ManualStationPullRequest(BaseModel):
+    station_id: str
+    from_rec_id: Opt[int] = None
+    debug: int = 0
+
+@router.post("/config/record-pull-groups/{group_id}/manual-pull", dependencies=[Depends(require_admin)])
+def run_manual_station_pull(group_id: int, req: ManualStationPullRequest):
+    try:
+        return db_manager.execute_sp_record_pull_manual(
+            group_id=group_id,
+            station_id=req.station_id,
+            from_rec_id=req.from_rec_id,
+            debug=req.debug,
+        )
+    except Exception as e:
+        handle_exception(e)
+
+class CommitCursorRequest(BaseModel):
+    last_rec_id: int
+
+@router.patch("/config/record-pull-groups/{group_id}/cursor", dependencies=[Depends(require_admin)])
+def commit_record_pull_group_cursor(group_id: int, req: CommitCursorRequest):
+    try:
+        return db_manager.commit_record_pull_group_cursor(group_id, req.last_rec_id)
     except Exception as e:
         handle_exception(e)
 
@@ -503,7 +603,7 @@ def get_record_pull_models():
     except Exception as e:
         handle_exception(e)
 
-@router.post("/config/record-pull-models", status_code=status.HTTP_201_CREATED)
+@router.post("/config/record-pull-models", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin)])
 def create_record_pull_model(req: RecordPullModelCreate):
     try:
         inserted_id = db_manager.insert_record_pull_model(
@@ -511,6 +611,39 @@ def create_record_pull_model(req: RecordPullModelCreate):
             destination_id=req.destination_id,
         )
         return {"id": inserted_id}
+    except Exception as e:
+        handle_exception(e)
+
+@router.get("/config/nexttrace-server-name")
+def get_nexttrace_server_name():
+    try:
+        return {"server_name": db_manager.get_nexttrace_server_name()}
+    except Exception as e:
+        handle_exception(e)
+
+class RecordPullDestinationCreate(BaseModel):
+    server: str
+    database: str
+    schema_name: str
+    table: str
+
+@router.get("/config/record-pull-destinations")
+def get_record_pull_destinations():
+    try:
+        return {"destinations": db_manager.get_record_pull_destinations()}
+    except Exception as e:
+        handle_exception(e)
+
+@router.post("/config/record-pull-destinations", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin)])
+def create_record_pull_destination(req: RecordPullDestinationCreate):
+    try:
+        new_id = db_manager.insert_record_pull_destination(
+            server=req.server,
+            database=req.database,
+            schema_name=req.schema_name,
+            table=req.table,
+        )
+        return {"id": new_id}
     except Exception as e:
         handle_exception(e)
 
@@ -524,7 +657,7 @@ def get_db_relations():
             raise HTTPException(status_code=500, detail=f"Error reading relations: {str(e)}")
     return {}
 
-@router.post("/config/relations", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/config/relations", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_admin)])
 def save_db_relations(relations: dict):
     try:
         with open(RELATIONS_FILE, "w") as f:
@@ -550,7 +683,7 @@ class SaveMapRequest(BaseModel):
     rows: list[dict]
     target_db: str
 
-@router.post("/mapping/save-map")
+@router.post("/mapping/save-map", dependencies=[Depends(require_admin)])
 def mapping_save_map(req: SaveMapRequest):
     try:
         result = db_manager.save_mapping_rows(req.rows, req.target_db)
@@ -568,7 +701,16 @@ def mapping_last_record(db: str, station_id: str):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.delete("/mapping/delete-group/{group_id}")
+@router.get("/mapping/schema-variants")
+def mapping_schema_variants(db: str, station_id: str):
+    try:
+        result = db_manager.fetch_schema_variants(db, station_id)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete("/mapping/delete-group/{group_id}", dependencies=[Depends(require_admin)])
 def delete_mapping_group(group_id: int, target_db: str):
     try:
         return db_manager.delete_mapping_for_group(group_id, target_db)
@@ -576,103 +718,17 @@ def delete_mapping_group(group_id: int, target_db: str):
         handle_exception(e)
 
 
-@router.post("/audit/blacklist")
+@router.post("/audit/blacklist", dependencies=[Depends(require_admin)])
 def add_stations_to_blacklist(req: BlacklistRequest):
     try:
-        success = db_manager.add_to_blacklist(
+        db_manager.add_to_blacklist(
             station_ids=req.station_ids,
             db_context=req.database_context,
             reason=req.reason
         )
-        if not success:
-            raise HTTPException(status_code=500, detail="No se pudieron omitir las estaciones.")
         return {"success": True, "message": f"Se omitieron {len(req.station_ids)} estaciones exitosamente."}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-# ─── Workflow Projects ────────────────────────────────────────────────────────
-
-import uuid
-from datetime import datetime, timezone
-from typing import Optional, List as TypingList
-
-WORKFLOW_FILE = "workflow_projects.json"
-
-
-class WorkflowProjectCreate(BaseModel):
-    name: str
-    cell_id: int
-    cell_name: str
-
-
-class WorkflowProjectUpdate(BaseModel):
-    name: Optional[str] = None
-    nodes: TypingList[dict] = []
-    edges: TypingList[dict] = []
-
-
-def _load_workflows() -> list:
-    if not os.path.exists(WORKFLOW_FILE):
-        return []
-    try:
-        with open(WORKFLOW_FILE, "r") as f:
-            return json.load(f)
-    except Exception:
-        return []
-
-
-def _save_workflows(projects: list) -> None:
-    with open(WORKFLOW_FILE, "w") as f:
-        json.dump(projects, f, indent=2)
-
-
-@router.get("/workflow/projects")
-def get_workflow_projects():
-    return _load_workflows()
-
-
-@router.post("/workflow/projects", status_code=201)
-def create_workflow_project(body: WorkflowProjectCreate):
-    projects = _load_workflows()
-    now = datetime.now(timezone.utc).isoformat()
-    project = {
-        "id": str(uuid.uuid4()),
-        "name": body.name,
-        "cell_id": body.cell_id,
-        "cell_name": body.cell_name,
-        "nodes": [],
-        "edges": [],
-        "created_at": now,
-        "updated_at": now,
-    }
-    projects.append(project)
-    _save_workflows(projects)
-    return project
-
-
-@router.put("/workflow/projects/{project_id}")
-def update_workflow_project(project_id: str, body: WorkflowProjectUpdate):
-    projects = _load_workflows()
-    for proj in projects:
-        if proj["id"] == project_id:
-            if body.name is not None:
-                proj["name"] = body.name
-            proj["nodes"] = body.nodes
-            proj["edges"] = body.edges
-            proj["updated_at"] = datetime.now(timezone.utc).isoformat()
-            _save_workflows(projects)
-            return proj
-    raise HTTPException(status_code=404, detail="Workflow project not found")
-
-
-@router.delete("/workflow/projects/{project_id}", status_code=204)
-def delete_workflow_project(project_id: str):
-    projects = _load_workflows()
-    filtered = [p for p in projects if p["id"] != project_id]
-    if len(filtered) == len(projects):
-        raise HTTPException(status_code=404, detail="Workflow project not found")
-    _save_workflows(filtered)
+        handle_exception(e)
 
 
 # ─── Quick Query ──────────────────────────────────────────────────────────────
@@ -727,7 +783,7 @@ def _run_assistant_sql(sql: str) -> list:
     except Exception as e:
         return [{"error": str(e)}]
 
-@router.post("/assistant/query", response_model=AssistantQueryResponse)
+@router.post("/assistant/query", response_model=AssistantQueryResponse, dependencies=[Depends(require_admin)])
 def assistant_query(req: AssistantQueryRequest):
     import os, json as json_mod
     try:
@@ -783,9 +839,152 @@ def assistant_query(req: AssistantQueryRequest):
         raise HTTPException(status_code=500, detail=err)
 
 
+# ─── Create Database from Script ──────────────────────────────────────────────
+
+from fastapi.responses import StreamingResponse as _StreamingResponse
+import pathlib as _pathlib
+import time as _time
+import re as _re_db
+import json as _json_db
+import asyncio as _asyncio
+
+class CreateDatabaseRequest(BaseModel):
+    db_name: str
+
+@router.post("/config/create-database", dependencies=[Depends(require_admin)])
+async def create_database_from_script(req: CreateDatabaseRequest):
+    q: _asyncio.Queue = _asyncio.Queue()
+    loop = _asyncio.get_event_loop()
+
+    def _put(event: dict):
+        loop.call_soon_threadsafe(q.put_nowait, event)
+
+    def _execute():
+        try:
+            _put({'step': 'init', 'msg': 'Calentando motores...', 'progress': 5})
+            _time.sleep(0.9)
+
+            script_path = _pathlib.Path(__file__).parents[4] / 'script.sql'
+            _put({'step': 'reading', 'msg': 'Leyendo script SQL...', 'progress': 10})
+
+            raw = script_path.read_bytes()
+            sql_text = raw.decode('utf-16') if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else raw.decode('utf-8', errors='replace')
+
+            _put({'step': 'replacing', 'msg': 'Generando scripts...', 'progress': 16})
+            _time.sleep(0.4)
+
+            sql_text = sql_text.replace('NexTrace_CD6', req.db_name)
+
+            def _shrink_initial_size(match):
+                return 'SIZE = 65536KB' if int(match.group(1)) > 102400 else match.group(0)
+            sql_text = _re_db.sub(r'SIZE\s*=\s*(\d+)KB', _shrink_initial_size, sql_text)
+
+            batches = [b.strip() for b in _re_db.split(r'^\s*GO\s*$', sql_text, flags=_re_db.MULTILINE | _re_db.IGNORECASE)]
+            batches = [b for b in batches if b.strip()]
+
+            _put({'step': 'parsed', 'msg': f'Scripts listos — {len(batches)} bloques', 'progress': 22})
+            _time.sleep(0.3)
+
+            config_uc = DbConfigUseCase(DbConfigRepositoryImpl())
+            cfg = config_uc.get_config()
+
+            import pyodbc as _pyodbc_db
+            cs = (
+                f"DRIVER={{{cfg.driver}}};"
+                f"SERVER={cfg.host};"
+                f"DATABASE=master;"
+                f"UID={cfg.user};"
+                f"PWD={cfg.pass_ or ''};"
+                f"TrustServerCertificate=yes;"
+            )
+            try:
+                conn = _pyodbc_db.connect(cs, autocommit=True)
+            except Exception as e:
+                _put({'step': 'error', 'msg': f'Error conectando a SQL Server: {str(e)[:300]}', 'progress': 22, 'error': True})
+                return
+
+            cursor = conn.cursor()
+            total = len(batches)
+            prev_cat = None
+            coffee_sent = False
+
+            def _categorize(sql: str):
+                s = sql.upper().strip()[:120]
+                if 'CREATE DATABASE' in s:
+                    return 'db', 'Creando base de datos...'
+                if 'CREATE TABLE' in s or 'ALTER TABLE' in s:
+                    return 'table', 'Creando tablas...'
+                if ('CREATE' in s and 'INDEX' in s) or 'CREATE NONCLUSTERED' in s or 'CREATE CLUSTERED' in s:
+                    return 'index', 'Creando índices...'
+                if ('CREATE' in s or 'ALTER' in s) and ('PROCEDURE' in s or ' PROC ' in s):
+                    return 'sp', 'Creando store procedures...'
+                if ('CREATE' in s or 'ALTER' in s) and 'FUNCTION' in s:
+                    return 'fn', 'Creando funciones...'
+                return 'other', 'Ejecutando configuración...'
+
+            for i, batch in enumerate(batches):
+                pct = 23 + int((i / total) * 74)
+                cat, label = _categorize(batch)
+
+                if cat != prev_cat:
+                    _put({'step': cat, 'msg': label, 'progress': pct})
+                    prev_cat = cat
+
+                if not coffee_sent and pct >= 55:
+                    coffee_sent = True
+                    _put({'step': 'coffee', 'msg': 'Pausa para el cafe', 'progress': 55})
+                    _time.sleep(1.5)
+
+                try:
+                    cursor.execute(batch)
+                except Exception as e:
+                    err = str(e)
+                    if any(code in err for code in ['1801', '2714', '15025', '15151', '1913', '15023']):
+                        continue
+                    _put({'step': 'error', 'msg': f'Error critico: {err[:250]}', 'progress': pct, 'error': True})
+                    cursor.close()
+                    conn.close()
+                    return
+
+                if cat == 'db':
+                    cursor.execute("SELECT 1 FROM sys.databases WHERE name = ?", req.db_name)
+                    if cursor.fetchone() is None:
+                        _put({'step': 'error', 'msg': f'CREATE DATABASE no reporto error pero "{req.db_name}" no aparece en sys.databases. Revisar permisos del usuario SQL o rutas de archivo.', 'progress': pct, 'error': True})
+                        cursor.close()
+                        conn.close()
+                        return
+
+            cursor.close()
+            conn.close()
+            _put({'step': 'done', 'msg': f'Base de datos "{req.db_name}" creada exitosamente', 'progress': 100, 'done': True})
+
+        except Exception as e:
+            _put({'step': 'error', 'msg': str(e)[:300], 'progress': 0, 'error': True})
+        finally:
+            loop.call_soon_threadsafe(q.put_nowait, None)
+
+    async def _stream():
+        task = loop.run_in_executor(None, _execute)
+        while True:
+            try:
+                event = await _asyncio.wait_for(q.get(), timeout=4.0)
+                if event is None:
+                    break
+                yield f"data: {_json_db.dumps(event)}\n\n"
+            except _asyncio.TimeoutError:
+                yield ': keepalive\n\n'
+        await task
+
+    return _StreamingResponse(
+        _stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 # ─── Parse Results Executor ────────────────────────────────────────────────────
 
-@router.post("/parse/run", response_model=RunParseResponse)
+@router.post("/parse/run", response_model=RunParseResponse, dependencies=[Depends(require_admin)])
 def run_parse_results(req: RunParseRequest):
     """
     Ejecuta _TA_PARSE_RESULTS_NHC con los parámetros indicados.

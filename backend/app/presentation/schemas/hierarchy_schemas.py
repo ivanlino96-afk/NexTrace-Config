@@ -127,10 +127,50 @@ class DbConfigSchema(BaseModel):
         populate_by_name = True
 
 
+class GroupComponentItem(BaseModel):
+    Name: str
+    Description: Optional[str] = None
+
+
+class GroupComponentsResponse(BaseModel):
+    lot_components: list[GroupComponentItem]
+    assembled_components: list[GroupComponentItem]
+
+
 class DashboardMetricsResponse(BaseModel):
     totalCells: int
     totalGroups: int
     totalOperations: int
+
+
+class DashboardKpiSnapshotRequest(BaseModel):
+    dbName: str
+    cellsCount: int
+    groupsCount: int
+    machinesCount: int
+    activePct: float = Field(..., ge=0, le=100)
+    mappedPct: float = Field(..., ge=0, le=100)
+
+    @field_validator('dbName')
+    @classmethod
+    def db_name_not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError('dbName no puede estar vacío')
+        return v.strip()
+
+
+class DashboardKpiSnapshotData(BaseModel):
+    cellsCount: int
+    groupsCount: int
+    machinesCount: int
+    activePct: float
+    mappedPct: float
+    capturedAt: str
+
+
+class DashboardKpiSnapshotResponse(BaseModel):
+    current: DashboardKpiSnapshotData
+    previous: Optional[DashboardKpiSnapshotData] = None
 
 
 class AssistantQueryRequest(BaseModel):
@@ -207,15 +247,75 @@ class RunParseResponse(BaseModel):
     raw_log: list[str] = []
 
 
+class StationFieldsUpdateRequest(BaseModel):
+    station_name: str = Field(..., max_length=150)
+    station_id: str = Field(..., max_length=50)
+    op: int = Field(..., description="OP del grupo padre (múltiplo de 5)")
+    id_group: int = Field(..., description="ID del grupo padre")
+    current_op: int = Field(..., description="OP actual del grupo, para detectar cambio")
+
+    @field_validator('op')
+    @classmethod
+    def op_positive(cls, v: int) -> int:
+        if v <= 0:
+            raise ValueError('OP debe ser un número positivo')
+        return v
+
+    @field_validator('station_name')
+    @classmethod
+    def name_not_empty(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError('El nombre de la estación es obligatorio')
+        return v.strip()
+
+    @field_validator('station_id')
+    @classmethod
+    def id_not_empty(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError('El identificador de estación es obligatorio')
+        return v.strip().upper()
+
+
 class TraceBufferRecord(BaseModel):
     """
-    Pydantic schema for trace buffer records. Represents a single record from the buffer table
-    with station identification, serial number, error details, and timestamp.
+    Pydantic schema for TA_BUFFER_TABLE records: station identification, serial number,
+    raw payload, processing error code and message, and timestamp.
     """
-    id: int
-    StationID: str
-    StationOP: str
-    Serial: str
-    Error_Code: Optional[int] = None
-    Error_Message: Optional[str] = None
-    Timestamp: str
+    ID: int
+    Timestamp: Optional[str] = None
+    StationOP: Optional[int] = None
+    StationID: Optional[str] = None
+    Serial: Optional[str] = None
+    PROCESSING_ERROR: Optional[int] = None
+    ERROR_MESSAGE: Optional[str] = None
+
+
+class SchemaVariantResponse(BaseModel):
+    variant_id: int
+    headers: list[str]
+    col_keys: list[str]
+    first_seen: Optional[str] = None
+    last_seen: Optional[str] = None
+    record_count: int
+    sample_row: dict[str, Optional[str]]
+
+
+class SerialFlowNode(BaseModel):
+    station_id: str
+    station_name: Optional[str] = None
+    op_number: Optional[int] = None
+    visits: int
+
+
+class SerialFlowEdge(BaseModel):
+    source: str
+    target: str
+    count: int
+
+
+class SerialFlowResponse(BaseModel):
+    anchor_station_id: str
+    serials_sampled: int
+    days_back: int
+    nodes: list[SerialFlowNode]
+    edges: list[SerialFlowEdge]

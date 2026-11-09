@@ -210,17 +210,16 @@ html, body, #root {
    LOGIN PAGE — EPS ASSEMBLY ANIMATION (blue accent)
 ═══════════════════════════════════════════════════════ */
 .nhc-eps-login .eps-grid {
-  position: fixed; inset: 0; z-index: 0; pointer-events: none;
-  background-image: linear-gradient(rgba(0,0,0,0.07) 1px, transparent 1px),
-                    linear-gradient(90deg, rgba(0,0,0,0.07) 1px, transparent 1px);
+  position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background-image: linear-gradient(rgba(255,255,255,0.13) 1px, transparent 1px),
+                    linear-gradient(90deg, rgba(255,255,255,0.13) 1px, transparent 1px);
   background-size: 40px 40px;
-  -webkit-mask-image: radial-gradient(ellipse 44% 62% at 73% 48%, black 0%, transparent 100%);
-  mask-image: radial-gradient(ellipse 44% 62% at 73% 48%, black 0%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 45% 70% at 73% 50%, black 0%, transparent 100%);
+  mask-image: radial-gradient(ellipse 45% 70% at 73% 50%, black 0%, transparent 100%);
 }
-/* dark mode — líneas blancas sobre fondo negro */
-.dark .nhc-eps-login .eps-grid {
-  background-image: linear-gradient(rgba(255,255,255,0.08) 1px, transparent 1px),
-                    linear-gradient(90deg, rgba(255,255,255,0.08) 1px, transparent 1px);
+.nhc-eps-login.light .eps-grid {
+  background-image: linear-gradient(rgba(100,116,139,0.18) 1px, transparent 1px),
+                    linear-gradient(90deg, rgba(100,116,139,0.18) 1px, transparent 1px);
 }
 .nhc-eps-login .eps-corner {
   position: fixed; width: 22px; height: 22px; z-index: 1;
@@ -254,13 +253,21 @@ html, body, #root {
   width: 46%; display: flex; align-items: center; justify-content: center;
   padding: 0 48px; flex-shrink: 0; position: relative;
 }
+.nhc-eps-login .eps-glow {
+  position: absolute; top: 50%; left: 50%; width: 520px; height: 520px;
+  background: radial-gradient(circle, #E11A24 0%, rgba(225,26,36,0) 70%);
+  opacity: 0.22; filter: blur(40px); transform: translate(-50%, -50%);
+  pointer-events: none; z-index: 0;
+}
 .nhc-eps-login .eps-right {
   flex: 1; position: relative; display: flex; align-items: center;
-  justify-content: center; padding: 0 24px 0 0; overflow: hidden;
+  justify-content: center; padding: 0; overflow: hidden;
 }
 .nhc-eps-login .eps-rigwrap {
   position: relative; width: 100%; transition: transform .7s cubic-bezier(.2,.8,.2,1);
 }
+.nhc-eps-login .eps-rig-frame-wrap { height: 100%; }
+.nhc-eps-login .eps-rig-frame { width: 100%; height: 100%; border: 0; display: block; }
 .nhc-eps-login svg#rig { width: 100%; height: auto; display: block; overflow: visible; }
 .nhc-eps-login .eps-readout {
   position: absolute; top: -2px; left: 50%; transform: translateX(-50%);
@@ -268,9 +275,10 @@ html, body, #root {
   text-transform: uppercase; color: #0284C7; white-space: nowrap;
 }
 .nhc-eps-login .eps-readout .eps-count { color: #14181f; }
+.nhc-intro.dark .nhc-eps-login .eps-readout .eps-count { color: #f1f5f9; }
 .nhc-eps-login .eps-tag {
   position: absolute; font-family: var(--font-mono); font-size: 11px;
-  letter-spacing: .04em; color: #2b3a46; white-space: nowrap;
+  letter-spacing: .04em; color: #0f172a; white-space: nowrap;
   opacity: 0; pointer-events: none;
 }
 .nhc-eps-login .eps-tag.on {
@@ -282,6 +290,9 @@ html, body, #root {
 }
 .nhc-eps-login .eps-tag .eps-code { color: #0284C7; font-weight: 600; }
 .nhc-eps-login .eps-tag .eps-en { color: #9aa3ac; }
+.nhc-intro.dark .nhc-eps-login .eps-tag { color: #cbd5e1; }
+.nhc-intro.dark .nhc-eps-login .eps-tag .eps-en { color: #64748B; }
+.nhc-intro.dark .nhc-eps-login .eps-tag::before { background: #334155; }
 .nhc-eps-login .eps-tag .eps-dot {
   display: inline-block; width: 4px; height: 4px; border-radius: 50%;
   background: #0284C7; vertical-align: middle; margin: 0 6px;
@@ -294,56 +305,54 @@ html, body, #root {
 .nhc-eps-login .eps-dock {
   position: relative;
   width: 100%; max-width: 400px;
-  background: #ffffff; border: 1px solid #e8ecf0;
-  border-radius: 20px; padding: 30px 32px 26px;
-  box-shadow: 0 8px 40px -8px rgba(20,24,31,.12), 0 2px 10px -4px rgba(20,24,31,.07);
+  display: flex; flex-direction: column; align-items: center;
   font-family: 'Plus Jakarta Sans', 'DM Sans', sans-serif;
 }
 /* "Bienvenido" blue label — hidden now */
 .nhc-eps-login .login-logo { display: none; }
 /* Main title */
 .nhc-eps-login .login-welcome {
-  font-size: 28px; font-weight: 800; color: #DC0202;
+  font-size: 28px; font-weight: 800; color: #ffffff;
   margin: 0 0 4px; letter-spacing: -.6px; line-height: 1.1;
   font-family: 'Plus Jakarta Sans', sans-serif; text-align: left;
 }
 /* Subtitle */
 .nhc-eps-login .login-subtitle {
-  font-size: 11px; color: #CBD5E1; font-weight: 500;
+  font-size: 11px; color: rgba(255,255,255,0.72); font-weight: 500;
   text-align: left; margin: 0 0 20px; letter-spacing: .1px;
   display: block;
 }
 /* Divider */
 .nhc-eps-login .login-divider {
-  height: 1px; background: #f1f5f9; margin: 0 0 20px;
+  height: 1px; background: rgba(255,255,255,0.22); margin: 0 0 20px;
 }
 /* Tab switcher — minimalist underline style */
 .nhc-eps-login .login-tabs {
-  display: flex; border-bottom: 1.5px solid #f1f5f9;
+  display: flex; border-bottom: 1.5px solid rgba(255,255,255,0.22);
   margin-bottom: 22px; gap: 0;
 }
 .nhc-eps-login .login-tab {
   flex: 1; padding: 6px 4px 10px; border: none; background: transparent;
   font-family: 'Plus Jakarta Sans', sans-serif; font-size: 12px; font-weight: 500;
-  color: #94A3B8; cursor: pointer;
+  color: rgba(255,255,255,0.6); cursor: pointer;
   display: flex; align-items: center; justify-content: center; gap: 5px;
   position: relative; transition: color .22s ease;
 }
 .nhc-eps-login .login-tab::after {
   content: ''; position: absolute; bottom: -1.5px; left: 0; right: 0;
-  height: 2px; background: #0284C7; border-radius: 2px;
+  height: 2px; background: #ffffff; border-radius: 2px;
   transform: scaleX(0); transition: transform .25s cubic-bezier(.2,.85,.25,1);
 }
-.nhc-eps-login .login-tab.active { color: #0284C7; font-weight: 600; }
+.nhc-eps-login .login-tab.active { color: #ffffff; font-weight: 600; }
 .nhc-eps-login .login-tab.active::after { transform: scaleX(1); }
-.nhc-eps-login .login-tab:not(.active):hover { color: #64748B; }
+.nhc-eps-login .login-tab:not(.active):hover { color: rgba(255,255,255,0.88); }
 .nhc-eps-login .login-tab svg { flex-shrink: 0; }
 /* Eyebrow (removed, keeping class for compat) */
 .nhc-eps-login .eps-eyebrow { display: none; }
 .nhc-eps-login .eps-field { margin-bottom: 16px; }
 .nhc-eps-login .eps-field label {
   display: block; font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px; font-weight: 500;
-  color: #374151; margin-bottom: 7px;
+  color: #ffffff; margin-bottom: 7px;
 }
 .nhc-eps-login .eps-field input {
   width: 100%; padding: 13px 15px; background: #f8fafc; color: #0f172a;
@@ -360,7 +369,7 @@ html, body, #root {
 }
 .nhc-eps-login .eps-msg {
   min-height: 18px; font-family: 'Plus Jakarta Sans', sans-serif; font-size: 12px; font-weight: 500;
-  color: #ef4444; margin: 0 0 14px;
+  color: #fef08a; margin: 0 0 14px;
 }
 /* Black CTA button */
 .nhc-eps-login .eps-btn {
@@ -375,7 +384,7 @@ html, body, #root {
 .nhc-eps-login .eps-btn:active { transform: translateY(1px); }
 .nhc-eps-login .eps-foot {
   display: flex; justify-content: space-between; align-items: center; margin-top: 18px;
-  font-family: 'Plus Jakarta Sans', sans-serif; font-size: 12px; color: #94A3B8;
+  font-family: 'Plus Jakarta Sans', sans-serif; font-size: 12px; color: rgba(255,255,255,0.5);
 }
 .nhc-eps-login footer {
   display: flex; justify-content: center; align-items: center; gap: 14px; padding: 20px;
@@ -539,7 +548,7 @@ html, body, #root {
 }
 
 .intro-title-sub {
-  font-size: clamp(29px, 4.4vw, 54px); font-weight: 600; color: #6b7280;
+  font-size: clamp(29px, 4.4vw, 54px); font-weight: 600; color: #DC0202;
   letter-spacing: -1.8px; line-height: 1.05; font-family: var(--font-sans);
   margin: 0 0 24px;
 }
@@ -567,6 +576,11 @@ html, body, #root {
 }
 .intro-btn:hover { background: #1e293b; transform: translateY(-2px); box-shadow: 0 8px 28px -4px rgba(17,24,39,0.36); }
 .intro-btn:active { transform: scale(0.97); box-shadow: 0 2px 10px -2px rgba(17,24,39,0.2); }
+
+.intro-brand-logo {
+  position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%);
+  z-index: 10; height: 28px; width: auto;
+}
 
 /* ═══════════════════════════════════════════════════════
    LOGIN PARTICLE FIELD
@@ -666,7 +680,7 @@ html, body, #root {
 
 /* Sidebar background */
 .sidebar-main { background-color: #0B192C; }
-[data-nexteer] .sidebar-main { background-color: #AA0202; }
+[data-nexteer] .sidebar-main { background-color: #DC0202; }
 
 /* Brand icon (logo button) — Dark Red, more muted than action buttons */
 [data-nexteer] .brand-icon               { background-color: #AA0202 !important; }

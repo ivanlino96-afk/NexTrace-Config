@@ -1,12 +1,14 @@
 from typing import List, Optional
-from ..domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig
+from ..domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, GroupComponentsResult
 from ..domain.repositories import (
     ICellRepository,
     IAssemblyRepository,
     IGroupRepository,
     IOperationRepository,
     IDbConfigRepository,
-    ITraceRepository
+    ITraceRepository,
+    IGroupComponentsRepository,
+    IDashboardKpiRepository
 )
 
 class CellsUseCase:
@@ -118,6 +120,34 @@ class OperationsUseCase:
         self.operation_repo.delete(id)
 
 
+class GroupComponentsUseCase:
+    def __init__(self, repo: IGroupComponentsRepository):
+        self.repo = repo
+
+    def get_group_components(self, group_id: int) -> GroupComponentsResult:
+        return self.repo.get_group_components(group_id)
+
+
+class UpdateStationFieldsUseCase:
+    def __init__(self, operation_repo: IOperationRepository, group_repo: IGroupRepository):
+        self.operation_repo = operation_repo
+        self.group_repo = group_repo
+
+    def execute(self, op_id: int, id_group: int, station_name: str, station_id: str, new_op: int, current_op: int) -> LineOperation:
+        if not station_name.strip():
+            raise ValueError("El nombre de la estación es obligatorio.")
+        if not station_id.strip():
+            raise ValueError("El identificador de estación es obligatorio.")
+
+        updated = self.operation_repo.update_fields(op_id, station_name.strip(), station_id.strip().upper())
+
+        if new_op != current_op:
+            self.group_repo.update_op(id_group, new_op)
+            updated.StationOP = new_op
+
+        return updated
+
+
 class DbConfigUseCase:
     def __init__(self, repo: IDbConfigRepository):
         self.repo = repo
@@ -139,6 +169,24 @@ class TraceAuditUseCase:
     def __init__(self, repository: ITraceRepository):
         self.repository = repository
 
-    def get_buffer_records(self) -> List[dict]:
-        """Get all records from trace buffer with error information"""
-        return self.repository.get_buffer_records()
+    def get_buffer_records(self, top: int = 200) -> List[dict]:
+        """Get the most recent records from TA_BUFFER_TABLE with payload and error information"""
+        return self.repository.get_buffer_records(top)
+
+
+class DashboardKpiUseCase:
+    def __init__(self, repo: IDashboardKpiRepository):
+        self.repo = repo
+
+    def capture_and_diff(
+        self,
+        db_name: str,
+        cells_count: int,
+        groups_count: int,
+        machines_count: int,
+        active_pct: float,
+        mapped_pct: float,
+    ) -> dict:
+        return self.repo.get_and_store_snapshot(
+            db_name, cells_count, groups_count, machines_count, active_pct, mapped_pct
+        )

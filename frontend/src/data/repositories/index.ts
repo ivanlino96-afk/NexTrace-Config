@@ -1,17 +1,25 @@
-import { IHierarchyRepository, IDbConfigRepository } from '../../domain/repositories';
+import { IHierarchyRepository, IDbConfigRepository, ITraceAuditRepository } from '../../domain/repositories';
 import { ApiService } from '../datasources/api';
-import { 
-  LineCell, 
-  AssemblyDef, 
-  LineGroup, 
-  LineOperation, 
-  DbConfig, 
-  DashboardMetrics 
+import {
+  LineCell,
+  AssemblyDef,
+  LineGroup,
+  LineOperation,
+  DbConfig,
+  DashboardMetrics,
+  DashboardKpiMetrics,
+  DashboardKpiSnapshotDiff,
+  TraceBufferByStation,
+  GroupComponents
 } from '../../domain/entities';
 
 export class HierarchyRepositoryImpl implements IHierarchyRepository {
   async getMetrics(): Promise<DashboardMetrics> {
     return ApiService.getMetrics();
+  }
+
+  async submitDashboardKpiSnapshot(dbName: string, metrics: DashboardKpiMetrics): Promise<DashboardKpiSnapshotDiff> {
+    return ApiService.submitDashboardKpiSnapshot(dbName, metrics);
   }
 
   async getCells(): Promise<LineCell[]> {
@@ -28,6 +36,10 @@ export class HierarchyRepositoryImpl implements IHierarchyRepository {
 
   async createAssembly(assembly: Omit<AssemblyDef, 'id'>): Promise<AssemblyDef> {
     return ApiService.createAssembly(assembly);
+  }
+
+  async getGroupComponents(groupId: number): Promise<GroupComponents> {
+    return ApiService.getGroupComponents(groupId);
   }
 
   async getGroups(): Promise<LineGroup[]> {
@@ -49,6 +61,10 @@ export class HierarchyRepositoryImpl implements IHierarchyRepository {
   async deleteOperation(id: number): Promise<void> {
     return ApiService.deleteOperation(id);
   }
+
+  async updateStationFields(id: number, data: { station_name: string; station_id: string; op: number; id_group: number; current_op: number }): Promise<LineOperation> {
+    return ApiService.updateStationFields(id, data);
+  }
 }
 
 export class DbConfigRepositoryImpl implements IDbConfigRepository {
@@ -68,5 +84,11 @@ export class DbConfigRepositoryImpl implements IDbConfigRepository {
   async discoverDatabases(config: DbConfig): Promise<string[]> {
     const res = await ApiService.discoverDatabases(config);
     return res.databases;
+  }
+}
+
+export class TraceAuditRepositoryImpl implements ITraceAuditRepository {
+  async getStationsByError(): Promise<TraceBufferByStation[]> {
+    return ApiService.getTraceBufferByStation();
   }
 }

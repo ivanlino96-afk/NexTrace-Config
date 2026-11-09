@@ -52,11 +52,11 @@ VALUES
         model: form.model.trim(),
         destination_id: parsedDestinationId,
       });
-      onToast('Record Pull Model creado correctamente', 'success');
+      onToast('Record Pull Model created successfully', 'success');
       onSuccess();
       onClose();
     } catch (err: any) {
-      onToast(err.message ?? 'Error al crear el modelo', 'error');
+      onToast(err.message ?? 'Error creating the model', 'error');
     } finally {
       setSaving(false);
     }
@@ -84,7 +84,7 @@ VALUES
               <Cpu className="w-5 h-5 text-sky-600 dark:text-sky-400" />
             </div>
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Nuevo modelo</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">New model</p>
               <h2 className="text-sm font-black tracking-tight text-slate-900 dark:text-slate-100">Record Pull Model</h2>
             </div>
           </div>
@@ -117,19 +117,19 @@ VALUES
                 className="space-y-4"
               >
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Paso 1 de {TOTAL_STEPS} — Datos del modelo
+                  Step 1 of {TOTAL_STEPS} — Model data
                 </p>
 
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
                     Model
-                    <span className="ml-1 text-slate-300 normal-case font-normal">(varchar 100 — ej. T3, T6, …)</span>
+                    <span className="ml-1 text-slate-300 normal-case font-normal">(varchar 100 — e.g. T3, T6, …)</span>
                   </label>
                   <input
                     type="text"
                     value={form.model}
                     onChange={e => setForm(f => ({ ...f, model: e.target.value }))}
-                    placeholder="Ej. T3"
+                    placeholder="E.g. T3"
                     maxLength={100}
                     className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 placeholder-slate-300 dark:placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition-all font-mono"
                   />
@@ -138,20 +138,20 @@ VALUES
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
                     DestinationID
-                    <span className="ml-1 text-slate-300 normal-case font-normal">(FK → RecordPullDestinations, dejar vacío para NULL)</span>
+                    <span className="ml-1 text-slate-300 normal-case font-normal">(FK → RecordPullDestinations, leave empty for NULL)</span>
                   </label>
                   <input
                     type="text"
                     inputMode="numeric"
                     value={form.destinationId}
                     onChange={e => setForm(f => ({ ...f, destinationId: e.target.value.replace(/\D/g, '') }))}
-                    placeholder="Ej. 2"
+                    placeholder="E.g. 2"
                     className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 placeholder-slate-300 dark:placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition-all"
                   />
                 </div>
 
                 <div className="bg-sky-50 dark:bg-sky-950/20 border border-sky-100 dark:border-sky-900/30 rounded-2xl p-3 text-[10px] text-sky-700 dark:text-sky-300 font-semibold leading-relaxed">
-                  Define el modelo o subconjunto de modelo a cargar. El campo <strong>Model</strong> debe coincidir con el identificador de modelo usado en la fuente de datos.
+                  Define the model or model subset to load. The <strong>Model</strong> field must match the model identifier used in the data source.
                 </div>
               </motion.div>
             )}
@@ -164,7 +164,7 @@ VALUES
                 className="space-y-4"
               >
                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Paso 2 de {TOTAL_STEPS} — Revisar y confirmar
+                  Step 2 of {TOTAL_STEPS} — Review and confirm
                 </p>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -194,11 +194,11 @@ VALUES
                         });
                       }}
                       className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg transition-all cursor-pointer text-slate-400 hover:text-white hover:bg-white/10 active:scale-90"
-                      title="Copiar SQL"
+                      title="Copy SQL"
                     >
                       {copied
-                        ? <><ClipboardCheck className="w-3 h-3 text-emerald-400" /><span className="text-emerald-400">Copiado</span></>
-                        : <><Copy className="w-3 h-3" /><span>Copiar</span></>
+                        ? <><ClipboardCheck className="w-3 h-3 text-emerald-400" /><span className="text-emerald-400">Copied</span></>
+                        : <><Copy className="w-3 h-3" /><span>Copy</span></>
                       }
                     </button>
                   </div>
@@ -219,7 +219,7 @@ VALUES
             className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
           >
             <ChevronLeft className="w-4 h-4" />
-            {step === 1 ? 'Cancelar' : 'Atrás'}
+            {step === 1 ? 'Cancel' : 'Back'}
           </button>
 
           {step < TOTAL_STEPS ? (
@@ -229,7 +229,7 @@ VALUES
               onClick={() => setStep(s => s + 1)}
               className="bg-sky-600 hover:bg-sky-700 disabled:bg-slate-200 dark:disabled:bg-slate-700 disabled:text-slate-400 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
             >
-              Siguiente
+              Next
               <ChevronRight className="w-4 h-4" />
             </button>
           ) : (
@@ -240,7 +240,7 @@ VALUES
               className="bg-sky-600 hover:bg-sky-700 disabled:bg-slate-200 dark:disabled:bg-slate-700 disabled:text-slate-400 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
             >
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-              {saving ? 'Guardando…' : 'Confirmar y Guardar'}
+              {saving ? 'Saving…' : 'Confirm and Save'}
             </button>
           )}
         </div>

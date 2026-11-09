@@ -1,9 +1,11 @@
 import json
 import os
 import uuid
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from typing import Optional, List
+
+from ....core.security import require_admin
 
 router = APIRouter()
 
@@ -41,10 +43,13 @@ class UserResponse(BaseModel):
 
 @router.get("", response_model=List[UserResponse])
 def get_users():
-    return _load_users()
+    try:
+        return _load_users()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error reading users: {e}")
 
 
-@router.post("", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=UserResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin)])
 def create_user(payload: UserCreate):
     users = _load_users()
     if any(u["email"].lower() == payload.email.lower() for u in users):
@@ -65,7 +70,7 @@ def create_user(payload: UserCreate):
     return new_user
 
 
-@router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_admin)])
 def delete_user(user_id: str):
     users = _load_users()
     new_list = [u for u in users if u["id"] != user_id]

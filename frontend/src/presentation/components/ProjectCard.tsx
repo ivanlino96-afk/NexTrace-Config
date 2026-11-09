@@ -18,11 +18,11 @@ function coverageStatusOf(pct: number) {
 }
 
 function implStatusOf(impl: number) {
-  if (impl === 100) return { label: 'Completado',  color: '#10B981', bg: '#ECFDF5' };
-  if (impl >= 80)   return { label: 'Óptimo',      color: '#16a34a', bg: '#f0fdf4' };
+  if (impl === 100) return { label: 'Completed',   color: '#10B981', bg: '#ECFDF5' };
+  if (impl >= 80)   return { label: 'Optimal',     color: '#16a34a', bg: '#f0fdf4' };
   if (impl >= 25)   return { label: 'In Progress', color: '#0090FF', bg: '#eff6ff' };
-  if (impl > 0)     return { label: 'Sin iniciar', color: '#94A3B8', bg: '#f8fafc' };
-  return                   { label: 'Sin iniciar', color: '#94A3B8', bg: '#f8fafc' };
+  if (impl > 0)     return { label: 'Not Started', color: '#94A3B8', bg: '#f8fafc' };
+  return                   { label: 'Not Started', color: '#94A3B8', bg: '#f8fafc' };
 }
 
 export default function ProjectCard({ project, onDelete, onOpenDetail }: Props) {
@@ -32,7 +32,7 @@ export default function ProjectCard({ project, onDelete, onOpenDetail }: Props) 
   const coverage   = coverageStatusOf(project.coveragePercent);
   const implStatus = implStatusOf(impl);
 
-  const date = new Date(project.createdAt).toLocaleDateString('es-MX', {
+  const date = new Date(project.createdAt).toLocaleDateString('en-US', {
     day: '2-digit', month: 'short', year: 'numeric',
   });
 
@@ -172,7 +172,7 @@ export default function ProjectCard({ project, onDelete, onOpenDetail }: Props) 
           }}
           onMouseEnter={e => { e.currentTarget.style.color = '#dc2626'; e.currentTarget.style.backgroundColor = '#fef2f2'; }}
           onMouseLeave={e => { e.currentTarget.style.color = '#CBD5E1'; e.currentTarget.style.backgroundColor = 'transparent'; }}
-          title="Eliminar proyecto"
+          title="Delete project"
         >
           <Trash2 style={{ width: 12, height: 12 }} />
         </button>

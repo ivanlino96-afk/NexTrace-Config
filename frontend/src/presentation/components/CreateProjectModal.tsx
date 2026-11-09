@@ -135,7 +135,7 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
     try {
       const ids = await extractStationIds(file);
       if (ids.length === 0) {
-        setError('No se encontraron estaciones válidas (StationID starting with SD, 11 chars) en el archivo.');
+        setError('No valid stations found (StationID starting with SD, 11 chars) in the file.');
         return;
       }
       const registeredSet = new Set(operations.map(o => o.StationID.trim().toUpperCase()));
@@ -148,7 +148,7 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
         coverage: Math.round((registered / total) * 100),
       });
     } catch {
-      setError('Error al leer el archivo. Verifica que sea un Excel (.xlsx/.xls) o CSV válido.');
+      setError('Error reading the file. Verify it is a valid Excel (.xlsx/.xls) or CSV.');
     } finally {
       setParsing(false);
     }
@@ -202,9 +202,9 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
               <FolderPlus className="w-5 h-5 text-sky-600 dark:text-sky-400" />
             </div>
             <div>
-              <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 tracking-tight">Crear nuevo proyecto</h3>
+              <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 tracking-tight">Create new project</h3>
               <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-widest mt-0.5">
-                Análisis de cobertura de roadmap
+                Roadmap coverage analysis
               </p>
             </div>
           </div>
@@ -221,19 +221,19 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
-                Nombre del proyecto
+                Project name
               </label>
               <input
                 type="text"
                 value={projectName}
                 onChange={e => setProjectName(e.target.value)}
-                placeholder="Ej. Proyecto P708"
+                placeholder="E.g. Project P708"
                 className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all placeholder:text-slate-300 dark:placeholder:text-slate-700"
               />
             </div>
             <div className="space-y-1.5">
               <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
-                Planta
+                Plant
               </label>
               {plants.length > 0 ? (
                 <select
@@ -241,7 +241,7 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
                   onChange={e => setPlantName(e.target.value)}
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all appearance-none cursor-pointer"
                 >
-                  <option value="">Sin planta</option>
+                  <option value="">No plant</option>
                   {plants.map(p => (
                     <option key={p.id} value={p.name}>
                       {p.name}{p.description ? ` — ${p.description}` : ''}
@@ -250,7 +250,7 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
                 </select>
               ) : (
                 <div className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-400 dark:text-slate-600 font-semibold">
-                  Sin plantas — créalas en el panel principal
+                  No plants — create them in the main panel
                 </div>
               )}
             </div>
@@ -259,7 +259,7 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
           {/* Etiqueta / Área */}
           <div className="space-y-1.5">
             <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
-              Etiqueta / Área
+              Label / Area
             </label>
             {labels.length > 0 ? (
               <select
@@ -267,14 +267,14 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
                 onChange={e => setArea(e.target.value)}
                 className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all appearance-none cursor-pointer"
               >
-                <option value="">Sin etiqueta</option>
+                <option value="">No label</option>
                 {labels.map(label => (
                   <option key={label} value={label}>{label}</option>
                 ))}
               </select>
             ) : (
               <div className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs text-slate-400 dark:text-slate-600 font-semibold">
-                Sin etiquetas — créalas en el panel principal
+                No labels — create them in the main panel
               </div>
             )}
           </div>
@@ -282,7 +282,7 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
           {/* File drop zone */}
           <div className="space-y-1.5">
             <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
-              Documento de roadmap
+              Roadmap document
             </label>
             <div
               className={`border-2 border-dashed rounded-2xl p-6 transition-all flex flex-col items-center justify-center text-center cursor-pointer ${
@@ -315,14 +315,14 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
                     {(file.size / 1024).toFixed(1)} KB
                   </p>
                   <span className="inline-flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 font-mono text-[9px] font-bold px-2 py-0.5 rounded-md border border-emerald-100 dark:border-emerald-900/30">
-                    <Check className="w-3 h-3" /> Listo para analizar
+                    <Check className="w-3 h-3" /> Ready to analyze
                   </span>
                 </div>
               ) : (
                 <div className="space-y-1">
                   <UploadCloud className="w-7 h-7 text-slate-400 dark:text-slate-600 mx-auto mb-2" />
-                  <p className="text-xs font-bold text-slate-600 dark:text-slate-400">Arrastra tu Excel o CSV aquí</p>
-                  <p className="text-[10px] text-slate-400 dark:text-slate-600">o haz click para seleccionar</p>
+                  <p className="text-xs font-bold text-slate-600 dark:text-slate-400">Drag your Excel or CSV here</p>
+                  <p className="text-[10px] text-slate-400 dark:text-slate-600">or click to select</p>
                 </div>
               )}
             </div>
@@ -336,8 +336,8 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
               className="w-full bg-[#0B192C] hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-white rounded-xl py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2"
             >
               {parsing
-                ? <><Loader2 className="w-4 h-4 animate-spin" /> Analizando documento...</>
-                : <><BarChart3 className="w-4 h-4" /> Analizar documento</>
+                ? <><Loader2 className="w-4 h-4 animate-spin" /> Analyzing document...</>
+                : <><BarChart3 className="w-4 h-4" /> Analyze document</>
               }
             </button>
           )}
@@ -389,11 +389,11 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
                     </div>
                     <div>
                       <p className="text-xl font-black text-emerald-600 dark:text-emerald-400">{stats.registered}</p>
-                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 mt-0.5">Registradas</p>
+                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 mt-0.5">Registered</p>
                     </div>
                     <div>
                       <p className="text-xl font-black text-rose-500 dark:text-rose-400">{stats.missing}</p>
-                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 mt-0.5">Faltantes</p>
+                      <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 mt-0.5">Missing</p>
                     </div>
                   </div>
                 </div>
@@ -407,8 +407,8 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
                 </div>
 
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Se encontraron <strong className="text-slate-700 dark:text-slate-300">{stats.total}</strong> estaciones en el roadmap.{' '}
-                  <strong className="text-emerald-600 dark:text-emerald-400">{stats.registered}</strong> ya están configuradas en{' '}
+                  Found <strong className="text-slate-700 dark:text-slate-300">{stats.total}</strong> stations in the roadmap.{' '}
+                  <strong className="text-emerald-600 dark:text-emerald-400">{stats.registered}</strong> are already configured in{' '}
                   <span className="font-mono text-sky-600 dark:text-sky-400">{targetDb}</span>.
                 </p>
               </motion.div>
@@ -422,14 +422,14 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
             onClick={onClose}
             className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-800 dark:hover:border-slate-500 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 px-4 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95"
           >
-            Cancelar
+            Cancel
           </button>
           <button
             onClick={handleSave}
             disabled={!projectName.trim() || !stats}
             className="bg-sky-600 hover:bg-sky-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-5 py-2.5 text-xs font-bold rounded-full transition-all active:scale-95 shadow-md flex items-center gap-1.5"
           >
-            <FolderPlus className="w-3.5 h-3.5" /> Guardar proyecto
+            <FolderPlus className="w-3.5 h-3.5" /> Save project
           </button>
         </div>
       </motion.div>

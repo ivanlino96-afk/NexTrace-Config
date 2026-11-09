@@ -102,6 +102,15 @@ export default function IntroView({ onStart }: { onStart: () => void }) {
         </button>
       </motion.div>
 
+      <motion.img
+        src="/logo.png"
+        alt="Nexteer Automotive"
+        className="intro-brand-logo"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.8, delay: 0.5 }}
+      />
+
     </div>
   );
 }

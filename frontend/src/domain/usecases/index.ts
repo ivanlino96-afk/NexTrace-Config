@@ -1,11 +1,15 @@
-import { IHierarchyRepository, IDbConfigRepository } from '../repositories';
-import { 
-  LineCell, 
-  AssemblyDef, 
-  LineGroup, 
-  LineOperation, 
-  DbConfig, 
-  DashboardMetrics 
+import { IHierarchyRepository, IDbConfigRepository, ITraceAuditRepository } from '../repositories';
+import {
+  LineCell,
+  AssemblyDef,
+  LineGroup,
+  LineOperation,
+  DbConfig,
+  DashboardMetrics,
+  DashboardKpiMetrics,
+  DashboardKpiSnapshotDiff,
+  TraceBufferByStation,
+  GroupComponents
 } from '../entities';
 
 export class GetMetricsUseCase {
@@ -40,6 +44,13 @@ export class CreateAssemblyUseCase {
   constructor(private repo: IHierarchyRepository) {}
   execute(assembly: Omit<AssemblyDef, 'id'>): Promise<AssemblyDef> {
     return this.repo.createAssembly(assembly);
+  }
+}
+
+export class GetGroupComponentsUseCase {
+  constructor(private repo: IHierarchyRepository) {}
+  execute(groupId: number): Promise<GroupComponents> {
+    return this.repo.getGroupComponents(groupId);
   }
 }
 
@@ -103,5 +114,26 @@ export class DiscoverDatabasesUseCase {
   constructor(private repo: IDbConfigRepository) {}
   execute(config: DbConfig): Promise<string[]> {
     return this.repo.discoverDatabases(config);
+  }
+}
+
+export class GetStationsByErrorUseCase {
+  constructor(private repo: ITraceAuditRepository) {}
+  execute(): Promise<TraceBufferByStation[]> {
+    return this.repo.getStationsByError();
+  }
+}
+
+export class UpdateStationFieldsUseCase {
+  constructor(private repo: IHierarchyRepository) {}
+  execute(id: number, data: { station_name: string; station_id: string; op: number; id_group: number; current_op: number }): Promise<LineOperation> {
+    return this.repo.updateStationFields(id, data);
+  }
+}
+
+export class SubmitDashboardKpiSnapshotUseCase {
+  constructor(private repo: IHierarchyRepository) {}
+  execute(dbName: string, metrics: DashboardKpiMetrics): Promise<DashboardKpiSnapshotDiff> {
+    return this.repo.submitDashboardKpiSnapshot(dbName, metrics);
   }
 }

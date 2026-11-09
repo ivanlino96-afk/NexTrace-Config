@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowLeft, Sparkles, Database, Loader2, PartyPopper, Layers, Cpu, Terminal, FileSpreadsheet, ClipboardCheck, FilePen, GitBranch, SlidersHorizontal, HelpCircle, Eye, EyeOff, DatabaseZap } from 'lucide-react';
+import { ArrowLeft, Sparkles, Database, Loader2, PartyPopper, Layers, Cpu, Terminal, FileSpreadsheet, ClipboardCheck, FilePen, GitBranch, Network, SlidersHorizontal, HelpCircle, Eye, EyeOff, DatabaseZap, FileSearch, ShieldAlert, UserCheck } from 'lucide-react';
 
 import Header from './presentation/components/Header';
 import CodePreview from './presentation/components/CodePreview';
@@ -15,18 +15,23 @@ import FloatingActionButton, { FABAction } from './presentation/components/Float
 import ConfettiOverlay from './presentation/components/ConfettiOverlay';
 import QuickCreateModal from './presentation/components/QuickCreateModal';
 import QuickQueryModal from './presentation/components/QuickQueryModal';
+import StringReadModal from './presentation/components/StringReadModal';
+import SqlBlockingAnalyzerModal from './presentation/components/SqlBlockingAnalyzerModal';
 import RunParseModal from './presentation/components/RunParseModal';
 
 import MappingWizardView from './presentation/views/MappingWizardView';
 import IntroLoginView from './presentation/views/IntroLoginView';
 import WorkflowView from './presentation/views/WorkflowView';
+import AreaFlowView from './presentation/views/AreaFlowView';
 import TraceAuditView from './presentation/views/TraceAuditView';
 import { useAppViewModel } from './presentation/viewmodels/useAppViewModel';
 import { useWizardViewModel } from './presentation/viewmodels/useWizardViewModel';
-import { useMappingWizardViewModel, computeMappingRows, generateInsertSQL } from './presentation/viewmodels/useMappingWizardViewModel';
+import { useMappingWizardViewModel, computeMappingRows, computeMappingRowsFromVariants, generateInsertSQL } from './presentation/viewmodels/useMappingWizardViewModel';
 import { ApiService } from './data/datasources/api';
 import { useDatabase } from './presentation/context/DatabaseContext';
+import { useAuth } from './presentation/context/AuthContext';
 import { AuditComparisonResult, LineOperation, RunParseResult } from './domain/entities';
+import { updateStationFieldsUseCase } from './di';
 
 function AppSidebarItem({ icon, label, active, onClick }: { icon: React.ReactNode; label: string; active: boolean; onClick?: () => void }) {
   return (
@@ -79,7 +84,8 @@ export default function App() {
     handleAddCellInline,
     handleAddAssemblyInline,
     handleAddGroupInline,
-    handleAddOperationInline
+    handleAddOperationInline,
+    resetWizard
   } = useWizardViewModel({
     cells: appVm.cells,
     assemblies: appVm.assemblies,
@@ -95,8 +101,10 @@ export default function App() {
   const mappingVm = useMappingWizardViewModel();
   const [isQuerySidebarOpen, setIsQuerySidebarOpen] = React.useState(false);
 
-  const mappingRows = (appVm.mappingOp && mappingVm.lastRecord)
-    ? computeMappingRows(mappingVm.lastRecord, appVm.mappingOp)
+  const mappingRows = appVm.mappingOp
+    ? (mappingVm.schemaVariants.length > 0
+        ? computeMappingRowsFromVariants(mappingVm.schemaVariants, mappingVm.selectedVariantId, appVm.mappingOp)
+        : (mappingVm.lastRecord ? computeMappingRows(mappingVm.lastRecord, appVm.mappingOp) : []))
     : [];
 
   const handleAddCellInlineRef = useRef(handleAddCellInline);
@@ -126,18 +134,27 @@ export default function App() {
     onCancel?: () => void;
   } | null>(null);
 
-  const [isAuthenticated, setIsAuthenticated] = useState(
-    () => localStorage.getItem('nhc_session') === '1'
-  );
+  const { account, isInitializing, justSignedIn, clearJustSignedIn, logout } = useAuth();
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
 
-  const [loginModalOpen, setLoginModalOpen] = useState(false);
-  const [loginUser, setLoginUser] = useState('');
-  const [loginPass, setLoginPass] = useState('');
-  const [loginError, setLoginError] = useState('');
+  useEffect(() => {
+    if (!isInitializing && account) {
+      setIsAuthenticated(true);
+    }
+  }, [isInitializing, account]);
+
+  useEffect(() => {
+    if (justSignedIn) {
+      const t = setTimeout(clearJustSignedIn, 2200);
+      return () => clearTimeout(t);
+    }
+  }, [justSignedIn, clearJustSignedIn]);
 
   const [showConfetti, setShowConfetti] = useState(false);
   const [quickCreateMode, setQuickCreateMode] = useState<'cell' | 'component' | null>(null);
   const [quickQueryOpen, setQuickQueryOpen] = useState(false);
+  const [stringReadOpen, setStringReadOpen] = useState(false);
+  const [blockingAnalyzerOpen, setBlockingAnalyzerOpen] = useState(false);
   const [runParseModalOp, setRunParseModalOp] = useState<LineOperation | null>(null);
   const [showCodePreview, setShowCodePreview] = useState(true);
 
@@ -159,7 +176,7 @@ export default function App() {
           const result = await ApiService.runParseResults(top, statOp, false);
           resolve(result);
         },
-        onCancel: () => reject(new Error('Operación cancelada por el usuario')),
+        onCancel: () => reject(new Error('Operation cancelled by the user')),
       });
     });
   };
@@ -187,6 +204,20 @@ export default function App() {
       color: '#0891B2',
     },
     {
+      id: 'string-read',
+      label: 'String Read',
+      icon: <FileSearch className="w-5 h-5 text-white" />,
+      onClick: () => setStringReadOpen(true),
+      color: '#0F766E',
+    },
+    {
+      id: 'blocking-analyzer',
+      label: 'SQL Blocking Analyzer',
+      icon: <ShieldAlert className="w-5 h-5 text-white" />,
+      onClick: () => setBlockingAnalyzerOpen(true),
+      color: '#DC2626',
+    },
+    {
       id: 'confetti',
       label: 'Celebrate!',
       icon: <PartyPopper className="w-5 h-5 text-white" />,
@@ -200,21 +231,8 @@ export default function App() {
   const [cachedRelations, setCachedRelations] = useState<Record<string, string>>({});
   const [cachedAuditLoadedDb, setCachedAuditLoadedDb] = useState<string>('');
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (loginUser.trim() === 'admin' && loginPass === 'admin') {
-      appVm.setUserRole('admin');
-      appVm.showToast('Administrator access authorized. Write permissions enabled.', 'success');
-      setLoginModalOpen(false);
-      setLoginUser('');
-      setLoginPass('');
-      setLoginError('');
-    } else {
-      setLoginError('Incorrect username or password. Please verify.');
-    }
-  };
-
   const handleCompleteWizard = () => {
+    resetWizard();
     appVm.setCurrentStep(null);
     appVm.showToast('Hierarchy configuration successfully completed!', 'success');
   };
@@ -243,7 +261,7 @@ export default function App() {
               return <span key={partIndex} className="text-rose-600">{part}</span>;
             }
             if (part.startsWith("@")) {
-              return <span key={partIndex} className="text-violet-600">{part}</span>;
+              return <span key={partIndex} className="text-sky-600">{part}</span>;
             }
             if (['select', 'insert', 'into', 'values', 'declare', 'int', 'top', 'from', 'where'].includes(lowerPart)) {
               return <span key={partIndex} className="text-sky-600 font-bold">{part}</span>;
@@ -262,6 +280,10 @@ export default function App() {
     });
   };
 
+  if (isInitializing) {
+    return null; // splash instantáneo mientras MSAL restaura la sesión desde sessionStorage
+  }
+
   if (!isAuthenticated) {
     return <IntroLoginView onLogin={() => setIsAuthenticated(true)} />;
   }
@@ -271,7 +293,7 @@ export default function App() {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.3, ease: [0.2, 0.85, 0.25, 1] }}
-      className="h-screen overflow-hidden bg-[#F9FAFB] dark:bg-slate-950 flex flex-row font-sans select-none antialiased transition-colors"
+      className="h-dvh overflow-hidden bg-[#F9FAFB] dark:bg-slate-950 flex flex-row font-sans select-none antialiased transition-colors"
     >
       {/* ── Persistent full-height sidebar ── */}
       <nav className="sidebar-main hidden lg:flex flex-col w-15 border-r border-slate-800/60 py-4 items-center gap-1 shrink-0 z-50">
@@ -294,6 +316,7 @@ export default function App() {
         {appVm.visibleViews.includes('audit') && <AppSidebarItem icon={<ClipboardCheck className="w-5 h-5" />} label="Audit" active={appVm.activeView === 'audit'} onClick={() => appVm.setActiveView('audit')} />}
         {appVm.visibleViews.includes('trace_input') && <AppSidebarItem icon={<FilePen className="w-5 h-5" />} label="TraceInput" active={appVm.activeView === 'trace_input'} onClick={() => appVm.setActiveView('trace_input')} />}
         {appVm.visibleViews.includes('workflow') && <AppSidebarItem icon={<GitBranch className="w-5 h-5" />} label="Workflow" active={appVm.activeView === 'workflow'} onClick={() => appVm.setActiveView('workflow')} />}
+        {appVm.visibleViews.includes('area_flow') && <AppSidebarItem icon={<Network className="w-5 h-5" />} label="Area Flow" active={appVm.activeView === 'area_flow'} onClick={() => appVm.setActiveView('area_flow')} />}
         {appVm.visibleViews.includes('trace_audit') && <AppSidebarItem icon={<DatabaseZap className="w-5 h-5 text-slate-300" />} label="Trace Audit" active={appVm.activeView === 'trace_audit'} onClick={() => appVm.setActiveView('trace_audit')} />}
 
         <div className="flex-1" />
@@ -319,8 +342,9 @@ export default function App() {
         userRole={appVm.userRole}
         dbConfig={appVm.dbConfig}
         onSwitchDatabase={handleUnifiedSwitchDatabase}
-        onLogout={() => {
-          localStorage.removeItem('nhc_session');
+        userDisplayName={account?.name || account?.username || 'Usuario'}
+        onLogout={async () => {
+          await logout();
           setIsAuthenticated(false);
         }}
         visibleViews={appVm.visibleViews}
@@ -351,10 +375,10 @@ export default function App() {
                       <h2 className="text-xs font-black text-slate-800 dark:text-white tracking-tight">Station Mapping Wizard</h2>
                       <p className="text-[9px] text-slate-400 font-extrabold uppercase mt-0.5 tracking-wider">
                         Step {appVm.mappingStep} of {appVm.isEditingMapping ? 4 : 3} — {
-                          appVm.mappingStep === 1 ? 'Validación de Información' :
-                          appVm.mappingStep === 2 ? 'Extracción de Headers' :
-                          appVm.mappingStep === 3 ? 'Mapeo de Headers' :
-                          'Comparación y Confirmación'
+                          appVm.mappingStep === 1 ? 'Information Validation' :
+                          appVm.mappingStep === 2 ? 'Schema Identification' :
+                          appVm.mappingStep === 3 ? 'Header Mapping' :
+                          'Comparison and Confirmation'
                         }
                       </p>
                     </div>
@@ -385,6 +409,9 @@ export default function App() {
                     lastRecord={mappingVm.lastRecord}
                     loadingRecord={mappingVm.loadingRecord}
                     recordError={mappingVm.recordError}
+                    schemaVariants={mappingVm.schemaVariants}
+                    selectedVariantId={mappingVm.selectedVariantId}
+                    onSelectVariant={mappingVm.selectVariant}
                     mappingRows={mappingRows}
                     editableRows={mappingVm.editableRows}
                     onEditRow={mappingVm.updateEditableRow}
@@ -393,13 +420,14 @@ export default function App() {
                     currentHeaders={mappingVm.currentHeaders}
                     credentials={mappingVm.credentials}
                     onCredentialChange={mappingVm.setCredentialField}
+                    assemblyList={mappingVm.assemblyList}
                   />
                 </div>
 
                 <footer className="px-6 md:px-12 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-4 shrink-0">
                   <button
                     onClick={() => {
-                      if (window.confirm('¿Cancelar el mapeo? Los cambios no guardados se perderán.')) {
+                      if (window.confirm('Cancel mapping? Unsaved changes will be lost.')) {
                         appVm.setMappingStep(null);
                         appVm.setMappingOp(null);
                         appVm.setIsEditingMapping(false);
@@ -408,7 +436,7 @@ export default function App() {
                     }}
                     className="flex items-center gap-1 text-xs font-bold text-slate-500 hover:text-rose-600 transition-colors py-2 cursor-pointer"
                   >
-                    <ArrowLeft className="w-4 h-4" /> Cancelar
+                    <ArrowLeft className="w-4 h-4" /> Cancel
                   </button>
 
                   {appVm.mappingStep === 1 && (
@@ -420,7 +448,7 @@ export default function App() {
                       }}
                       className="bg-slate-900 dark:bg-sky-600 text-white hover:bg-sky-600 dark:hover:bg-sky-700 px-6 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer"
                     >
-                      Continuar →
+                      Continue →
                     </button>
                   )}
 
@@ -436,11 +464,12 @@ export default function App() {
                         disabled={mappingVm.loadingRecord || !!mappingVm.recordError || !mappingVm.lastRecord?.row}
                         onClick={() => {
                           mappingVm.initEditableRows(mappingRows);
+                          mappingVm.fetchAssemblies();
                           appVm.setMappingStep(3);
                         }}
                         className="bg-slate-900 dark:bg-sky-600 text-white hover:bg-sky-600 dark:hover:bg-sky-700 px-6 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer"
                       >
-                        Continuar →
+                        Continue →
                       </button>
                     </div>
                   )}
@@ -463,7 +492,7 @@ export default function App() {
                             onConfirm: async () => {
                               await mappingVm.saveMapping(mappingVm.editableRows, activeDb);
                               await appVm.refreshMappedGroupIds();
-                              appVm.showToast(`${mappingVm.editableRows.length} headers mapeados correctamente.`, 'success');
+                              appVm.showToast(`${mappingVm.editableRows.length} headers mapped successfully.`, 'success');
                               appVm.setMappingStep(null);
                               appVm.setMappingOp(null);
                               mappingVm.resetMappingWizard();
@@ -472,7 +501,7 @@ export default function App() {
                         }}
                         className="bg-sky-600 hover:bg-sky-700 text-white px-6 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer flex items-center gap-1.5"
                       >
-                        <Sparkles className="w-3.5 h-3.5" /> Ejecutar Mapeo
+                        <Sparkles className="w-3.5 h-3.5" /> Execute Mapping
                       </button>
                     </div>
                   )}
@@ -490,7 +519,7 @@ export default function App() {
                         onClick={() => appVm.setMappingStep(4)}
                         className="bg-slate-900 dark:bg-sky-600 text-white hover:bg-sky-600 dark:hover:bg-sky-700 px-6 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer"
                       >
-                        Continuar →
+                        Continue →
                       </button>
                     </div>
                   )}
@@ -517,7 +546,7 @@ export default function App() {
                               await mappingVm.deleteMappingGroup(op.id_GROUP, activeDb);
                               await mappingVm.saveMapping(mappingVm.editableRows, activeDb);
                               await appVm.refreshMappedGroupIds();
-                              appVm.showToast(`Mapeo actualizado: ${mappingVm.editableRows.length} headers insertados para id_GROUP ${op.id_GROUP}.`, 'success');
+                              appVm.showToast(`Mapping updated: ${mappingVm.editableRows.length} headers inserted for id_GROUP ${op.id_GROUP}.`, 'success');
                               appVm.setMappingStep(null);
                               appVm.setMappingOp(null);
                               appVm.setIsEditingMapping(false);
@@ -527,7 +556,7 @@ export default function App() {
                         }}
                         className="bg-rose-600 hover:bg-rose-700 text-white px-6 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer flex items-center gap-1.5"
                       >
-                        <Sparkles className="w-3.5 h-3.5" /> Confirmar Edición
+                        <Sparkles className="w-3.5 h-3.5" /> Confirm Edit
                       </button>
                     </div>
                   )}
@@ -539,23 +568,53 @@ export default function App() {
               {isQuerySidebarOpen && (
                 <div className="w-full lg:w-105 shrink-0 bg-[#0B1329] flex flex-col p-8 gap-6 border-l border-slate-800 overflow-y-auto">
                   <div>
-                    <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">Estación seleccionada</p>
+                    <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">Selected station</p>
                     <h3 className="text-base font-black text-white mt-1">{appVm.mappingOp.StationName}</h3>
                     <span className="font-mono font-bold text-sky-400 text-xs">{appVm.mappingOp.StationID}</span>
                   </div>
 
                   <div className="h-px bg-slate-800" />
 
-                  {appVm.mappingStep !== 3 && (
+                  {appVm.mappingStep !== 3 && appVm.mappingStep !== 2 && (
                     <div className="bg-[#0f172a] text-white rounded-3xl p-4 font-mono text-[10px] leading-relaxed shadow-md border border-slate-800">
                       <span className="text-sky-400 font-bold block border-b border-slate-800 pb-1.5 mb-2 uppercase text-[9px] tracking-widest">
-                        SQL Query Ejecutado
+                        Executed SQL Query
                       </span>
                       <div className="overflow-x-auto text-slate-300 whitespace-pre-wrap break-all custom-scrollbar">
                         {renderModalHighlightedSql(
-                          appVm.mappingStep === 2
-                            ? `SELECT TOP 1 *\nFROM [${mappingVm.mappingDb}].[dbo]\n     .[${mappingVm.lastRecord?.table_name ?? '_status_backup'}]\nWITH (NOLOCK)\nWHERE [StationID] = '${appVm.mappingOp.StationID}'\n  AND [Status] = '9999'\nORDER BY [ID] DESC;`
-                            : `SELECT * FROM [${activeDb}].[dbo]\n             .[TA_LINE_OPERATION]\nWHERE [StationID] = '${appVm.mappingOp.StationID}';`
+                          `SELECT * FROM [${activeDb}].[dbo]\n             .[TA_LINE_OPERATION]\nWHERE [StationID] = '${appVm.mappingOp.StationID}';`
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {appVm.mappingStep === 2 && (
+                    <div className="space-y-3">
+                      <div className="bg-[#0f172a] text-white rounded-3xl p-4 font-mono text-[10px] leading-relaxed shadow-md border border-slate-800">
+                        <span className="text-sky-400 font-bold block border-b border-slate-800 pb-1.5 mb-2 uppercase text-[9px] tracking-widest">
+                          Last Record
+                        </span>
+                        <div className="overflow-x-auto text-slate-300 whitespace-pre-wrap break-all custom-scrollbar">
+                          {renderModalHighlightedSql(
+                            `SELECT TOP 1 *\nFROM [${mappingVm.mappingDb}].[dbo]\n     .[${mappingVm.lastRecord?.table_name ?? '_status_backup'}]\nWITH (NOLOCK)\nWHERE [StationID] = '${appVm.mappingOp.StationID}'\n  AND [Status] = '9999'\nORDER BY [ID] DESC;`
+                          )}
+                        </div>
+                      </div>
+                      <div className="bg-[#0f172a] text-white rounded-3xl p-4 font-mono text-[10px] leading-relaxed shadow-md border border-slate-800">
+                        <span className="text-amber-400 font-bold block border-b border-slate-800 pb-1.5 mb-2 uppercase text-[9px] tracking-widest">
+                          Schema Detection
+                        </span>
+                        <div className="overflow-x-auto text-slate-300 whitespace-pre-wrap break-all custom-scrollbar">
+                          {renderModalHighlightedSql(
+                            `SELECT TOP 2000 *\nFROM [${mappingVm.mappingDb}].[dbo]\n     .[${mappingVm.lastRecord?.table_name ?? '_status_backup'}]\nWITH (NOLOCK)\nWHERE [StationID] = '${appVm.mappingOp.StationID}'\n  AND [Status] = '9999'\nORDER BY [ID] DESC;\n-- Agrupación por firma de Name{{N}}\n-- ejecutada en Python`
+                          )}
+                        </div>
+                        {mappingVm.schemaVariants.length > 0 && (
+                          <div className="mt-2 pt-2 border-t border-slate-800">
+                            <span className="text-[9px] text-slate-500 uppercase tracking-widest font-bold">
+                              {mappingVm.schemaVariants.length} variant{mappingVm.schemaVariants.length !== 1 ? 's' : ''} detected
+                            </span>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -563,28 +622,28 @@ export default function App() {
 
                   {mappingVm.mappingDb && (
                     <div className="bg-emerald-950/30 border border-emerald-900/40 rounded-2xl p-4 text-xs">
-                      <p className="text-[9px] font-extrabold uppercase tracking-widest text-emerald-600 mb-1">Base de datos de extracción</p>
+                      <p className="text-[9px] font-extrabold uppercase tracking-widest text-emerald-600 mb-1">Extraction database</p>
                       <p className="font-mono font-bold text-emerald-400">{mappingVm.mappingDb}</p>
                     </div>
                   )}
 
                   {appVm.mappingStep === 2 && mappingVm.lastRecord && (
-                    <div className="bg-indigo-950/30 border border-indigo-900/40 rounded-2xl p-4 text-xs">
-                      <p className="text-[9px] font-extrabold uppercase tracking-widest text-indigo-500 mb-1">Tabla origen</p>
-                      <p className="font-mono font-bold text-indigo-300">[{mappingVm.lastRecord.table_name}]</p>
-                      <p className="text-[9px] text-slate-500 mt-1">{mappingVm.lastRecord.columns.length} columnas encontradas</p>
+                    <div className="bg-sky-950/30 border border-sky-900/40 rounded-2xl p-4 text-xs">
+                      <p className="text-[9px] font-extrabold uppercase tracking-widest text-sky-500 mb-1">Source table</p>
+                      <p className="font-mono font-bold text-sky-300">[{mappingVm.lastRecord.table_name}]</p>
+                      <p className="text-[9px] text-slate-500 mt-1">{mappingVm.lastRecord.columns.length} columns found</p>
                     </div>
                   )}
 
                   {appVm.mappingStep === 3 && (
                     <div className="bg-sky-950/30 border border-sky-900/40 rounded-2xl p-4 text-xs space-y-3">
                       <div>
-                        <p className="text-[9px] font-extrabold uppercase tracking-widest text-sky-500 mb-1">Tabla destino</p>
+                        <p className="text-[9px] font-extrabold uppercase tracking-widest text-sky-500 mb-1">Destination table</p>
                         <p className="font-mono font-bold text-sky-300">[TA_LINE_OPERATION_MAP]</p>
                       </div>
                       <div className="h-px bg-sky-900/40" />
                       <div className="flex items-center justify-between">
-                        <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">Filas a insertar</p>
+                        <p className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500">Rows to insert</p>
                         <span className="font-mono font-black text-sky-400 text-sm">{mappingRows.length}</span>
                       </div>
                       <div className="flex items-center justify-between">
@@ -618,6 +677,7 @@ export default function App() {
                   operations={appVm.operations}
                   onDeleteOperation={appVm.handleDeleteOperation}
                   onStartWizard={() => {
+                    resetWizard();
                     appVm.setCurrentStep(1);
                     appVm.showToast('Initializing NexTrace split-screen wizard...', 'info');
                   }}
@@ -626,7 +686,7 @@ export default function App() {
                     appVm.setMappingOp(op);
                     appVm.setIsEditingMapping(false);
                     appVm.setMappingStep(1);
-                    appVm.showToast('Iniciando Mapping Wizard...', 'info');
+                    appVm.showToast('Starting Mapping Wizard...', 'info');
                   }}
                   onEditMapping={async (op) => {
                     mappingVm.resetMappingWizard();
@@ -639,21 +699,18 @@ export default function App() {
                     } catch {
                       // non-critical — comparison will show empty left column
                     }
-                    appVm.showToast('Iniciando edición de mapeo...', 'info');
+                    appVm.showToast('Starting mapping edit...', 'info');
                   }}
                   onToast={appVm.showToast}
                   userRole={appVm.userRole}
-                  setUserRole={(role) => {
-                    if (role === 'admin') {
-                      setLoginModalOpen(true);
-                      setLoginError('');
-                    } else {
-                      appVm.setUserRole(role);
-                    }
-                  }}
                   dbName={activeDb}
                   mappedGroupIds={appVm.mappedGroupIds}
                   onRunParse={(op) => setRunParseModalOp(op)}
+                  onViewBufferRecords={() => appVm.setActiveView('trace_audit')}
+                  onUpdateStationFields={async (op, data) => {
+                    await updateStationFieldsUseCase.execute(op.ID, data);
+                    await appVm.refreshData();
+                  }}
                 />
               </motion.div>
             ) : appVm.activeView === 'trace_analyzer' ? (
@@ -742,6 +799,26 @@ export default function App() {
                   operations={appVm.operations}
                   assemblies={appVm.assemblies}
                   onToast={appVm.showToast}
+                  dbConfig={appVm.dbConfig}
+                  initialProjectId={appVm.pendingWorkflowProjectId}
+                  onConsumeInitialProjectId={() => appVm.setPendingWorkflowProjectId(null)}
+                />
+              </motion.div>
+            ) : appVm.activeView === 'area_flow' ? (
+              /* ---- AREA FLOW VIEW ---- */
+              <motion.div
+                key="area_flow"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 flex flex-col w-full overflow-hidden"
+              >
+                <AreaFlowView
+                  onOpenWorkflow={(workflowProjectId) => {
+                    appVm.setPendingWorkflowProjectId(workflowProjectId);
+                    appVm.setActiveView('workflow');
+                  }}
+                  onToast={appVm.showToast}
                 />
               </motion.div>
             ) : (
@@ -757,14 +834,6 @@ export default function App() {
                   dbConfig={appVm.dbConfig}
                   setDbConfig={appVm.setDbConfig}
                   userRole={appVm.userRole}
-                  setUserRole={(role) => {
-                    if (role === 'admin') {
-                      setLoginModalOpen(true);
-                      setLoginError('');
-                    } else {
-                      appVm.setUserRole(role);
-                    }
-                  }}
                   onToast={appVm.showToast}
                 />
               </motion.div>
@@ -853,6 +922,7 @@ export default function App() {
                           onConfirm: async () => {
                             try {
                               const res = await handleAddAssemblyInlineRef.current(def);
+                              await mappingVm.fetchAssemblies();
                               resolve(res);
                             } catch (e) {
                               reject(e);
@@ -939,7 +1009,7 @@ export default function App() {
                         Continue Step
                       </button>
                     ) : (
-                      appVm.operations.some(op => op.StationID.toUpperCase() === wizardState.newStationID.trim().toUpperCase()) ? (
+                      wizardState.machineEntries.every(m => m.committed) ? (
                         <button
                           onClick={handleCompleteWizard}
                           className="bg-emerald-600 text-white hover:bg-emerald-700 hover:shadow-lg hover:shadow-emerald-250 px-6 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 flex items-center gap-1.5"
@@ -949,16 +1019,19 @@ export default function App() {
                       ) : (
                         <button
                           onClick={() => {
-                            const matchedGroup = appVm.groups.find(g => g.id === Number(wizardState.selectedGroupId)) || { OP: parseInt(wizardState.newGroupOP) || 0 };
-                            const stId = wizardState.newStationID.trim().toUpperCase();
-                            const stName = wizardState.newStationName.trim();
-                            const complexFtqVal = wizardState.newStationComplexFtq ? 1 : 0;
-                            const ftqResVal = wizardState.newStationComplexFtq && wizardState.newStationFtqRes ? 1 : 'NULL';
-                            const ftqUttVal = wizardState.newStationComplexFtq && wizardState.newStationFtqUtt ? 0 : 'NULL';
-                            const doNotMoveVal = wizardState.newStationDoNotMove ? 1 : 0;
-                            
-                            const sql = `INSERT INTO [${activeDb}].[dbo].[TA_LINE_OPERATION]  (\n     [id_GROUP]\n    ,[StationOP]\n    ,[StationID]\n    ,[StationName]\n    ,[Deleted]\n    ,[Complex_FTQ]\n    ,[FTQ_DATA_Result]\n    ,[FTQ_DATA_UTT]\n    ,[DoNotMove])\nVALUES(\n     ${wizardState.selectedGroupId || '@group_id'}\n    ,${matchedGroup.OP || '@station_op'}                                       -- Numero de identificacion op\n    ,'${stId}'                              -- StationID\n    ,'${stName}'  -- StationName\n    ,0                           -- \n    ,${complexFtqVal}                           -- \n    ,${ftqResVal}                        -- \n    ,${ftqUttVal}                        -- \n    ,${doNotMoveVal}\n);`;
-                            
+                            const uncommitted = wizardState.machineEntries.filter(m => !m.committed);
+                            const sql = uncommitted.map((m, i) => {
+                              const grp = wizardState.groupEntries[wizardState.machineEntries.indexOf(m)];
+                              const matchedGroup = appVm.groups.find(g => g.id === Number(grp?.selectedGroupId)) || { OP: parseInt(grp?.newGroupOP || '0') || 0 };
+                              const stId = m.newStationID.trim().toUpperCase();
+                              const stName = m.newStationName.trim();
+                              const complexFtqVal = m.newStationComplexFtq ? 1 : 0;
+                              const ftqResVal = m.newStationComplexFtq && m.newStationFtqRes ? 1 : 'NULL';
+                              const ftqUttVal = m.newStationComplexFtq && m.newStationFtqUtt ? 0 : 'NULL';
+                              const doNotMoveVal = m.newStationDoNotMove ? 1 : 0;
+                              return `-- Machine ${i + 1}: ${stId}\nINSERT INTO [${activeDb}].[dbo].[TA_LINE_OPERATION] (\n     [id_GROUP],[StationOP],[StationID],[StationName],[Deleted],[Complex_FTQ],[FTQ_DATA_Result],[FTQ_DATA_UTT],[DoNotMove])\nVALUES(\n     ${grp?.selectedGroupId || '@group_id'}\n    ,${matchedGroup.OP || '@station_op'}\n    ,'${stId}'\n    ,'${stName}'\n    ,0\n    ,${complexFtqVal}\n    ,${ftqResVal}\n    ,${ftqUttVal}\n    ,${doNotMoveVal}\n);`;
+                            }).join('\n\n');
+
                             setConfirmModal({
                               isOpen: true,
                               query: sql,
@@ -1014,7 +1087,7 @@ export default function App() {
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden animate-scale-in">
             <div className="p-6 border-b border-slate-100 flex items-center gap-3 bg-slate-50/50">
               <div className="w-8 h-8 rounded-full bg-amber-50 flex items-center justify-center text-amber-500">
-                <Database className="w-5 h-5 text-indigo-600" />
+                <Database className="w-5 h-5 text-sky-600" />
               </div>
               <div>
                 <h3 className="font-black text-slate-800 text-sm tracking-wide uppercase">
@@ -1072,94 +1145,11 @@ export default function App() {
                     setConfirmModal(null);
                   }
                 }}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md flex items-center gap-1.5"
+                className="bg-sky-600 hover:bg-sky-700 text-white px-5 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md flex items-center gap-1.5"
               >
                 Confirm & Commit <Sparkles className="w-3.5 h-3.5" />
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {loginModalOpen && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 animate-fade-in p-4">
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden animate-scale-in">
-            <div className="p-6 border-b border-slate-100 flex items-center gap-3 bg-slate-50/50">
-              <div className="w-8 h-8 rounded-full bg-sky-50 flex items-center justify-center text-sky-600">
-                <Database className="w-5 h-5 text-sky-600" />
-              </div>
-              <div>
-                <h3 className="font-black text-slate-800 text-sm tracking-wide uppercase">
-                  Administrator Access
-                </h3>
-                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-0.5">
-                  DBA Authentication Required
-                </p>
-              </div>
-            </div>
-
-            <form onSubmit={handleLoginSubmit} className="p-6 space-y-4">
-              <p className="text-xs text-slate-500 leading-relaxed">
-                To activate the Administrator role and enable write permissions in the data warehouse, please enter the corresponding security credentials:
-              </p>
-
-              <div className="space-y-3">
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">
-                    Username
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={loginUser}
-                    onChange={(e) => setLoginUser(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-semibold focus:outline-none focus:border-sky-600 focus:bg-white transition-all font-mono"
-                    placeholder="Enter username"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase">
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    value={loginPass}
-                    onChange={(e) => setLoginPass(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs font-semibold focus:outline-none focus:border-sky-600 focus:bg-white transition-all font-mono"
-                    placeholder="••••••••"
-                  />
-                </div>
-              </div>
-
-              {loginError && (
-                <p className="text-[10px] text-rose-500 font-bold flex items-center gap-1.5 mt-2 animate-pulse">
-                  {loginError}
-                </p>
-              )}
-
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLoginModalOpen(false);
-                    setLoginUser('');
-                    setLoginPass('');
-                    setLoginError('');
-                  }}
-                  className="bg-white border border-slate-200 hover:border-slate-800 text-slate-650 hover:text-slate-900 px-4 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-xs"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="bg-sky-600 hover:bg-sky-700 text-white px-5 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md"
-                >
-                  Verify Access
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}
@@ -1209,6 +1199,7 @@ export default function App() {
                 onConfirm: async () => {
                   try {
                     const res = await handleAddAssemblyInlineRef.current(def);
+                    await mappingVm.fetchAssemblies();
                     resolve(res);
                   } catch (e) {
                     reject(e);
@@ -1235,7 +1226,59 @@ export default function App() {
         />
       )}
 
+      {/* String Read Modal — DATA string token parser */}
+      {stringReadOpen && (
+        <StringReadModal onClose={() => setStringReadOpen(false)} />
+      )}
 
+      {/* SQL Blocking Analyzer Modal */}
+      {blockingAnalyzerOpen && (
+        <SqlBlockingAnalyzerModal
+          onClose={() => setBlockingAnalyzerOpen(false)}
+          onKillSession={(sessionId, sql) => {
+            setBlockingAnalyzerOpen(false);
+            setConfirmModal({
+              isOpen: true,
+              query: sql,
+              onConfirm: async () => {
+                await ApiService.killSession(sessionId);
+                appVm.showToast(`Session ${sessionId} killed.`, 'success');
+              },
+              onCancel: () => {},
+            });
+          }}
+        />
+      )}
+
+
+
+      {/* Post-login welcome overlay — confirms which Microsoft account signed in */}
+      <AnimatePresence>
+        {justSignedIn && account && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-110 backdrop-blur-md bg-slate-900/40 flex flex-col items-center justify-center"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 15, scale: 0.95 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -15, scale: 0.95 }}
+              transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+              className="bg-white/95 border border-slate-100 px-8 py-7 rounded-4xl shadow-2xl flex flex-col items-center gap-3 max-w-sm text-center"
+            >
+              <div className="w-14 h-14 bg-emerald-50 rounded-2xl flex items-center justify-center shadow-inner">
+                <UserCheck className="w-7 h-7 text-emerald-600" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-800 tracking-tight">Signed in successfully</h3>
+                <p className="text-xs text-slate-500 mt-1.5">{account.name || account.username}</p>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Full-screen Loading Overlay to block user interaction */}
       <AnimatePresence>
@@ -1247,8 +1290,8 @@ export default function App() {
             className="fixed inset-0 z-100 backdrop-blur-md bg-slate-900/30 flex flex-col items-center justify-center gap-4"
           >
             <div className="bg-white/95 border border-slate-100 p-8 rounded-4xl shadow-2xl flex flex-col items-center justify-center gap-4 max-w-sm text-center">
-              <div className="w-16 h-16 bg-indigo-50 rounded-2xl flex items-center justify-center shadow-inner relative overflow-hidden">
-                <Loader2 className="w-8 h-8 animate-spin text-indigo-600" />
+              <div className="w-16 h-16 bg-sky-50 rounded-2xl flex items-center justify-center shadow-inner relative overflow-hidden">
+                <Loader2 className="w-8 h-8 animate-spin text-sky-600" />
               </div>
               <div>
                 <h3 className="text-sm font-bold text-slate-800 tracking-tight">Synchronizing database...</h3>

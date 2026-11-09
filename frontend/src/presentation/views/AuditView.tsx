@@ -684,7 +684,7 @@ export default function AuditView({
                       </div>
 
                       {/* Summary items */}
-                      <div className="grid grid-cols-4 gap-4 text-right">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-right">
                         <div>
                           <span className="text-[9px] font-semibold text-[#64748B] block uppercase font-mono">Config</span>
                           <span className="text-xs font-bold text-[#0F172A] font-mono">
