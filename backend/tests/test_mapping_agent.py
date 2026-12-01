@@ -3,6 +3,15 @@ from unittest import mock
 from app.usecases import mapping_agent_usecases as mau
 from app.data.llm import anthropic_client as mau_llm
 
+from fastapi.testclient import TestClient
+from app.main import app
+from app.core.security import get_current_user, AuthenticatedUser
+
+app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+    oid="test-oid", name="Test User", email="test@example.com", is_admin=True,
+)
+client = TestClient(app)
+
 class TestScanTargets(unittest.TestCase):
     def test_load_scan_targets_missing_file_returns_empty(self):
         with mock.patch.object(mau, '_SCAN_TARGETS_FILE', '/tmp/does-not-exist-xyz.json'):
@@ -278,3 +287,19 @@ class TestMappingScanLoop(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await mau.mapping_scan_loop(24.0)
         scan_mock.assert_called_once()
+
+class TestMappingProposalsEndpoints(unittest.TestCase):
+    def test_get_mapping_proposals_returns_cache_shape(self):
+        with mock.patch('app.presentation.api.v1.trace_audit_router.read_mapping_proposals',
+                         return_value={"db": "NexTrace_CD6", "generated_at": None, "operations": []}):
+            resp = client.get("/api/v1/trace-audit/mapping-proposals?dbName=NexTrace_CD6")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["db"], "NexTrace_CD6")
+
+    def test_dismiss_endpoint_calls_usecase_with_body_fields(self):
+        with mock.patch('app.presentation.api.v1.trace_audit_router.dismiss_mapping_proposal',
+                         return_value={"db": "NexTrace_CD6", "operations": []}) as dismiss_mock:
+            resp = client.post("/api/v1/trace-audit/mapping-proposals/dismiss",
+                                json={"dbName": "NexTrace_CD6", "station_op": 1835, "header": "CAM_LABEL"})
+        self.assertEqual(resp.status_code, 200)
+        dismiss_mock.assert_called_once_with("NexTrace_CD6", 1835, "CAM_LABEL")
