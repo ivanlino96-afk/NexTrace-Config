@@ -1,6 +1,7 @@
 import json, os, tempfile, unittest
 from unittest import mock
 from app.usecases import mapping_agent_usecases as mau
+from app.data.llm import anthropic_client as mau_llm
 
 class TestScanTargets(unittest.TestCase):
     def test_load_scan_targets_missing_file_returns_empty(self):
@@ -120,3 +121,29 @@ class TestUnmappedHeaders(unittest.TestCase):
         self.assertEqual(by_header.get('TORQUE_FINAL1'), ['2.4'])
         self.assertEqual(by_header.get('ANGLE'), ['45.2'])
         self.assertEqual(by_header.get('NEXT'), ['99'])
+
+class TestClassifyMappingHeader(unittest.TestCase):
+    def test_parses_valid_json_response(self):
+        fake_response = mock.MagicMock()
+        fake_response.content = [mock.MagicMock(text='{"suggested_numeric": true, "suggested_x_axis": true, "suggested_y_axis": true, "suggested_role": "process_value", "candidate_components": [], "confidence": "high", "rationale": "Header name and samples are numeric torque readings"}')]
+        with mock.patch('anthropic.Anthropic') as MockClient:
+            MockClient.return_value.messages.create.return_value = fake_response
+            result = mau_llm.classify_mapping_header('TORQUE_FINAL', ['12.4', '11.9'], ['SHFLB', 'CAMLB'])
+        self.assertTrue(result['suggested_numeric'])
+        self.assertEqual(result['suggested_role'], 'process_value')
+        self.assertEqual(result['confidence'], 'high')
+
+    def test_malformed_response_degrades_to_low_confidence(self):
+        fake_response = mock.MagicMock()
+        fake_response.content = [mock.MagicMock(text='not json at all')]
+        with mock.patch('anthropic.Anthropic') as MockClient:
+            MockClient.return_value.messages.create.return_value = fake_response
+            result = mau_llm.classify_mapping_header('CAM_LABEL', ['X9T'], ['SHFLB'])
+        self.assertEqual(result['confidence'], 'low')
+        self.assertEqual(result['suggested_role'], 'process_value')
+
+    def test_api_exception_degrades_to_low_confidence(self):
+        with mock.patch('anthropic.Anthropic') as MockClient:
+            MockClient.return_value.messages.create.side_effect = RuntimeError("timeout")
+            result = mau_llm.classify_mapping_header('CAM_LABEL', ['X9T'], ['SHFLB'])
+        self.assertEqual(result['confidence'], 'low')
