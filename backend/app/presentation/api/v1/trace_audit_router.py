@@ -526,6 +526,54 @@ def get_structure_timeline(station_op: int, dbName: Optional[str] = Query(None))
         handle_exception(e)
 
 
+# ── GET /mapping-proposals · POST /mapping-proposals/dismiss ──────────────────
+# Lee/descarta propuestas del mapping agent (cache JSON escrito por run_mapping_scan,
+# Tasks 1-7). `mapping_agent_usecases.py` ya importa de este módulo a nivel de
+# módulo (_rows_to_dicts/_extract_signature/_repair_glued_tokens/_get_pyodbc_conn,
+# Tasks 3/4/6) — un import a nivel de módulo en sentido inverso aquí sería un ciclo
+# (A importa B, B importa A), y además import-order-dependent si se hiciera al
+# final del archivo (test_mapping_agent.py importa mapping_agent_usecases antes
+# que app.main). Estos dos wrappers difieren el import real al momento de la
+# llamada (ambos módulos ya están cargados para entonces), pero siguen existiendo
+# como atributos normales de ESTE módulo — por eso los tests pueden hacer
+# `mock.patch('...trace_audit_router.read_mapping_proposals', ...)` directamente.
+# Sin `_sim_check()`: igual que /mapping-audit-ready, solo leen/escriben el cache
+# JSON, no abren conexión a SQL Server.
+
+def read_mapping_proposals(db_name: str) -> dict:
+    from app.usecases.mapping_agent_usecases import read_mapping_proposals as _read
+    return _read(db_name)
+
+
+def dismiss_mapping_proposal(db_name: str, station_op: int, header: str) -> dict:
+    from app.usecases.mapping_agent_usecases import dismiss_mapping_proposal as _dismiss
+    return _dismiss(db_name, station_op, header)
+
+
+class DismissMappingProposalRequest(BaseModel):
+    dbName: Optional[str] = None
+    station_op: int
+    header: str
+
+
+@router.get("/mapping-proposals")
+def get_mapping_proposals(dbName: Optional[str] = Query(None)):
+    try:
+        target_db = dbName or db_manager.current_config.get('database')
+        return read_mapping_proposals(target_db)
+    except Exception as e:
+        handle_exception(e)
+
+
+@router.post("/mapping-proposals/dismiss")
+def post_dismiss_mapping_proposal(body: DismissMappingProposalRequest):
+    try:
+        target_db = body.dbName or db_manager.current_config.get('database')
+        return dismiss_mapping_proposal(target_db, body.station_op, body.header)
+    except Exception as e:
+        handle_exception(e)
+
+
 # El header nunca termina en un espacio justo antes de los dígitos finales: un
 # header real de varias palabras que legítimamente termina en número
 # (p. ej. "SPARE 1", "HEAT SP 2" — columnas reales de TA_LINE_OPERATION_MAP)

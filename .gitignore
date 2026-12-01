@@ -5,6 +5,8 @@ backend/audit_cache_*.json
 backend/dashboard_kpi_cache_*.json
 backend/index_health_cache_*.json
 backend/mapping_audit_cache_*.json
+backend/mapping_proposals_*.json
+backend/mapping_scan_targets.json
 backend/station_ready_cache_*.json
 backend/variant_cache_*.json
 backend/.env
