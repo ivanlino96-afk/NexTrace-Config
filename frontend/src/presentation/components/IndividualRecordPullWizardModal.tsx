@@ -126,6 +126,7 @@ export default function IndividualRecordPullWizardModal({ stationOp, stationId, 
 
   const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
   const [deleteDone, setDeleteDone] = React.useState(false);
+  const [showAbandonWarning, setShowAbandonWarning] = React.useState(false);
 
   const [createdGroupId, setCreatedGroupId] = React.useState<number | null>(null);
   const [createdStationRowId, setCreatedStationRowId] = React.useState<number | null>(null);
@@ -330,6 +331,18 @@ VALUES
     });
   }
 
+  // Station was already removed from its shared group but no new group/job exists yet —
+  // closing now leaves it orphaned (nothing pulls its records).
+  const wouldOrphanStation = deleteDone && createdGroupId === null && phase !== 'success';
+
+  function requestClose() {
+    if (wouldOrphanStation) {
+      setShowAbandonWarning(true);
+    } else {
+      onClose();
+    }
+  }
+
   const inputClass =
     'w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 placeholder-slate-300 dark:placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition-all';
 
@@ -339,7 +352,7 @@ VALUES
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
-      onClick={e => e.target === e.currentTarget && phase !== 'executing' && onClose()}
+      onClick={e => e.target === e.currentTarget && phase !== 'executing' && requestClose()}
     >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -362,7 +375,7 @@ VALUES
             </div>
           </div>
           <button
-            onClick={phase !== 'executing' ? onClose : undefined}
+            onClick={phase !== 'executing' ? requestClose : undefined}
             disabled={phase === 'executing'}
             className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
           >
@@ -695,7 +708,7 @@ VALUES
             <>
               <button
                 type="button"
-                onClick={() => (step > 1 ? setStep(s => s - 1) : onClose())}
+                onClick={() => (step > 1 ? setStep(s => s - 1) : requestClose())}
                 className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -775,6 +788,48 @@ VALUES
             setShowDeleteConfirm(false);
           }}
         />
+      )}
+
+      {showAbandonWarning && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
+          onClick={e => e.target === e.currentTarget && setShowAbandonWarning(false)}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 20 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-amber-200 dark:border-amber-900/40 w-full max-w-sm overflow-hidden"
+          >
+            <div className="p-5 space-y-3">
+              <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+                <AlertTriangle className="w-5 h-5" />
+                <p className="text-sm font-bold">Setup not finished</p>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {stationId} was already removed from its shared group, but the new dedicated group/station/job was never created. Nothing will pull its records until this setup finishes.
+              </p>
+            </div>
+            <div className="px-5 pb-5 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setShowAbandonWarning(false)}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-bold transition-all active:scale-95 cursor-pointer"
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="bg-rose-600 hover:bg-rose-700 text-white rounded-full px-4 py-2 text-xs font-bold transition-all active:scale-95 cursor-pointer"
+              >
+                Close anyway
+              </button>
+            </div>
+          </motion.div>
+        </motion.div>
       )}
     </motion.div>
   );

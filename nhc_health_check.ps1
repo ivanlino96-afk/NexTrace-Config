@@ -1,4 +1,4 @@
-$pythonExe  = "C:\Python314\python.exe"
+$pythonExe  = "C:\Users\nz5662\Documents\NexTrace\NexTarce Configurator\backend\.venv\Scripts\python.exe"
 $backendDir = "C:\Users\nz5662\Documents\NexTrace\NexTarce Configurator\backend"
 $port       = 8000
 
