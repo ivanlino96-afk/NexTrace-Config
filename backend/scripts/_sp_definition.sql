@@ -10,6 +10,11 @@
 --   proveen, acota el drenado a [Timestamp] en ese rango — usado por el botón
 --   "Parse this range" del Data Structure Timeline para drenar un segmento
 --   histórico puntual sin tocar el resto del backlog de la estación.
+-- Summary batching 2026-12-01: el SP hijo ya no escribe NexTrace_summary por-fila
+--   (era cuello de botella de paralelismo: tabla compartida por TODAS las estaciones,
+--   hasta 500 escrituras/chunk peleando lock con cada drain concurrente). Ahora el
+--   hijo devuelve los datos por OUTPUT y este wrapper hace 1 solo MERGE batcheado
+--   por estacion distinta, al final del chunk.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[_TA_PARSE_RESULTS_NHC]
     @TOP    INT = 500,
@@ -36,6 +41,18 @@ BEGIN
     DECLARE @COUNTER       INT;
     DECLARE @DATA          VARCHAR(MAX);
     DECLARE @GUID          UNIQUEIDENTIFIER;
+
+    -- Summary batching: recibe por OUTPUT lo que el hijo hubiera escrito en
+    -- NexTrace_summary, para acumularlo y escribirlo 1 sola vez por estacion al final.
+    DECLARE @Out_StationID      VARCHAR(50);
+    DECLARE @Out_StationName    VARCHAR(100);
+    DECLARE @Out_LastTimestamp  DATETIME2(3);
+    DECLARE @Out_SummaryTouched BIT;
+    DECLARE @summaryTouch TABLE (
+        StationID     VARCHAR(50),
+        StationName   VARCHAR(100),
+        LastTimestamp DATETIME2(3)
+    );
 
     DECLARE @idX SMALLINT;
     DECLARE @buffer TABLE (
@@ -110,15 +127,51 @@ BEGIN
 
         SET @iterStart = SYSDATETIME();
 
+        SET @Out_StationID = NULL; SET @Out_StationName = NULL;
+        SET @Out_LastTimestamp = NULL; SET @Out_SummaryTouched = 0;
+
         EXEC dbo._TA_PARSE_RESULT_NHC
             @ID, @TIMESTAMP, @PLCID, @StationOP, @StationID, @DataFunction,
             @Serial, @Status, @PLC_Status, @Model, @PN, @COUNTER, @DATA, @GUID,
-            @Debug;   -- ← propaga el flag de debug al SP hijo
+            @Debug,   -- ← propaga el flag de debug al SP hijo
+            @Out_StationID OUTPUT, @Out_StationName OUTPUT,
+            @Out_LastTimestamp OUTPUT, @Out_SummaryTouched OUTPUT;
+
+        IF @Out_SummaryTouched = 1
+            INSERT INTO @summaryTouch (StationID, StationName, LastTimestamp)
+            VALUES (@Out_StationID, @Out_StationName, @Out_LastTimestamp);
 
         SET @iterDuration = DATEDIFF(MILLISECOND, @iterStart, SYSDATETIME());
         INSERT INTO @perf (idX, ID, DurationMs) VALUES (@idX, @ID, @iterDuration);
 
         SET @idX = @idX + 1;
+    END
+
+    -- NexTrace_summary: 1 solo MERGE batcheado por estacion distinta tocada en este
+    -- chunk (antes: hasta @TOP escrituras sueltas, 1 por fila, peleando lock con
+    -- cualquier otro drain/job corriendo en paralelo sobre la misma tabla compartida).
+    IF EXISTS (SELECT 1 FROM @summaryTouch)
+    BEGIN
+        ;WITH LastPerStation AS (
+            SELECT t1.StationID,
+                   StationName = (SELECT TOP 1 t2.StationName FROM @summaryTouch t2
+                                   WHERE t2.StationID = t1.StationID
+                                   ORDER BY t2.LastTimestamp DESC),
+                   LastRecordTimestamp = MAX(t1.LastTimestamp)
+            FROM @summaryTouch t1
+            GROUP BY t1.StationID
+        )
+        MERGE dbo.NexTrace_summary WITH (HOLDLOCK) AS tgt
+        USING LastPerStation AS src
+            ON tgt.StationID = src.StationID
+        WHEN MATCHED THEN
+            UPDATE SET LastUpdate = GETDATE(),
+                       LastRecordTimestamp = src.LastRecordTimestamp,
+                       NexTraceProject = 'Ford',
+                       StationName = src.StationName
+        WHEN NOT MATCHED THEN
+            INSERT (StationID, LastUpdate, LastRecordTimestamp, NexTraceProject, StationName)
+            VALUES (src.StationID, GETDATE(), src.LastRecordTimestamp, 'Ford', src.StationName);
     END
 
     -- Timings por iteración

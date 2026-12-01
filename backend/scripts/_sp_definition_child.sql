@@ -26,7 +26,14 @@ CREATE OR ALTER PROCEDURE [dbo].[_TA_PARSE_RESULT_NHC]
     @COUNTER INT,
     @DATA VARCHAR(MAX),
     @GUID UNIQUEIDENTIFIER, -- GUID Needed for records created by Nextrace Lite
-    @Debug bit = 0          -- 0 = producción (default), 1 = modo diagnóstico
+    @Debug bit = 0,         -- 0 = producción (default), 1 = modo diagnóstico
+    -- Summary batching 2026-12-01: ya no escribe NexTrace_summary por-fila (era cuello
+    -- de botella de paralelismo, tabla compartida por todas las estaciones). Devuelve
+    -- los datos por OUTPUT para que el wrapper los batchee 1 vez por chunk.
+    @Out_StationID VARCHAR(50) = NULL OUTPUT,
+    @Out_StationName VARCHAR(100) = NULL OUTPUT,
+    @Out_LastTimestamp DATETIME2(3) = NULL OUTPUT,
+    @Out_SummaryTouched BIT = 0 OUTPUT
 AS
 BEGIN
 
@@ -301,18 +308,11 @@ BEGIN
                         SELECT [Timestamp],[PLCID],[StationOP],[StationID],[DataFunction],[Serial],[Status],[PLC_Status],[Model],[PN],[COUNTER],[DATA]
                         FROM TA_BUFFER_TABLE WHERE ID=@ID;
 
-                        --NexTrace Summary Insertion
-                        IF((SELECT COUNT(*) FROM dbo.NexTrace_summary WHERE StationID = @StationID) > 0)
-                                BEGIN
-                                    UPDATE dbo.NexTrace_summary
-                                    SET LastUpdate = GETDATE(), LastRecordTimestamp = @TIMESTAMP, NexTraceProject = 'Ford', StationName = @StationName
-                                    WHERE StationID = @StationID
-                                    END
-                                ELSE
-                                    BEGIN
-                                        INSERT INTO dbo.NexTrace_summary(StationID, LastUpdate, LastRecordTimestamp, NexTraceProject, StationName)
-                                        VALUES (@StationID, GETDATE(), @TIMESTAMP, 'Ford', @StationName)
-                                    END
+                        --NexTrace Summary: batcheado en el wrapper via OUTPUT (ver firma), ya no por-fila aqui
+                        SET @Out_StationID = @StationID;
+                        SET @Out_StationName = @StationName;
+                        SET @Out_LastTimestamp = @TIMESTAMP;
+                        SET @Out_SummaryTouched = 1;
                         DELETE FROM TA_BUFFER_TABLE WHERE ID=@ID;
                     END TRY
                     BEGIN CATCH
@@ -1451,18 +1451,11 @@ SELECT TOP (1) @p050 = [Value] FROM @ValuesTab WHERE [Num] = '050';
             SELECT [Timestamp],[PLCID],[StationOP],[StationID],[DataFunction],[Serial],[Status],[PLC_Status],[Model],[PN],[COUNTER],[DATA],@Processing_Error
             FROM TA_BUFFER_TABLE WHERE ID=@ID;
 
-            --NexTrace Summary Insertion
-                    IF((SELECT COUNT(*) FROM dbo.NexTrace_summary WHERE StationID = @StationID) > 0)
-                                BEGIN
-                                    UPDATE dbo.NexTrace_summary
-                                    SET LastUpdate = GETDATE(), LastRecordTimestamp = @TIMESTAMP, NexTraceProject = 'Ford', StationName = @StationName
-                                    WHERE StationID = @StationID
-                                    END
-                                ELSE
-                                    BEGIN
-                                        INSERT INTO dbo.NexTrace_summary(StationID, LastUpdate, LastRecordTimestamp, NexTraceProject, StationName)
-                                        VALUES (@StationID, GETDATE(), @TIMESTAMP, 'Ford', @StationName)
-                                    END
+            --NexTrace Summary: batcheado en el wrapper via OUTPUT (ver firma), ya no por-fila aqui
+            SET @Out_StationID = @StationID;
+            SET @Out_StationName = @StationName;
+            SET @Out_LastTimestamp = @TIMESTAMP;
+            SET @Out_SummaryTouched = 1;
 
             DELETE FROM TA_BUFFER_TABLE WHERE ID=@ID;
 
