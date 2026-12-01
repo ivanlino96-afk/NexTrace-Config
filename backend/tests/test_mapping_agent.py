@@ -13,3 +13,32 @@ class TestScanTargets(unittest.TestCase):
             with mock.patch.object(mau, '_SCAN_TARGETS_FILE', path):
                 mau.save_scan_targets(['NexTrace_CD6', 'NexTrace_P68_Ford'])
                 self.assertEqual(mau.load_scan_targets(), ['NexTrace_CD6', 'NexTrace_P68_Ford'])
+
+class TestProposalsCache(unittest.TestCase):
+    def test_read_missing_cache_returns_empty_shape(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(mau, '_proposals_cache_filename', return_value=os.path.join(d, 'nope.json')):
+                cache = mau.read_mapping_proposals('NexTrace_CD6')
+                self.assertEqual(cache, {"db": "NexTrace_CD6", "generated_at": None, "operations": []})
+
+    def test_dismiss_adds_header_and_removes_matching_proposal(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'cache.json')
+            with mock.patch.object(mau, '_proposals_cache_filename', return_value=path):
+                mau._write_mapping_proposals('NexTrace_CD6', {
+                    "db": "NexTrace_CD6", "generated_at": "2026-12-01T00:00:00Z",
+                    "operations": [{"station_op": 1835, "dismissed_headers": [],
+                        "proposals": [{"name_in_header": "CAM_LABEL", "suggested_role": "component"}]}],
+                })
+                updated = mau.dismiss_mapping_proposal('NexTrace_CD6', 1835, 'CAM_LABEL')
+                op = updated["operations"][0]
+                self.assertIn('CAM_LABEL', op["dismissed_headers"])
+                self.assertEqual(op["proposals"], [])
+
+    def test_dismiss_creates_operation_entry_if_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'cache.json')
+            with mock.patch.object(mau, '_proposals_cache_filename', return_value=path):
+                updated = mau.dismiss_mapping_proposal('NexTrace_CD6', 1835, 'CAM_LABEL')
+                self.assertEqual(updated["operations"][0]["station_op"], 1835)
+                self.assertIn('CAM_LABEL', updated["operations"][0]["dismissed_headers"])
