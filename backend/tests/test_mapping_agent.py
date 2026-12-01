@@ -76,3 +76,26 @@ class TestCandidateOperations(unittest.TestCase):
     def test_returns_empty_list_when_no_rows(self):
         conn = self._mock_conn([])
         self.assertEqual(mau.get_candidate_operations(conn), [])
+
+class TestUnmappedHeaders(unittest.TestCase):
+    def test_returns_empty_list_on_internal_exception(self):
+        conn = mock.MagicMock()
+        conn.cursor.side_effect = RuntimeError("boom")
+        result = mau.get_unmapped_headers_with_samples(conn, 1835)
+        self.assertEqual(result, [])
+
+    def test_extracts_sample_value_for_unmapped_header(self):
+        conn = mock.MagicMock()
+        cur = conn.cursor.return_value
+        cur.description = [('yr',), ('mo',), ('cc',), ('cnt',), ('sample_id',)]  # used by _rows_to_dicts for the bucket query only
+        # 1) month/shape buckets, 2) sample DATA row, 3) id_GROUP lookup, 4) mapped headers
+        cur.fetchall.side_effect = [
+            [(2026, 11, 3, 10, 501)],                       # bucket: 1 segment
+            [(501, 'TORQUE_FINAL,12.4,CAM_LABEL,X9T')],      # sample DATA for that segment
+            [('CAM_LABEL',)],                                # already-mapped headers
+        ]
+        cur.fetchone.return_value = (134,)                  # id_GROUP
+        result = mau.get_unmapped_headers_with_samples(conn, 1835)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['name_in_header'], 'TORQUE_FINAL')
+        self.assertEqual(result[0]['sample_values'], ['12.4'])

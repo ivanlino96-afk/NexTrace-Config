@@ -4,7 +4,7 @@ import os
 import re
 import tempfile
 
-from app.presentation.api.v1.trace_audit_router import _rows_to_dicts
+from app.presentation.api.v1.trace_audit_router import _rows_to_dicts, _extract_signature
 
 logger = logging.getLogger(__name__)
 
@@ -105,3 +105,77 @@ def dismiss_mapping_proposal(db_name: str, station_op: int, header: str) -> dict
     op["proposals"] = [p for p in op.get("proposals", []) if p.get("name_in_header") != header]
     _write_mapping_proposals(db_name, cache)
     return cache
+
+
+# Same cheap bucket query `get_structure_timeline` uses (trace_audit_router.py) to
+# group TA_BUFFER_TABLE by month + comma-count without parsing DATA for every row —
+# simplified here to the single most common structure across the whole buffer,
+# since this only needs today's current mapping gaps, not a full historical timeline.
+_STRUCTURE_BUCKETS_SQL = """
+SELECT YEAR([Timestamp]) AS yr, MONTH([Timestamp]) AS mo, cc,
+       COUNT(*) AS cnt, MIN(ID) AS sample_id
+FROM (
+    SELECT ID, [Timestamp],
+           LEN(CAST(DATA AS NVARCHAR(MAX))) - LEN(REPLACE(CAST(DATA AS NVARCHAR(MAX)), ',', '')) AS cc
+    FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK)
+    WHERE StationOP = ?
+) x
+GROUP BY YEAR([Timestamp]), MONTH([Timestamp]), cc
+OPTION (MAXDOP 4)
+"""
+
+
+def get_unmapped_headers_with_samples(conn, station_op: int) -> list[dict]:
+    try:
+        cur = conn.cursor()
+
+        cur.execute(_STRUCTURE_BUCKETS_SQL, station_op)
+        buckets = _rows_to_dicts(cur)
+        if not buckets:
+            return []
+
+        dominant = max(buckets, key=lambda b: b["cnt"])
+
+        cur.execute(
+            "SELECT ID, CAST(DATA AS NVARCHAR(MAX)) FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) WHERE ID = ?",
+            dominant["sample_id"],
+        )
+        sample_rows = cur.fetchall()
+        raw = sample_rows[0][1] if sample_rows else ""
+
+        cur.execute("SELECT TOP 1 id_GROUP FROM dbo.TA_LINE_OPERATION WITH (NOLOCK) WHERE StationOP = ?", station_op)
+        row = cur.fetchone()
+        group_id = row[0] if row else None
+
+        mapped_headers: set[str] = set()
+        if group_id is not None:
+            cur.execute(
+                "SELECT NAME_IN_HEADER FROM dbo.TA_LINE_OPERATION_MAP WITH (NOLOCK) WHERE id_GROUP = ?",
+                group_id,
+            )
+            mapped_headers = {r[0] for r in cur.fetchall() if r[0]}
+
+        _, headers, _, _ = _extract_signature(raw)
+        unmapped = [h for h in headers if h and h not in mapped_headers]
+        if not unmapped:
+            return []
+
+        # Same even/odd positional pairing _extract_signature uses internally,
+        # re-split here to also recover each header's sample value (which
+        # _extract_signature itself doesn't return).
+        tokens = [t.strip() for t in (raw or "").split(",")]
+        values_by_header: dict[str, str] = {}
+        for i in range(0, len(tokens) - 1, 2):
+            values_by_header.setdefault(tokens[i], tokens[i + 1])
+
+        return [
+            {
+                "name_in_header": h,
+                "sample_values": [values_by_header.get(h, "")],
+                "record_count": dominant["cnt"],
+            }
+            for h in unmapped
+        ]
+    except Exception as e:
+        print(f"Error scanning station_op {station_op}: {e}")
+        return []
