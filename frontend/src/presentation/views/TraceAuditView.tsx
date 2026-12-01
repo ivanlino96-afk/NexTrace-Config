@@ -6,7 +6,8 @@ import {
   Download, RefreshCw, Loader2, Database, Zap, Settings, Settings2,
   Copy, Check, BarChart3, FileText, Clock,
   AlertTriangle, MoreHorizontal, ArrowUpRight, Table2, Activity,
-  XCircle, Timer, TrendingUp, TrendingDown, Pencil, ArrowUpDown, Eye, EyeOff, List, Wrench
+  XCircle, Timer, TrendingUp, TrendingDown, Pencil, ArrowUpDown, Eye, EyeOff, List, Wrench, Minus,
+  Layers, X, Play, Wand2
 } from 'lucide-react';
 
 import { ApiService } from '../../data/datasources/api';
@@ -15,14 +16,26 @@ import {
   TraceMappingAnalysis, TraceDataRow, TraceErrorSample,
   TraceMappingRow, TraceAuditGroup, TraceBufferDataSample,
   TraceBufferRecord, TraceErrorCodeSummary, JobHistoryRecord, JobStepHistoryRecord,
-  IndexFragmentationRecord, AssemblyDef, ErrorVariantDetail, LookupQueryResult, LookupFilter, RecordPullSource
+  IndexFragmentationRecord, AssemblyDef, ErrorVariantDetail, LookupQueryResult, LookupFilter, RecordPullSource,
+  LineCell, StructureTimelineResponse, StructureTimelineSegment, DrainDateRange
 } from '../../domain/entities';
 import { ERROR_CATALOG_MAP, TraceErrorEntry, CATEGORY_LABELS } from '../../domain/traceErrorCatalog';
+import {
+  mergeKnownSplitHeaders, repairGluedTokensInParts, findKnownSplitHeaderPairs, SplitHeaderPair,
+} from '../../domain/dataStringParser';
 import { ToastType } from '../components/Toast';
+import FixAdvisorAgent from '../components/FixAdvisorAgent';
+import IndividualRecordPullWizardModal from '../components/IndividualRecordPullWizardModal';
+import type { TaskTray } from '../viewmodels/useTaskTray';
+import { getMappingAuditStateUseCase, setMappingAuditReadyUseCase } from '../../di';
 
 interface Props {
   onToast: (msg: string, type: ToastType) => void;
   dbName: string;
+  onRunParse?: (stationOp: number, stationId: string, dateRange?: DrainDateRange) => void;
+  taskTray: TaskTray;
+  openWizard: (initialOp?: string) => void;
+  registerLoadStations?: (fn: () => void) => void;
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -71,39 +84,10 @@ const _FTQ_KW = new Set([
 
 // ── Utility functions ─────────────────────────────────────────────────────────
 
-// Un token puede venir sin la coma que separa header de valor (dato de origen mal formado).
-// Se detecta y se parte antes del pareo posicional normal.
-const GLUED_TOKEN_RE = /^([A-Za-z_][A-Za-z0-9_\- ]*?)(-?\d+(?:\.\d+)?)$/;
-
-function repairGluedTokens(raw: string): { parts: string[]; repairedIdx: Set<number> } {
-  const original = raw.split(',');
-  const repairedIdx = new Set<number>();
-
-  // Un DATA string bien formado tiene un número PAR de tokens (pares header,valor).
-  // Si ya es par, no puede faltar ninguna coma real — headers que solo terminan en
-  // dígito (p. ej. "PROBE1") no deben tratarse como header+valor pegados.
-  if (original.length % 2 === 0) {
-    return { parts: original.map(t => t.trim()), repairedIdx };
-  }
-
-  const parts: string[] = [];
-  let repaired = false;
-  for (const rawToken of original) {
-    const token = rawToken.trim();
-    const m = !repaired ? token.match(GLUED_TOKEN_RE) : null;
-    if (m) {
-      repairedIdx.add(parts.length);
-      parts.push(m[1].trim(), m[2]);
-      repaired = true;
-    } else {
-      parts.push(token);
-    }
-  }
-  return { parts, repairedIdx };
-}
-
-function parseDataString(raw: string): TraceDataRow[] {
-  const { parts, repairedIdx } = repairGluedTokens(raw);
+function parseDataString(raw: string, knownHeaders?: Set<string>): TraceDataRow[] {
+  const rawParts = raw.split(',').map(t => t.trim());
+  const { parts: mergedParts } = mergeKnownSplitHeaders(rawParts, knownHeaders ?? new Set());
+  const { parts, repairedIdx } = repairGluedTokensInParts(mergedParts, knownHeaders);
   const rows: TraceDataRow[] = [];
   for (let i = 0; i < parts.length - 1; i += 2) {
     const header = parts[i] ?? '';
@@ -123,6 +107,23 @@ function parseDataString(raw: string): TraceDataRow[] {
       value,
       is_numeric: !isNaN(Number(value)) && value !== '',
       issue,
+    });
+  }
+  // Odd total token count leaves one trailing header with no value (e.g. a genuinely
+  // unmapped column name the station appended without a reading) — surface it as a
+  // row instead of silently dropping it, so it still shows up as a missing column.
+  // Guarded on rows.length > 0 so a DATA string with no real pairs at all (NULL/''
+  // or a single stray token) keeps falling into the existing "no_headers" handling.
+  if (parts.length % 2 === 1 && rows.length > 0) {
+    const header = parts[parts.length - 1] ?? '';
+    rows.push({
+      pos: rows.length,
+      header,
+      value: '',
+      is_numeric: false,
+      issue: header
+        ? (rows.some(r => r.header === header) ? 'Duplicate' : 'Missing value (trailing header)')
+        : 'Empty header',
     });
   }
   return rows;
@@ -306,15 +307,30 @@ function buildEmptyHeaderSql(
   );
 }
 
+// Para un grupo con cientos de miles de registros dispersos (IDs no contiguos),
+// el pattern_sql/data_filter_sql de agrupación (rangos de ID/Timestamp) puede
+// degenerar en miles de cláusulas OR que SQL Server no puede compilar.
+// El patrón glued-token es puramente estructural (el header aparece pegado a
+// su valor, sin la coma), así que se valida con CHARINDEX en vez de una lista
+// de IDs — el guard queda del mismo tamaño sin importar cuántos registros matcheen.
+function buildGluedHeaderGuard(h: string): string {
+  const hEsc = h.replace(/'/g, "''");
+  const wrapped = "',' + CAST(DATA AS NVARCHAR(MAX))";
+  // Token glued: empieza con el header justo tras una coma, pero NO existe como
+  // par exacto ",header," — si existiera, el header ya estaría bien mapeado.
+  return (
+    `(CHARINDEX(',${hEsc},', ${wrapped} + ',') = 0 ` +
+    `AND CHARINDEX(',${hEsc}', ${wrapped}) > 0)`
+  );
+}
+
 function buildGluedTokenFixSql(
   raw: string,
   gluedHeaders: string[],
   stationOp: number | string,
   errorCode: number,
-  dbName: string,
-  dataFilterSql?: string | null
+  dbName: string
 ): string {
-  const filterLine = dataFilterSql ? `  AND  (${dataFilterSql})\n` : '';
   // Orden derecha-a-izquierda (mismo patrón que buildFixDataSql): el header que aparece
   // más a la derecha en el string original se inserta primero (innermost), así el CHARINDEX
   // de los headers a su izquierda —calculado siempre sobre la columna DATA original— sigue
@@ -329,14 +345,61 @@ function buildGluedTokenFixSql(
     const hEsc = h.replace(/'/g, "''");
     expr = `STUFF(${expr}, CHARINDEX('${hEsc}', CAST(DATA AS NVARCHAR(MAX))) + ${h.length}, 0, ',')`;
   }
+  const guard = ordered.map(o => buildGluedHeaderGuard(o.h)).join('\n  AND  ');
   return (
     `UPDATE [${dbName}].[dbo].[TA_BUFFER_TABLE] WITH (ROWLOCK)\n` +
     `SET    DATA = ${expr}\n` +
     `WHERE  StationOP        = ${parseInt(String(stationOp))}\n` +
     `  AND  PROCESSING_ERROR = ${errorCode}\n` +
-    filterLine +
+    (guard ? `  AND  ${guard}\n` : '') +
     `;\n\n` +
-    `-- Inserts the missing comma right after: ${ordered.map(o => o.h).join(', ')}.`
+    `-- Inserts the missing comma right after: ${ordered.map(o => o.h).join(', ')}.\n` +
+    `-- Guard is structural (CHARINDEX on the glued pattern), not an ID list —\n` +
+    `-- stays compact no matter how many records match.`
+  );
+}
+
+// Opposite defect: the station inserted an EXTRA comma inside a mapped header's
+// own name (e.g. "SPARE 1" sent as "SPARE,1"), splitting it into two tokens and
+// shifting every pair after it. Fix is a plain REPLACE (order-independent,
+// unlike the glued-token STUFF chain) guarded by the exact split pattern —
+// structural, not an ID list, so it stays cheap regardless of match count.
+function buildSplitHeaderFixSql(
+  pairs: SplitHeaderPair[],
+  stationOp: number | string,
+  errorCode: number,
+  dbName: string
+): string {
+  if (!pairs.length) return '';
+  // The station's own formatting is inconsistent — a token may or may not carry
+  // a leading space right after its comma (seen on the real buffer data) — so
+  // match/replace all 4 combinations; whichever isn't present is a harmless no-op.
+  const base = "',' + CAST(DATA AS NVARCHAR(MAX)) + ','";
+  let expr = base;
+  const guardParts: string[] = [];
+  for (const { first, second, merged } of pairs) {
+    const fEsc = first.replace(/'/g, "''");
+    const sEsc = second.replace(/'/g, "''");
+    const mEsc = merged.replace(/'/g, "''");
+    const spaceVariants: [string, string][] = [
+      [fEsc, sEsc], [` ${fEsc}`, sEsc], [fEsc, ` ${sEsc}`], [` ${fEsc}`, ` ${sEsc}`],
+    ];
+    for (const [f, s] of spaceVariants) {
+      const pattern = `,${f},${s},`;
+      expr = `REPLACE(${expr}, '${pattern}', ',${mEsc},')`;
+      guardParts.push(`CHARINDEX('${pattern}', ${base}) > 0`);
+    }
+  }
+  return (
+    `UPDATE [${dbName}].[dbo].[TA_BUFFER_TABLE] WITH (ROWLOCK)\n` +
+    `SET    DATA = SUBSTRING(${expr}, 2, LEN(${expr}) - 2)\n` +
+    `WHERE  StationOP        = ${parseInt(String(stationOp))}\n` +
+    `  AND  PROCESSING_ERROR = ${errorCode}\n` +
+    `  AND  (${guardParts.join(' OR ')})\n` +
+    `;\n\n` +
+    `-- Merges header name split by an extra comma: ` +
+    pairs.map(p => `"${p.first}"+"${p.second}" -> "${p.merged}"`).join(', ') + `.\n` +
+    `-- Guard is structural (CHARINDEX on the split pattern), not an ID list.`
   );
 }
 
@@ -353,16 +416,8 @@ function buildPatternSql(
       return `CHARINDEX(',,', ',' + CAST(DATA AS NVARCHAR(MAX))) > 0`;
     }
   }
-  if (variant === 'duplicate_columns' && dupHeaders && dupHeaders.length > 0) {
-    // For each duplicated header, verify a 2nd CHARINDEX occurrence exists in DATA.
-    // CHARINDEX(h, DATA, CHARINDEX(h, DATA) + LEN(h)) > 0  →  header appears at least twice.
-    const clauses = dupHeaders.map(h => {
-      const hEsc = h.replace(/'/g, "''");
-      const token = `'${hEsc},'`;
-      return `CHARINDEX(${token}, DATA, CHARINDEX(${token}, DATA) + LEN(${token})) > 0`;
-    });
-    return clauses.join('\n                   AND ');
-  }
+  // duplicate_columns no usa esta función — ver buildFixGuardSql, que valida exactamente
+  // lo que el UPDATE real va a tocar (no solo presencia de header por nombre).
   return null;
 }
 
@@ -413,20 +468,67 @@ function buildInsertMissingHeaderSql(
   );
 }
 
-function buildFixDataSql(
-  raw: string,
-  edits: FixDataEdit[],
+// Error 11 "trailing_missing_value" variant — DATA ends with a header token that has
+// no value at all (station omits the delimiter+value instead of sending an empty
+// string like it does for the fields before it; confirmed dominant pattern in
+// production: ~100% of a 2000-record sample ended this way). Appends ",<value>" —
+// scoped by RIGHT(DATA, LEN(header)) so only records whose DATA truly ends with this
+// exact header are touched, never records from a different trailing-header variant.
+function buildAppendMissingValueSql(
   stationOp: number | string,
-  dbName: string
+  dbName: string,
+  headerName: string,
+  value: string
 ): string {
+  const hEsc = headerName.replace(/'/g, "''");
+  const vEsc = value.replace(/'/g, "''");
+  return (
+    `UPDATE [${dbName}].[dbo].[TA_BUFFER_TABLE] WITH (ROWLOCK)\n` +
+    `SET    DATA = CAST(DATA AS NVARCHAR(MAX)) + ',' + '${vEsc}'\n` +
+    `WHERE  StationOP        = ${parseInt(String(stationOp))}\n` +
+    `  AND  PROCESSING_ERROR = 11\n` +
+    `  AND  RIGHT(CAST(DATA AS NVARCHAR(MAX)), LEN('${hEsc}')) = '${hEsc}';`
+  );
+}
+
+interface FixOp { pos: number; header: string; occNum: number; type: 'delete' | 'rename'; newHeader?: string; }
+
+// Nth-occurrence header position, resolved per-row in SQL (same pattern as nthCommaExpr
+// above). Computed against the base DATA column independently per op — not nested inside
+// other ops' expressions — so the query stays flat regardless of how many duplicate
+// headers are being fixed (avoids the quadratic growth a fully-nested CHARINDEX chain
+// across ops would cause).
+function nthTokenPosExpr(tokenEsc: string, occNum: number): string {
+  const dataExpr = 'CAST(DATA AS NVARCHAR(MAX))';
+  if (occNum <= 1) return `CHARINDEX('${tokenEsc}', ${dataExpr})`;
+  return `CHARINDEX('${tokenEsc}', ${dataExpr}, ${nthTokenPosExpr(tokenEsc, occNum - 1)} + LEN('${tokenEsc}'))`;
+}
+
+// Existence guard shared by buildFixDataSql's WHERE and the fix-preview badge's
+// /validate-fix call — so "confirmed" count and real UPDATE reach can never diverge.
+function buildFixGuardSql(ops: FixOp[]): string | null {
+  if (!ops.length) return null;
+  const clauses = ops.map(op => {
+    const hEsc = op.header.replace(/'/g, "''");
+    const posExpr = nthTokenPosExpr(`${hEsc},`, op.occNum);
+    // No value-end guard here: deleting the LAST pair in DATA (nothing follows it,
+    // no trailing comma) is valid and handled by buildFixDataSql's end-of-string
+    // fallback — requiring CHARINDEX(...) > 0 would wrongly zero out that case.
+    return `${posExpr} > 0`;
+  });
+  return clauses.join('\n  AND ');
+}
+
+// Shared by buildFixDataSql (the executed UPDATE) and the fix-preview badge validation —
+// both must target the exact same set of ops so their row counts can never diverge.
+function deriveFixOps(raw: string, edits: FixDataEdit[]): FixOp[] {
   const parts = raw.split(',');
   const pairs: [string, string][] = [];
   for (let i = 0; i < parts.length - 1; i += 2) {
     pairs.push([parts[i]?.trim() ?? '', parts[i + 1]?.trim() ?? '']);
   }
 
-  interface Op { pos: number; header: string; occNum: number; type: 'delete' | 'rename'; newHeader?: string; }
-  const ops: Op[] = [];
+  const ops: FixOp[] = [];
   const seen = new Set<string>();
 
   for (const edit of edits) {
@@ -443,52 +545,59 @@ function buildFixDataSql(
       ops.push({ pos: edit.pos, header: rawH, occNum, type: 'rename', newHeader: edit.newHeader });
     }
   }
+  return ops;
+}
 
+function buildFixDataSql(
+  raw: string,
+  edits: FixDataEdit[],
+  stationOp: number | string,
+  errorCode: number,
+  dbName: string
+): string {
+  const ops = deriveFixOps(raw, edits);
   if (!ops.length) return '-- No changes selected';
 
-  // Apply right-to-left (highest pos first = innermost STUFF).
-  // Positions are resolved once in JS against the previewed `raw` snapshot instead of
-  // nested CHARINDEX() — with many duplicate headers (e.g. dozens of 'NULL,' tokens)
-  // the old nested-CHARINDEX-repeated-3x-per-op approach grew quadratically and produced
-  // multi-MB queries SQL Server couldn't parse. Literal offsets keep the query flat
-  // regardless of how many headers are being fixed. Right-to-left order + searching
-  // against the untouched `raw` for every op (not a running/mutated copy) is what makes
-  // per-op positions stable, same guarantee the old CHARINDEX-on-'DATA' version relied on.
+  // Apply right-to-left (highest pos first = innermost STUFF). Each op's position is a
+  // CHARINDEX expression against the base DATA column (nthTokenPosExpr), not nested inside
+  // the other ops' expressions, so the query stays flat regardless of how many duplicate
+  // headers are being fixed — same guarantee the old literal-offset version relied on.
   ops.sort((a, b) => b.pos - a.pos);
 
   let expr = 'DATA';
   for (const op of ops) {
-    let idx = -1;
-    let searchFrom = 0;
-    for (let n = 0; n < op.occNum; n++) {
-      idx = raw.indexOf(`${op.header},`, searchFrom);
-      if (idx === -1) break;
-      searchFrom = idx + op.header.length + 1;
-    }
-    if (idx === -1) continue;
-    const startPos = idx + 1; // STUFF is 1-based
+    const hEsc = op.header.replace(/'/g, "''");
+    const posExpr = nthTokenPosExpr(`${hEsc},`, op.occNum);
 
     if (op.type === 'delete') {
-      const afterHeader = idx + op.header.length + 1;
-      const valueEnd = raw.indexOf(',', afterHeader);
-      if (valueEnd === -1) continue;
-      expr = `STUFF(${expr}, ${startPos}, ${valueEnd - idx + 1}, '')`;
+      const afterHeaderExpr = `(${posExpr} + ${op.header.length + 1})`;
+      const rawValueEndExpr = `CHARINDEX(',', CAST(DATA AS NVARCHAR(MAX)), ${afterHeaderExpr})`;
+      // Fallback to end-of-string when the pair is the LAST one in DATA (no comma
+      // follows the value) — CHARINDEX returns 0 there, which used to make the
+      // whole UPDATE silently match 0 rows (guard required > 0).
+      const valueEndExpr = `CASE WHEN ${rawValueEndExpr} > 0 THEN ${rawValueEndExpr} ELSE LEN(CAST(DATA AS NVARCHAR(MAX))) + 1 END`;
+      const lenExpr = `(${valueEndExpr} - ${posExpr} + 1)`;
+      expr = `STUFF(${expr}, ${posExpr}, ${lenExpr}, '')`;
     } else {
       const newHEsc = op.newHeader!.replace(/'/g, "''");
-      expr = `STUFF(${expr}, ${startPos}, ${op.header.length + 1}, '${newHEsc},')`;
+      expr = `STUFF(${expr}, ${posExpr}, ${op.header.length + 1}, '${newHEsc},')`;
     }
   }
 
-  // DATA equality guard: if the row changed since this snapshot was previewed, the
-  // literal offsets above no longer line up, so the UPDATE must match nothing instead
-  // of silently corrupting whatever is there now.
-  const rawEsc = raw.replace(/'/g, "''");
+  // When the end-of-string fallback above fired (trailing pair had no following
+  // comma to consume), a dangling comma is left from the PRECEDING pair — strip
+  // it so DATA never ends in ',' (which would otherwise produce an odd/empty
+  // trailing token and risk a different parse error downstream).
+  expr = `CASE WHEN RIGHT(${expr}, 1) = ',' THEN LEFT(${expr}, LEN(${expr}) - 1) ELSE ${expr} END`;
+
+  const guardSql = buildFixGuardSql(ops);
   return (
     `UPDATE [${dbName}].[dbo].[TA_BUFFER_TABLE] WITH (ROWLOCK)\n` +
     `SET    DATA             = ${expr}\n` +
     `WHERE  StationOP        = ${parseInt(String(stationOp))}\n` +
-    `  AND  PROCESSING_ERROR <> 0\n` +
-    `  AND  CAST(DATA AS NVARCHAR(MAX)) = N'${rawEsc}';`
+    `  AND  PROCESSING_ERROR = ${errorCode}\n` +
+    (guardSql ? `  AND  (${guardSql})\n` : '') +
+    `;`
   );
 }
 
@@ -659,6 +768,9 @@ interface AnalysisState {
   sampleRecords: TraceErrorSample[];
   glueFixSql: string;
   glueExecuted: boolean;
+  splitHeaderFixSql: string;
+  splitHeaderPairs: SplitHeaderPair[];
+  splitHeaderExecuted: boolean;
 }
 
 function initAnalysis(): AnalysisState {
@@ -669,6 +781,7 @@ function initAnalysis(): AnalysisState {
     resetExecuted: false, fixExecuted: false, catalogEntry: null,
     error12Variant: null, trailingCommaCount: 0, mappingRows: null, sampleRecords: [],
     glueFixSql: '', glueExecuted: false,
+    splitHeaderFixSql: '', splitHeaderPairs: [], splitHeaderExecuted: false,
   };
 }
 
@@ -788,7 +901,7 @@ function tokenizeSql(sql: string): SqlToken[] {
 
 // ── SqlBox ────────────────────────────────────────────────────────────────────
 
-function SqlBox({ sql, onExec, onStop, loading, done, label, onSqlChange }: {
+export function SqlBox({ sql, onExec, onStop, loading, done, label, onSqlChange }: {
   sql: string; onExec: () => void; onStop?: () => void; loading: boolean; done: boolean; label: string;
   onSqlChange?: (sql: string) => void;
 }) {
@@ -947,10 +1060,8 @@ function SqlBox({ sql, onExec, onStop, loading, done, label, onSqlChange }: {
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export default function TraceAuditView({ onToast, dbName }: Props) {
+export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, openWizard, registerLoadStations }: Props) {
   const [tab, setTab] = useState<TabKey>('dashboard');
-  const [fixWizardOpen, setFixWizardOpen] = useState(false);
-  const [fixWizardInitialOp, setFixWizardInitialOp] = useState('');
 
   // Tab 1 — Dashboard
   const [totals, setTotals] = useState<TraceBufferTotals | null>(null);
@@ -969,6 +1080,35 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
   // Tab 2 — Audit
   const [stationFilter, setStationFilter] = useState('');
   const [stationsLoadedAt, setStationsLoadedAt] = useState<Date | null>(null);
+
+  // Stations manually flagged "mapped" in Mapping Audit (feeds the Report area calculation)
+  const [mappedStationKeys, setMappedStationKeys] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    getMappingAuditStateUseCase.execute(dbName)
+      .then(state => setMappedStationKeys(new Set(state.mappedStationKeys)))
+      .catch(() => {});
+  }, [dbName]);
+
+  const handleToggleMappingAudit = useCallback(async (stationKey: string, mapped: boolean) => {
+    setMappedStationKeys(prev => {
+      const next = new Set(prev);
+      if (mapped) next.add(stationKey); else next.delete(stationKey);
+      return next;
+    });
+    try {
+      const state = await setMappingAuditReadyUseCase.execute(dbName, stationKey, mapped);
+      setMappedStationKeys(new Set(state.mappedStationKeys));
+    } catch (err: any) {
+      setMappedStationKeys(prev => {
+        const next = new Set(prev);
+        if (mapped) next.delete(stationKey); else next.add(stationKey);
+        return next;
+      });
+      onToast(err.message || 'Error updating mapping audit status', 'error');
+    }
+  }, [dbName, onToast]);
+  const [cells, setCells] = useState<LineCell[]>([]);
+  const [selectedCellFilter, setSelectedCellFilter] = useState<string>('All');
   const [searchOp, setSearchOp] = useState('');
   const [activeOp, setActiveOp] = useState<number | null>(null);
   const [errors, setErrors] = useState<TraceActiveError[]>([]);
@@ -978,6 +1118,14 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
   const [loadingSamples, setLoadingSamples] = useState<Set<number>>(new Set());
   const [analysis, setAnalysis] = useState<Record<number, AnalysisState>>({});
   const [execLoading, setExecLoading] = useState<Record<string, boolean>>({});
+
+  // Tab 2 — Mapping Audit: Structure Timeline (pre-scan de schema drift antes de drenar)
+  const [structureTimelineOp, setStructureTimelineOp] = useState<string | null>(null);
+  // Tab 2 — Mapping Audit: Individual Record Pull Setup wizard (group + station + job)
+  const [recordPullWizardTarget, setRecordPullWizardTarget] = useState<{ op: string; stationId: string } | null>(null);
+  // Seed para abrir el Fix Error Wizard directo en un segmento del timeline — al
+  // cerrarse, se vuelve a montar el timeline (mismo stationOp) con datos frescos.
+  const [mapSeed, setMapSeed] = useState<{ op: string; recordId: number; headers: string[]; recordCount: number } | null>(null);
 
   // Tab 4 — Job Monitor
   const [jobExists, setJobExists] = useState<boolean | null>(null);
@@ -996,6 +1144,10 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
   const [rebuilding, setRebuilding] = useState<Set<string>>(new Set());
   const [reorganizeConfirm, setReorganizeConfirm] = useState<{ tabla: string; indice: string } | null>(null);
   const [reorganizing, setReorganizing] = useState<Set<string>>(new Set());
+  const [agentJobNames, setAgentJobNames] = useState<Set<string>>(new Set());
+  const [indexJobModal, setIndexJobModal] = useState<{ tabla: string; indice: string } | null>(null);
+  const [indexJobTime, setIndexJobTime] = useState('00:00');
+  const [creatingIndexJob, setCreatingIndexJob] = useState(false);
 
   // Tab 3 — Mapping config
   const [groups, setGroups] = useState<TraceAuditGroup[]>([]);
@@ -1038,6 +1190,14 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
     }
   }, [onToast]);
 
+  useEffect(() => {
+    registerLoadStations?.(loadStations);
+  }, [registerLoadStations, loadStations]);
+
+  useEffect(() => {
+    ApiService.getCells().then(setCells).catch(() => {});
+  }, []);
+
   const loadBufferRecords = useCallback(async () => {
     setLoadingRecords(true);
     try {
@@ -1059,6 +1219,40 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
       setLoadingFrag(false);
     }
   }, []);
+
+  const loadAgentJobNames = useCallback(async () => {
+    try {
+      const jobs = await ApiService.getAgentJobs();
+      setAgentJobNames(new Set(jobs.map(j => j.name)));
+    } catch { /* non-critical */ }
+  }, []);
+
+  // Must match the naming built by POST /trace-audit/create-index-maintenance-job
+  const indexJobName = useCallback((tabla: string, indice: string) => {
+    return `${dbName.replace(/_/g, ' ')} - Index Maintenance - ${tabla}.${indice}`;
+  }, [dbName]);
+
+  const createIndexJob = useCallback(async () => {
+    if (!indexJobModal) return;
+    const [hStr, mStr] = indexJobTime.split(':');
+    const hour = parseInt(hStr, 10) || 0;
+    const minute = parseInt(mStr, 10) || 0;
+    setCreatingIndexJob(true);
+    try {
+      const result = await ApiService.createIndexMaintenanceJob({
+        tabla: indexJobModal.tabla,
+        indice: indexJobModal.indice,
+        hour, minute, enabled: true,
+      });
+      setAgentJobNames(prev => new Set(prev).add(result.job_name));
+      onToast(`Job "${result.job_name}" created`, 'success');
+      setIndexJobModal(null);
+    } catch (e: unknown) {
+      onToast((e as Error).message, 'error');
+    } finally {
+      setCreatingIndexJob(false);
+    }
+  }, [indexJobModal, indexJobTime, onToast]);
 
   const executeRebuild = useCallback(async (tabla: string, indice: string) => {
     const key = `${tabla}::${indice}`;
@@ -1198,7 +1392,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
       if (t === 'dashboard') { loadTotals(); loadStations(); loadBufferRecords(); }
       if (t === 'audit' && !stations.length) loadStations();
       if (t === 'mapping_config') loadGroupsForTab3();
-      if (t === 'job_monitor') { checkJob(); loadIndexFrag(); }
+      if (t === 'job_monitor') { checkJob(); loadIndexFrag(); loadAgentJobNames(); }
     }
   };
 
@@ -1228,6 +1422,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
     setJobHistory([]);
     setJobStepHistory([]);
     setIndexFrag([]);
+    setAgentJobNames(new Set());
     setGroups([]);
     if (tab === 'dashboard') {
       setTabInited(prev => ({ ...prev, dashboard: true }));
@@ -1237,7 +1432,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
       loadGroupsForTab3();
     } else if (tab === 'job_monitor') {
       setTabInited(prev => ({ ...prev, job_monitor: true }));
-      checkJob(); loadIndexFrag();
+      checkJob(); loadIndexFrag(); loadAgentJobNames();
     }
   }, [dbName]);
 
@@ -1388,7 +1583,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
         [code]: {
           loading: false, result, rawData: raw, dataRows, error: null,
           insertSql, resetSql, nextOffset, editRows, fixEdits,
-          fixSql: buildFixDataSql(raw, fixEdits.filter(f => f.delete || f.newHeader !== dataRows[f.pos]?.header), activeOp ?? 0, dbName),
+          fixSql: buildFixDataSql(raw, fixEdits.filter(f => f.delete || f.newHeader !== dataRows[f.pos]?.header), activeOp ?? 0, code, dbName),
           sqlExecuted: false, resetExecuted: false, fixExecuted: false, catalogEntry, error12Variant,
         },
       }));
@@ -1418,7 +1613,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
       if (!a) return prev;
       const fixEdits = a.fixEdits.map(f => f.pos === pos ? { ...f, [field]: val } : f);
       const changed = fixEdits.filter(f => f.delete || f.newHeader !== (a.dataRows[f.pos]?.header ?? ''));
-      const fixSql = buildFixDataSql(a.rawData, changed, activeOp ?? 0, dbName);
+      const fixSql = buildFixDataSql(a.rawData, changed, activeOp ?? 0, code, dbName);
       return { ...prev, [code]: { ...a, fixEdits, fixSql } };
     });
   };
@@ -1454,14 +1649,14 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
     if (selectedGroupId === null) return;
     setLoadingMapping(true);
     try {
-      const rows = await ApiService.getTraceMappingForGroup(selectedGroupId);
+      const rows = await ApiService.getTraceMappingForGroup(selectedGroupId, dbName);
       setMappingRows(rows);
     } catch (e: unknown) {
       onToast((e as Error).message, 'error');
     } finally {
       setLoadingMapping(false);
     }
-  }, [selectedGroupId, onToast]);
+  }, [selectedGroupId, onToast, dbName]);
 
   const filteredMapping = useMemo(() => {
     if (!mappingFilter) return mappingRows;
@@ -1594,7 +1789,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                     Export
                   </button>
                   <button
-                    onClick={() => { setFixWizardInitialOp(''); setFixWizardOpen(true); }}
+                    onClick={() => openWizard('')}
                     className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B192C] hover:bg-slate-800 text-white text-[12px] font-semibold transition-all active:scale-95 shadow-sm cursor-pointer"
                   >
                     <Zap className="w-3.5 h-3.5" />
@@ -1948,8 +2143,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                           const filled = Math.max(s.With_Error > 0 ? 1 : 0, Math.round((s.With_Error / maxErr) * TILES));
                           const auditOp = () => {
                             if (!s.StationOP) return;
-                            setFixWizardInitialOp(s.StationOP);
-                            setFixWizardOpen(true);
+                            openWizard(s.StationOP);
                           };
                           return (
                             <div key={s.StationOP} className="flex items-center gap-3 cursor-pointer group" onClick={auditOp}>
@@ -2026,6 +2220,22 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                     </button>
                   </div>
                 </div>
+                {cells.length > 0 && (
+                  <div className="flex items-center gap-2 flex-wrap px-5 py-3 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
+                    <span className="text-[11px] font-semibold text-neutral-400 mr-0.5 uppercase tracking-widest shrink-0">Filter by cell:</span>
+                    <button
+                      onClick={() => setSelectedCellFilter('All')}
+                      className={`px-3 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wide transition-all duration-200 cursor-pointer ${selectedCellFilter === 'All' ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border border-neutral-900' : 'bg-white dark:bg-neutral-900 text-neutral-400 dark:text-neutral-500 border border-neutral-200 dark:border-neutral-700 hover:border-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200'}`}
+                    >All Cells</button>
+                    {cells.map((cell) => (
+                      <button
+                        key={cell.ID}
+                        onClick={() => setSelectedCellFilter(String(cell.ID))}
+                        className={`px-3 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wide transition-all duration-200 cursor-pointer ${selectedCellFilter === String(cell.ID) ? 'bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border border-neutral-900' : 'bg-white dark:bg-neutral-900 text-neutral-400 dark:text-neutral-500 border border-neutral-200 dark:border-neutral-700 hover:border-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200'}`}
+                      >{cell.NAME}</button>
+                    ))}
+                  </div>
+                )}
                 {/* Table */}
                 <div className="overflow-x-auto overflow-y-auto flex-1 min-h-0">
                   {loadingStations ? (
@@ -2036,9 +2246,10 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                   ) : (() => {
                     const filtered = [...stations]
                       .filter(s =>
-                        !stationFilter ||
-                        s.StationOP.toLowerCase().includes(stationFilter.toLowerCase()) ||
-                        (s.StationID && s.StationID.toLowerCase().includes(stationFilter.toLowerCase()))
+                        (selectedCellFilter === 'All' || String(s.CellID ?? '') === selectedCellFilter) &&
+                        (!stationFilter ||
+                          s.StationOP.toLowerCase().includes(stationFilter.toLowerCase()) ||
+                          (s.StationID && s.StationID.toLowerCase().includes(stationFilter.toLowerCase())))
                       )
                       .sort((a, b) => {
                         const numA = Number(a.StationOP);
@@ -2064,6 +2275,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                             <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">No errors</th>
                             <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Oldest</th>
                             <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Most Recent</th>
+                            <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Mapped</th>
                             <th className="px-4 py-3 w-8" />
                           </tr>
                         </thead>
@@ -2079,7 +2291,7 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                             return (
                               <tr
                                 key={`${s.StationOP}_${s.StationID}`}
-                                onClick={() => { setFixWizardInitialOp(s.StationOP); setFixWizardOpen(true); }}
+                                onClick={() => openWizard(s.StationOP)}
                                 className="group cursor-pointer transition-colors border-t border-neutral-100 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800/40"
                               >
                                 <td className="px-4 py-3">
@@ -2112,8 +2324,57 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                                 <td className="px-4 py-3">
                                   <span className="font-mono text-[11px] text-neutral-400">{s.Most_Recent?.slice(0, 10) ?? '—'}</span>
                                 </td>
+                                <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                                  <input
+                                    type="checkbox"
+                                    checked={mappedStationKeys.has(`${s.StationOP}_${s.StationID}`)}
+                                    onChange={(e) => handleToggleMappingAudit(`${s.StationOP}_${s.StationID}`, e.target.checked)}
+                                    className="w-4 h-4 rounded border-neutral-300 dark:border-neutral-600 text-sky-600 focus:ring-sky-400 cursor-pointer"
+                                    title="Mark this station as fully mapped"
+                                  />
+                                </td>
                                 <td className="px-4 py-3 text-right">
-                                  <ChevronRight className="w-3.5 h-3.5 text-neutral-300 group-hover:text-sky-500 transition-colors inline-block" />
+                                  <div className="flex items-center justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setStructureTimelineOp(s.StationOP);
+                                      }}
+                                      title="Analyze DATA structure over time (before draining)"
+                                      className="w-6 h-6 flex items-center justify-center rounded-lg text-neutral-400 hover:bg-violet-50 hover:text-violet-600 dark:hover:bg-violet-900/20 dark:hover:text-violet-400 transition-colors cursor-pointer"
+                                    >
+                                      <Layers className="w-3.5 h-3.5" />
+                                    </button>
+                                    {onRunParse && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          const op = parseInt(s.StationOP, 10);
+                                          if (!isNaN(op)) onRunParse(op, s.StationID || s.StationOP);
+                                        }}
+                                        title="Run Parse SP for this station"
+                                        className="w-6 h-6 flex items-center justify-center rounded-lg text-neutral-400 hover:bg-sky-50 hover:text-sky-600 dark:hover:bg-sky-900/20 dark:hover:text-sky-400 transition-colors cursor-pointer"
+                                      >
+                                        <Zap className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {s.StationID && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setRecordPullWizardTarget({ op: s.StationOP, stationId: s.StationID });
+                                        }}
+                                        title="Configure individual Record Pull (group + station + job)"
+                                        className="w-6 h-6 flex items-center justify-center rounded-lg text-neutral-400 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-900/20 dark:hover:text-indigo-400 transition-colors cursor-pointer"
+                                      >
+                                        <Wand2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <ChevronRight className="w-3.5 h-3.5 text-neutral-300 group-hover:text-sky-500 transition-colors inline-block" />
+                                  </div>
                                 </td>
                               </tr>
                             );
@@ -2592,12 +2853,14 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                                   <th className="text-right px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Frag %</th>
                                   <th className="text-right px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Pages</th>
                                   <th className="px-2 py-2" />
+                                  <th className="text-center px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Auto Job</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {indexFrag.map((r, i) => {
                                   const pct = r.frag_pct;
                                   const rbKey = `${r.tabla}::${r.indice}`;
+                                  const hasJob = agentJobNames.has(indexJobName(r.tabla, r.indice));
                                   const isRebuilding = rebuilding.has(rbKey);
                                   const isReorganizing = reorganizing.has(rbKey);
                                   const anyBusy = rebuilding.size > 0 || reorganizing.size > 0;
@@ -2650,6 +2913,22 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                                             {isRebuilding ? 'Rebuild…' : 'Rebuild'}
                                           </button>
                                         </div>
+                                      </td>
+                                      <td className="px-3 py-1.5 text-center">
+                                        {hasJob ? (
+                                          <span title="Scheduled job created" className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-100 dark:bg-emerald-900/30 mx-auto">
+                                            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                          </span>
+                                        ) : (
+                                          <button
+                                            onClick={() => { setIndexJobTime('00:00'); setIndexJobModal({ tabla: r.tabla, indice: r.indice }); }}
+                                            title="Schedule recurring maintenance job"
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-indigo-50 border border-slate-200 dark:bg-slate-800 dark:hover:bg-indigo-900/30 dark:border-slate-700 text-indigo-500 dark:text-indigo-400 text-[10px] font-semibold transition-all active:scale-95 cursor-pointer shadow-sm"
+                                          >
+                                            <Clock className="w-2.5 h-2.5" />
+                                            Create Job
+                                          </button>
+                                        )}
                                       </td>
                                     </tr>
                                   );
@@ -2827,6 +3106,78 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
                       )}
                     </AnimatePresence>
 
+                    {/* Create index maintenance job modal */}
+                    <AnimatePresence>
+                      {indexJobModal && (
+                        <motion.div
+                          key="index-job-backdrop"
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+                          onClick={() => !creatingIndexJob && setIndexJobModal(null)}
+                        >
+                          <motion.div
+                            initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                            transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+                            className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-700 shadow-2xl w-full max-w-md mx-4 overflow-hidden"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            <div className="px-6 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center gap-3">
+                              <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-900/30">
+                                <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                              </div>
+                              <div>
+                                <p className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Schedule maintenance job</p>
+                                <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5 font-mono truncate">
+                                  {indexJobModal.tabla}.{indexJobModal.indice}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="px-6 py-5 space-y-4">
+                              <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                                Creates a daily SQL Server Agent job that checks this index's fragmentation at the chosen time and runs <span className="font-semibold">REBUILD</span> (≥50%) or <span className="font-semibold">REORGANIZE</span> (≥30%) automatically.
+                              </p>
+                              <div className="space-y-1.5">
+                                <label className="text-[10px] font-bold uppercase tracking-widest text-neutral-500 dark:text-neutral-400">
+                                  Run time
+                                </label>
+                                <input
+                                  type="time"
+                                  value={indexJobTime}
+                                  onChange={e => setIndexJobTime(e.target.value)}
+                                  disabled={creatingIndexJob}
+                                  className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 px-3.5 py-2.5 text-xs font-semibold text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all disabled:opacity-60"
+                                />
+                              </div>
+                            </div>
+                            <div className="px-6 py-4 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
+                              <button
+                                onClick={() => setIndexJobModal(null)}
+                                disabled={creatingIndexJob}
+                                className="px-4 py-2 rounded-xl text-[12px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                onClick={createIndexJob}
+                                disabled={creatingIndexJob}
+                                className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[12px] font-bold transition-all active:scale-95 shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                              >
+                                {creatingIndexJob
+                                  ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  : <Clock className="w-3.5 h-3.5" />
+                                }
+                                {creatingIndexJob ? 'Creating…' : 'Create Job'}
+                              </button>
+                            </div>
+                          </motion.div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
                     {/* Glosario panel */}
                     <AnimatePresence>
                       {showGlosario && (
@@ -2870,17 +3221,6 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
           )}
         </AnimatePresence>
       </div>
-      <FixErrorWizardModal
-        open={fixWizardOpen}
-        onClose={() => setFixWizardOpen(false)}
-        onDone={() => {
-          setFixWizardOpen(false);
-          void loadStations();
-        }}
-        onToast={onToast}
-        initialOp={fixWizardInitialOp}
-        dbName={dbName}
-      />
       <CreateJobWizardModal
         open={showCreateJobWizard}
         dbName={dbName}
@@ -2893,6 +3233,45 @@ export default function TraceAuditView({ onToast, dbName }: Props) {
         }}
         onToast={onToast}
       />
+      <AnimatePresence>
+        {structureTimelineOp && !mapSeed && (
+          <StructureTimelineModal
+            stationOp={structureTimelineOp}
+            dbName={dbName}
+            onClose={() => setStructureTimelineOp(null)}
+            onMapColumns={(seg) => setMapSeed({
+              op: structureTimelineOp, recordId: seg.sample_id, headers: seg.headers, recordCount: seg.record_count,
+            })}
+            onRunParse={onRunParse}
+          />
+        )}
+      </AnimatePresence>
+      {recordPullWizardTarget && (
+        <IndividualRecordPullWizardModal
+          stationOp={recordPullWizardTarget.op}
+          stationId={recordPullWizardTarget.stationId}
+          onClose={() => setRecordPullWizardTarget(null)}
+          onSuccess={() => setRecordPullWizardTarget(null)}
+          onToast={onToast}
+        />
+      )}
+      {mapSeed && (
+        <FixErrorWizardModal
+          open={true}
+          minimized={false}
+          onMinimizeChange={() => {}}
+          onClose={() => setMapSeed(null)}
+          onDone={() => { setMapSeed(null); loadStations(); }}
+          onToast={onToast}
+          initialOp={mapSeed.op}
+          initialRecordId={mapSeed.recordId}
+          initialSegmentHeaders={mapSeed.headers}
+          initialRecordCount={mapSeed.recordCount}
+          dbName={dbName}
+          taskTray={taskTray}
+          taskId={`timeline-map-${mapSeed.recordId}`}
+        />
+      )}
     </div>
   );
 }
@@ -3337,23 +3716,336 @@ function CreateJobWizardModal({
 }
 
 
+// ── Structure Timeline Modal ───────────────────────────────────────────────────
+// Pre-scan de TA_BUFFER_TABLE completo (no solo registros en error) para ver cuántas
+// estructuras de DATA distintas existieron a lo largo del tiempo en una OP, y cuáles
+// headers de cada una todavía no están mapeados — antes de correr Parse Results/drenar.
+
+const _MONTH_ABBR = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function StructureTimelineModal({
+  stationOp,
+  dbName,
+  onClose,
+  onMapColumns,
+  onRunParse,
+}: {
+  stationOp: string;
+  dbName: string;
+  onClose: () => void;
+  onMapColumns: (segment: StructureTimelineSegment) => void;
+  onRunParse?: (stationOp: number, stationId: string, dateRange?: DrainDateRange) => void;
+}) {
+  const opNum = parseInt(stationOp, 10);
+
+  const segmentRange = (seg: StructureTimelineSegment): DrainDateRange => {
+    const from = `${seg.first_year}-${String(seg.first_month).padStart(2, '0')}-01`;
+    const toDate = new Date(seg.last_year, seg.last_month, 1); // month 1-12 como índice 0-based = mes siguiente
+    const to = `${toDate.getFullYear()}-${String(toDate.getMonth() + 1).padStart(2, '0')}-01`;
+    return { from, to };
+  };
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<StructureTimelineResponse | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const op = parseInt(stationOp, 10);
+    if (isNaN(op)) {
+      setError('Invalid StationOP');
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    ApiService.getStructureTimeline(op, dbName)
+      .then(res => { if (!cancelled) setData(res); })
+      .catch((e: unknown) => { if (!cancelled) setError((e as Error).message || 'Error analyzing structure'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [stationOp, dbName]);
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 16 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 16 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+        className="bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden max-h-[85vh] flex flex-col"
+      >
+        <div className="flex items-center justify-between px-6 pt-6 pb-4 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-2xl bg-violet-600 flex items-center justify-center shrink-0">
+              <Layers className="w-4 h-4 text-white" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Data Structure Timeline — OP {stationOp}</h2>
+              <p className="text-[11px] text-neutral-400 mt-0.5">
+                {data ? `${data.total_records.toLocaleString()} records scanned · ${data.segments.length} structure${data.segments.length === 1 ? '' : 's'} found` : 'Scanning TA_BUFFER_TABLE…'}
+              </p>
+            </div>
+          </div>
+          <button onClick={onClose} className="p-1.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0">
+            <X className="w-4 h-4 text-neutral-400" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto flex-1 min-h-0 px-6 py-5">
+          {loading ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-16">
+              <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
+              <span className="text-xs text-neutral-400 font-semibold">Scanning full history — this may take a moment on large backlogs…</span>
+            </div>
+          ) : error ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+              <AlertCircle className="w-6 h-6 text-rose-400" />
+              <p className="text-[12px] font-semibold text-rose-500">{error}</p>
+            </div>
+          ) : !data || data.segments.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+              <Layers className="w-8 h-8 text-neutral-300 dark:text-neutral-600" />
+              <p className="text-[11px] font-semibold text-neutral-400">No records found in TA_BUFFER_TABLE for this station.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {data.segments.map((seg, i) => {
+                const range = seg.first_year === seg.last_year && seg.first_month === seg.last_month
+                  ? `${_MONTH_ABBR[seg.first_month]} ${seg.first_year}`
+                  : `${_MONTH_ABBR[seg.first_month]} ${seg.first_year} → ${_MONTH_ABBR[seg.last_month]} ${seg.last_year}`;
+                return (
+                  <div key={i} className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 bg-neutral-50/60 dark:bg-neutral-800/40">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-center gap-2">
+                        <Clock className="w-3.5 h-3.5 text-neutral-400" />
+                        <span className="text-xs font-bold text-neutral-800 dark:text-neutral-100">{range}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-semibold text-neutral-400">{seg.record_count.toLocaleString()} records · {seg.headers.length} headers</span>
+                        {seg.unmapped_headers.length > 0 ? (
+                          <>
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full text-rose-600 bg-rose-50 dark:bg-rose-900/30">
+                              <AlertCircle className="w-3 h-3" /> {seg.unmapped_headers.length} unmapped
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onMapColumns(seg)}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-violet-600 hover:bg-violet-700 text-white transition-colors cursor-pointer"
+                            >
+                              <Wrench className="w-3 h-3" /> Map these columns
+                            </button>
+                          </>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full text-emerald-700 bg-emerald-50 dark:bg-emerald-900/30">
+                            <CheckCircle2 className="w-3 h-3" /> fully mapped
+                          </span>
+                        )}
+                        {onRunParse && !isNaN(opNum) && (
+                          <button
+                            type="button"
+                            onClick={() => onRunParse(opNum, `OP ${stationOp}`, segmentRange(seg))}
+                            title="Drain only this date range into _TRACEABILITY"
+                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-sky-600 hover:bg-sky-700 text-white transition-colors cursor-pointer"
+                          >
+                            <Play className="w-3 h-3" /> Parse this range
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {seg.new_headers_vs_previous.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wide mr-1">New vs previous:</span>
+                        {seg.new_headers_vs_previous.map(h => (
+                          <span key={h} className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">{h}</span>
+                        ))}
+                      </div>
+                    )}
+                    {seg.unmapped_headers.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wide mr-1">Unmapped:</span>
+                        {seg.unmapped_headers.map(h => (
+                          <span key={h} className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300">{h}</span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+// ── Analysis Pipeline Overlay (fullscreen real-progress loader) ────────────────
+
+interface PipelineState {
+  phase: 'classify' | 'analyze';
+  pct: number;
+  label: string;
+  error: string | null;
+}
+
+function AnalysisPipelineOverlay({
+  state,
+  onCancel,
+  onRetry,
+  onMinimize,
+}: {
+  state: PipelineState;
+  onCancel: () => void;
+  onRetry: () => void;
+  onMinimize: () => void;
+}) {
+  const { phase, pct, label, error } = state;
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 backdrop-blur-md"
+    >
+      <motion.div
+        initial={{ opacity: 0, y: 15, scale: 0.97 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: -15, scale: 0.97 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+        className="relative w-[420px] rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xl p-10 flex flex-col items-center gap-6"
+      >
+        {!error && (
+          <button
+            onClick={onMinimize}
+            title="Minimize"
+            className="absolute top-4 right-4 w-8 h-8 rounded-xl flex items-center justify-center bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-500 dark:text-neutral-300 transition-all active:scale-95 cursor-pointer"
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+        )}
+        <div className="relative w-28 h-28 flex items-center justify-center">
+          {!error && [0, 1].map(i => (
+            <motion.span
+              key={i}
+              className="absolute inset-0 rounded-full border-2 border-sky-400/40"
+              animate={{ scale: [1, 1.5, 1.5], opacity: [0.6, 0, 0] }}
+              transition={{ duration: 1.8, repeat: Infinity, ease: 'easeOut', delay: i * 0.6 }}
+            />
+          ))}
+          <div className={`relative z-10 w-20 h-20 rounded-2xl flex items-center justify-center ${error ? 'bg-rose-50 dark:bg-rose-950/40' : 'bg-sky-50 dark:bg-sky-950/40'}`}>
+            {error ? (
+              <XCircle className="w-9 h-9 text-rose-500" />
+            ) : (
+              <motion.div
+                animate={{ y: [0, -4, 0] }}
+                transition={{ duration: 1.4, repeat: Infinity, ease: 'easeInOut' }}
+              >
+                <Database className="w-9 h-9 text-sky-500" />
+              </motion.div>
+            )}
+          </div>
+          {!error && [0, 1, 2].map(i => (
+            <motion.span
+              key={i}
+              className="absolute w-1.5 h-1.5 rounded-full bg-sky-400"
+              style={{ left: '50%', top: '50%' }}
+              animate={{ x: [0, (i - 1) * 36], y: [-45, 45], opacity: [0, 1, 0] }}
+              transition={{ duration: 1.6, repeat: Infinity, delay: i * 0.3, ease: 'easeIn' }}
+            />
+          ))}
+        </div>
+
+        {error ? (
+          <div className="flex flex-col items-center gap-1.5 text-center">
+            <p className="text-sm font-bold text-neutral-800 dark:text-neutral-100">Could not complete analysis</p>
+            <p className="text-[12px] text-rose-500 max-w-[320px]">{error}</p>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-1.5 text-center w-full">
+            <p className="text-sm font-bold text-neutral-800 dark:text-neutral-100">
+              {phase === 'classify' ? 'Classifying error records…' : 'Analyzing error…'}
+            </p>
+            <p className="text-[12px] text-neutral-400">{label}</p>
+            <div className="w-full h-2 rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden mt-2">
+              <motion.div
+                className="h-full rounded-full bg-sky-500"
+                animate={{ width: `${Math.max(4, Math.min(100, pct))}%` }}
+                transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+              />
+            </div>
+            <p className="text-[11px] font-semibold text-sky-500 mt-1">{Math.round(pct)}%</p>
+          </div>
+        )}
+
+        <div className="flex items-center gap-3 mt-1">
+          <button
+            onClick={onCancel}
+            className="px-5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 text-[12px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-all active:scale-95 cursor-pointer"
+          >
+            Cancel
+          </button>
+          {error && (
+            <button
+              onClick={onRetry}
+              className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0B192C] hover:bg-sky-600 text-white text-[12px] font-bold transition-all active:scale-95 cursor-pointer shadow-md"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Retry
+            </button>
+          )}
+        </div>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+
 // ── Fix Error Wizard Modal ────────────────────────────────────────────────────
 
-function FixErrorWizardModal({
+export function FixErrorWizardModal({
   open,
+  minimized,
+  onMinimizeChange,
   onClose,
   onDone,
   onToast,
   initialOp = '',
+  initialErrorCode,
+  initialRecordId,
+  initialSegmentHeaders,
+  initialRecordCount,
   dbName,
+  taskTray,
+  taskId,
 }: {
   open: boolean;
+  minimized: boolean;
+  onMinimizeChange: (m: boolean) => void;
   onClose: () => void;
   onDone: () => void;
   onToast: (msg: string, type: ToastType) => void;
   initialOp?: string;
+  initialErrorCode?: number;
+  // Deep-link desde Structure Timeline: analiza directo un registro puntual (sin
+  // esperar a que exista un error real en el buffer para ese StationOP).
+  initialRecordId?: number;
+  initialSegmentHeaders?: string[];
+  initialRecordCount?: number;
   dbName: string;
+  taskTray: TaskTray;
+  taskId: string;
 }) {
+  // Deep-link desde el popup de Drain ("Fix now" en un error en vivo): auto-carga
+  // los errores de initialOp y simula un click en el grupo de initialErrorCode, una
+  // sola vez por sesión — mismo flujo que si el usuario lo hiciera a mano.
+  const autoClassifyTriggeredRef = useRef(false);
+  const autoRecordTriggeredRef = useRef(false);
+  const groupHeaderRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [opInput, setOpInput] = useState('');
   const [activeOp, setActiveOp] = useState<number | null>(null);
@@ -3362,12 +4054,68 @@ function FixErrorWizardModal({
   const [selectedError, setSelectedError] = useState<TraceActiveError | null>(null);
   const [variantsByCode, setVariantsByCode] = useState<Record<number, ErrorVariantDetail[]>>({});
   const [loadingVariantsCode, setLoadingVariantsCode] = useState<number | null>(null);
+  const [pipelineState, setPipelineState] = useState<{ phase: 'classify' | 'analyze'; pct: number; label: string; error: string | null } | null>(null);
+  const pipelineRetryRef = useRef<(() => void) | null>(null);
+
+  // Publica el progreso del pipeline (classify/analyze) en la bandeja compartida de
+  // procesos en segundo plano, para poder minimizarlo (ver AnalysisPipelineOverlay).
+  const publishPipelineTask = (state: { phase: 'classify' | 'analyze'; pct: number; label: string; error: string | null }) => {
+    taskTray.upsert({
+      id: taskId,
+      kind: 'classify',
+      title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
+      status: state.error ? 'error' : 'running',
+      pct: state.pct,
+      detail: state.error ?? state.label,
+      onStop: () => {
+        abortMapRef.current.get('pipeline')?.abort();
+        abortMapRef.current.delete('pipeline');
+        setPipelineState(null);
+        taskTray.remove(taskId);
+        onMinimizeChange(false);
+      },
+    });
+  };
+
+  // minimized/onMinimizeChange (props): true = el usuario minimizó mientras un pipeline
+  // corría — oculta el wizard COMPLETO (no solo el overlay), hasta que haga click en el
+  // indicador de la bandeja. El padre (TraceAuditView) es quien guarda este flag, para
+  // poder tener varias sesiones del wizard en paralelo.
+  useEffect(() => {
+    if (taskTray.expandedId === taskId) onMinimizeChange(false);
+  }, [taskTray.expandedId]);
+
+  // Cleanup al desmontar esta sesión (se cierra quitándola del arreglo del padre, no
+  // bajando `open`): aborta el pipeline en curso y limpia su entrada de la bandeja.
+  useEffect(() => {
+    return () => {
+      abortMapRef.current.get('pipeline')?.abort();
+      taskTray.remove(taskId);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const finishPipelineTask = (success: boolean) => {
+    if (success) {
+      taskTray.upsert({
+        id: taskId,
+        kind: 'classify',
+        title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
+        status: 'done',
+        pct: 100,
+        detail: 'Classification complete',
+        onDismiss: () => { taskTray.remove(taskId); onMinimizeChange(false); },
+      });
+    } else {
+      taskTray.remove(taskId);
+    }
+  };
   const [expandedCodes, setExpandedCodes] = useState<Set<number>>(new Set());
   const [analysis, setAnalysis] = useState<AnalysisState | null>(null);
   const [execLoading, setExecLoading] = useState<Record<string, boolean>>({});
   const abortMapRef = useRef<Map<string, AbortController>>(new Map());
   const [showGlosario, setShowGlosario] = useState(false);
   const [assemblyList, setAssemblyList] = useState<AssemblyDef[]>([]);
+  const [loadingAssemblyList, setLoadingAssemblyList] = useState(false);
   const [step3MissingMode, setStep3MissingMode] = useState<'add_mapping' | 'remove_from_buffer'>('add_mapping');
   const [step3NoHeadersMode, setStep3NoHeadersMode] = useState<'manual_columns' | 'clear_data'>('manual_columns');
   const [sqlOverrides, setSqlOverrides] = useState<Record<string, string>>({});
@@ -3399,12 +4147,11 @@ function FixErrorWizardModal({
   const [e11OrphanTokenIdx, setE11OrphanTokenIdx] = useState<number | null>(null);
   const [e11FixDone, setE11FixDone] = useState(false);
   const [e11ResetDone, setE11ResetDone] = useState(false);
+  const [e11AppendValue, setE11AppendValue] = useState('');
+  const [e11AppendDone, setE11AppendDone] = useState(false);
   const [stationInfo, setStationInfo] = useState<TraceStationInfo[]>([]);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  // Ref to block runAnalysis if fetchErrors was called in the same event loop tick
+  // Ref to block runAnalysisPipeline if fetchErrors was called in the same event loop tick
   const fetchingRef = useRef(false);
-  const analyzeReadyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [analyzeReady, setAnalyzeReady] = useState(false);
   const [excludedHeaders, setExcludedHeaders] = useState<Set<string>>(new Set());
   const [removeSelectedPositions, setRemoveSelectedPositions] = useState<Set<number>>(new Set());
   const [samplesLoading, setSamplesLoading] = useState(false);
@@ -3426,6 +4173,14 @@ function FixErrorWizardModal({
       ApiService.getAssemblies().then(setAssemblyList).catch(() => {});
     }
   }, [open]);
+
+  const reloadAssemblyList = useCallback(() => {
+    setLoadingAssemblyList(true);
+    ApiService.getAssemblies()
+      .then(setAssemblyList)
+      .catch(() => {})
+      .finally(() => setLoadingAssemblyList(false));
+  }, []);
 
   useEffect(() => {
     if (!open) {
@@ -3469,10 +4224,14 @@ function FixErrorWizardModal({
       setE11OrphanTokenIdx(null);
       setE11FixDone(false);
       setE11ResetDone(false);
+      setE11AppendValue('');
+      setE11AppendDone(false);
       setStationInfo([]);
-      setIsAnalyzing(false);
-      if (analyzeReadyTimerRef.current) clearTimeout(analyzeReadyTimerRef.current);
-      setAnalyzeReady(false);
+      abortMapRef.current.get('pipeline')?.abort();
+      abortMapRef.current.delete('pipeline');
+      setPipelineState(null);
+      taskTray.remove(taskId);
+      onMinimizeChange(false);
       setVariantValidation(null);
       setExcludedHeaders(new Set());
       setRemoveSelectedPositions(new Set());
@@ -3484,6 +4243,11 @@ function FixErrorWizardModal({
       setLookupResultOpen(false);
     } else {
       setOpInput(initialOp);
+      if (initialErrorCode !== undefined && initialOp) void fetchErrors(initialOp);
+      if (initialRecordId !== undefined && initialOp) {
+        const op = parseInt(initialOp, 10);
+        if (!isNaN(op)) setActiveOp(op);
+      }
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -3508,8 +4272,8 @@ function FixErrorWizardModal({
       .finally(() => setE11SamplesLoading(false));
   }, [step, analysis?.catalogEntry?.code, activeOp]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const fetchErrors = async () => {
-    const op = parseInt(opInput.trim());
+  const fetchErrors = async (opOverride?: string) => {
+    const op = parseInt((opOverride ?? opInput).trim());
     if (isNaN(op)) { onToast('Enter a valid numeric StationOP.', 'error'); return; }
     fetchingRef.current = true;
     setActiveOp(op);
@@ -3522,9 +4286,11 @@ function FixErrorWizardModal({
     setExpandedCodes(new Set());
     setStep(1);
     setAnalysis(null);
-    setIsAnalyzing(false);
-    if (analyzeReadyTimerRef.current) clearTimeout(analyzeReadyTimerRef.current);
-    setAnalyzeReady(false);
+    abortMapRef.current.get('pipeline')?.abort();
+    abortMapRef.current.delete('pipeline');
+    setPipelineState(null);
+    taskTray.remove(taskId);
+    onMinimizeChange(false);
     setVariantValidation(null);
     setExcludedHeaders(new Set());
     setRemoveSelectedPositions(new Set());
@@ -3554,123 +4320,174 @@ function FixErrorWizardModal({
         selectedError.data_filter_sql ?? null,
       );
       setAnalysis(prev => ({ ...prev, sampleRecords: records }));
-    } catch {
-      // silencioso
+    } catch (e) {
+      onToast((e as Error).message, 'error');
     } finally {
       setSamplesLoading(false);
     }
   };
 
-  const runAnalysis = async () => {
-    if (!selectedError || activeOp === null) return;
-    // Block if fetchErrors was triggered in the same tick (e.g. Enter key replaying on focused button)
+  // Fase B del pipeline: analiza un error ya resuelto (variante conocida) con progreso real
+  // por pasos completados. basePct/pctSpan permiten re-escalar cuando corre después de Fase A.
+  const runAnalysisPipeline = async (errorEntry: TraceActiveError, basePct: number, pctSpan: number) => {
+    if (activeOp === null) return;
     if (fetchingRef.current) return;
-    // Guard: if enrichment replaced the base card, the selected entry may no longer
-    // exist in errors. In that case, clear selection so the user picks an enriched card.
-    const stillPresent = errors.some(e =>
-      e.Error_Code === selectedError.Error_Code &&
-      (e.signature_id ?? null) === (selectedError.signature_id ?? null)
-    );
-    if (!stillPresent) {
-      setSelectedError(null);
-      return;
-    }
+
+    abortMapRef.current.get('pipeline')?.abort();
+    const ctrl = new AbortController();
+    abortMapRef.current.set('pipeline', ctrl);
+    const signal = ctrl.signal;
+
+    taskTray.start({
+      id: taskId,
+      kind: 'classify',
+      title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
+      status: 'running',
+      pct: basePct,
+      detail: 'Starting analysis…',
+      onStop: () => {
+        ctrl.abort();
+        abortMapRef.current.delete('pipeline');
+        setPipelineState(null);
+        taskTray.remove(taskId);
+        onMinimizeChange(false);
+      },
+    });
+
     setExcludedHeaders(new Set());
     setRemoveSelectedPositions(new Set());
-    setIsAnalyzing(true);
-    try {
-    const code = selectedError.Error_Code;
+
+    const code = errorEntry.Error_Code;
     const catalogEntry = ERROR_CATALOG_MAP.get(code) ?? null;
-
-    if (selectedError.Records === 0 || !selectedError.Oldest_ID) {
-      setAnalysis({ ...initAnalysis(), catalogEntry, error: 'No active records for this error in the buffer. They may have already been processed or reset.' });
-      setStep(2);
-      return;
-    }
-
-    // Fast path for non-mapping errors: fetch variant IDs then advance
-    if (catalogEntry && catalogEntry.category !== 'mapping') {
-      const dfs = selectedError.data_filter_sql ?? null;
-      const resetSql = buildResetSql(activeOp, code, dbName, dfs, selectedError.Records);
-      setAnalysis({ ...initAnalysis(), catalogEntry, resetSql, loading: true });
-      setStep(2);
-      setFixValidLoading(true);
-      setFixValidation(null);
-      ApiService.validateFix({ station_op: activeOp, error_code: code, data_filter_sql: dfs, pattern_sql: null })
-        .then(r => setFixValidation(r))
-        .catch(() => {})
-        .finally(() => {
-          setAnalysis(prev => prev ? { ...prev, loading: false } : null);
-          setFixValidLoading(false);
-        });
-      return;
-    }
-
-    // Mapping errors: ensure signature is available before analysis
-    let dataFilterSql: string | null = selectedError.data_filter_sql ?? null;
-    if (selectedError.headers === undefined && dataFilterSql === null) {
-      try {
-        const variants = await ApiService.getTraceErrorSignature(activeOp, code);
-        dataFilterSql = variants[0]?.data_filter_sql ?? null;
-        const seen = new Set<string>();
-        const deduped = variants.filter(v => {
-          if (v.data_filter_sql) return true;
-          const key = (v.headers ?? []).join('|');
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
-        const enrichedVariants = deduped.length > 0 ? deduped : variants.slice(0, 1);
-        setErrors(prev => {
-          const base = prev.find(x => x.Error_Code === code && x.headers === undefined);
-          if (!base) return prev;
-          const rest = prev.filter(x => !(x.Error_Code === code && x.headers === undefined));
-          const enriched = enrichedVariants.map(v => ({ ...base, ...v }));
-          return [...rest, ...enriched].sort((a, b) => b.Records - a.Records);
-        });
-      } catch { /* proceed with null dataFilterSql */ }
-    }
-
-    const triggerFixValidation = (patternSql: string | null) => {
-      if (activeOp === null) return;
-      setFixValidLoading(true);
-      setFixValidation(null);
-      ApiService.validateFix({
-        station_op: activeOp,
-        error_code: code,
-        data_filter_sql: dataFilterSql,
-        pattern_sql: patternSql,
-      })
-        .then(r => setFixValidation(r))
-        .catch(() => {})
-        .finally(() => setFixValidLoading(false));
+    const finish = () => {
+      abortMapRef.current.delete('pipeline');
+      setPipelineState(null);
+      finishPipelineTask(true);
     };
 
-    setAnalysis({ ...initAnalysis(), loading: true, catalogEntry });
-    setStep(2);
+    if (errorEntry.Records === 0 || !errorEntry.Oldest_ID) {
+      setAnalysis({ ...initAnalysis(), catalogEntry, error: 'No active records for this error in the buffer. They may have already been processed or reset.' });
+      setStep(2);
+      finish();
+      return;
+    }
+
+    let processed = 0;
+    let total = 1;
+    const report = (label: string) => {
+      const frac = Math.min(processed / Math.max(total, 1), 1);
+      const next = { phase: 'analyze' as const, pct: basePct + frac * pctSpan, label, error: null };
+      setPipelineState(next);
+      publishPipelineTask(next);
+    };
+    report('Starting analysis…');
+
     try {
-      const recordId = selectedError.sample_id ?? selectedError.Oldest_ID;
-      const rawRes = await ApiService.getTraceDataRaw(recordId);
+      // Fast path for non-mapping errors: single validate-fix call
+      if (catalogEntry && catalogEntry.category !== 'mapping') {
+        total = 1;
+        const dfs = errorEntry.data_filter_sql ?? null;
+        const resetSql = buildResetSql(activeOp, code, dbName, dfs, errorEntry.Records);
+        report('Validating fix pattern…');
+        setFixValidLoading(true);
+        setFixValidation(null);
+        const r = await ApiService.validateFix({ station_op: activeOp, error_code: code, data_filter_sql: dfs, pattern_sql: null }, signal);
+        setFixValidation(r);
+        setFixValidLoading(false);
+        setAnalysis({ ...initAnalysis(), catalogEntry, resetSql, loading: false });
+        setStep(2);
+        finish();
+        return;
+      }
+
+      // Mapping errors: ensure signature is available before analysis
+      let dataFilterSql: string | null = errorEntry.data_filter_sql ?? null;
+      const needsSignature = errorEntry.headers === undefined && dataFilterSql === null;
+      total = 3 + (needsSignature ? 1 : 0);
+
+      if (needsSignature) {
+        report('Resolving error signature…');
+        try {
+          const variants = await ApiService.getTraceErrorSignature(activeOp, code, signal);
+          dataFilterSql = variants[0]?.data_filter_sql ?? null;
+          const seen = new Set<string>();
+          const deduped = variants.filter(v => {
+            if (v.data_filter_sql) return true;
+            const key = (v.headers ?? []).join('|');
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+          const enrichedVariants = deduped.length > 0 ? deduped : variants.slice(0, 1);
+          setErrors(prev => {
+            const base = prev.find(x => x.Error_Code === code && x.headers === undefined);
+            if (!base) return prev;
+            const rest = prev.filter(x => !(x.Error_Code === code && x.headers === undefined));
+            const enriched = enrichedVariants.map(v => ({ ...base, ...v }));
+            return [...rest, ...enriched].sort((a, b) => b.Records - a.Records);
+          });
+        } catch (e) {
+          if ((e as Error).name === 'AbortError') throw e;
+        }
+        processed++;
+      }
+
+      const triggerFixValidation = (patternSql: string | null) => {
+        if (activeOp === null) return;
+        setFixValidLoading(true);
+        setFixValidation(null);
+        ApiService.validateFix({
+          station_op: activeOp,
+          error_code: code,
+          data_filter_sql: dataFilterSql,
+          pattern_sql: patternSql,
+        }, signal)
+          .then(r => setFixValidation(r))
+          .catch(() => {})
+          .finally(() => setFixValidLoading(false));
+      };
+
+      report('Fetching raw record…');
+      const recordId = errorEntry.sample_id ?? errorEntry.Oldest_ID;
+      const rawRes = await ApiService.getTraceDataRaw(recordId, signal);
+      processed++;
+      report('Analyzing mapping…');
       const raw = rawRes.data;
-      const dataRows = parseDataString(raw);
-      const result = await ApiService.analyzeTraceMapping(recordId);
+      const result = await ApiService.analyzeTraceMapping(recordId, signal);
+      processed++;
       const onlyInData = result.diff.filter(d => d.Status === 'Only in data!');
       const groupId = result.group_id;
+
+      if (groupId && onlyInData.length > 0) total++;
+      if (groupId) total++;
+      report('Checking mapping position…');
+
       let nextOffset = 0;
       if (groupId && onlyInData.length > 0) {
         try {
-          const nxt = await ApiService.getTraceNextPosition(groupId);
+          const nxt = await ApiService.getTraceNextPosition(groupId, signal);
           nextOffset = nxt.next_position;
-        } catch { /* use 0 */ }
+        } catch (e) { if ((e as Error).name === 'AbortError') throw e; }
+        processed++;
       }
+      report('Loading current mapping…');
+
       let mappingRows: TraceMappingRow[] = [];
-      let sampleRecords: TraceErrorSample[] = [];
-      await Promise.all([
-        groupId
-          ? ApiService.getTraceMappingForGroup(groupId).then(r => { mappingRows = r; }).catch(() => {})
-          : Promise.resolve(),
-        Promise.resolve(),
-      ]);
+      const sampleRecords: TraceErrorSample[] = [];
+      if (groupId) {
+        try {
+          mappingRows = await ApiService.getTraceMappingForGroup(groupId, dbName, signal);
+        } catch (e) { if ((e as Error).name === 'AbortError') throw e; }
+        processed++;
+      }
+      report('Validating fix pattern…');
+
+      // Known mapped headers let parseDataString recognize a header name the
+      // station split with an extra comma (e.g. "SPARE 1" -> "SPARE","1") instead
+      // of misreading the shifted values that follow as bogus/duplicate headers.
+      const mappedHeaderSet = new Set(mappingRows.map(r => r.NAME_IN_HEADER));
+      const dataRows = parseDataString(raw, mappedHeaderSet);
+      const splitHeaderPairs = findKnownSplitHeaderPairs(raw, mappedHeaderSet);
 
       const error12Variant = (code === 12) ? detectError12Variant(dataRows, result) : null;
       setStep3NoHeadersMode(error12Variant === 'no_headers' && dataRows.length === 0 ? 'clear_data' : 'manual_columns');
@@ -3680,7 +4497,6 @@ function FixErrorWizardModal({
       const trailingEmptyRows = lastRealIdx12 >= 0 ? dataRows.slice(lastRealIdx12 + 1) : [];
       const trailingCommaCount = error12Variant === 'trailing_empty_tokens' ? trailingEmptyRows.length * 2 : 0;
 
-      const mappedHeaderSet = new Set(mappingRows.map(r => r.NAME_IN_HEADER));
       const missingDataRows = dataRows.filter(r => r.header && !mappedHeaderSet.has(r.header));
       const sourceRows = (error12Variant === 'missing_columns')
         ? missingDataRows
@@ -3712,29 +4528,41 @@ function FixErrorWizardModal({
         : '';
       const dfsC = (error12Variant === 'no_headers' && dataRows.length === 0)
         ? NULL_DATA_FILTER
-        : (selectedError?.data_filter_sql ?? null);
-      const resetSql = buildResetSql(activeOp, code, dbName, dfsC, selectedError?.Records);
-      const fixEdits: FixDataEdit[] = dataRows.map(r => ({
-        pos: r.pos,
-        delete: error12Variant === 'duplicate_columns' && r.issue === 'Duplicate',
-        newHeader: r.header,
-      }));
+        : (errorEntry.data_filter_sql ?? null);
+      const resetSql = buildResetSql(activeOp, code, dbName, dfsC, errorEntry.Records);
+      // Duplicate headers default to a rename (append occurrence number) rather than
+      // deletion, so the value survives under a distinct column (e.g. "HEAT SP 2").
+      const dupOccurrence = new Map<string, number>();
+      const fixEdits: FixDataEdit[] = dataRows.map(r => {
+        const occ = (dupOccurrence.get(r.header) ?? 0) + 1;
+        dupOccurrence.set(r.header, occ);
+        const isDuplicate = error12Variant === 'duplicate_columns' && r.issue === 'Duplicate';
+        return {
+          pos: r.pos,
+          delete: false,
+          newHeader: isDuplicate ? `${r.header} ${occ}` : r.header,
+        };
+      });
       const activeFixes = fixEdits.filter(f => f.delete || f.newHeader !== dataRows[f.pos]?.header);
       const gluedHeaders = dataRows.filter(r => r.issue === 'Missing comma (auto-repaired)').map(r => r.header);
       const glueFixSql = gluedHeaders.length > 0
-        ? buildGluedTokenFixSql(raw, gluedHeaders, activeOp, code, dbName, dfsC)
+        ? buildGluedTokenFixSql(raw, gluedHeaders, activeOp, code, dbName)
+        : '';
+      const splitHeaderFixSql = splitHeaderPairs.length > 0
+        ? buildSplitHeaderFixSql(splitHeaderPairs, activeOp, code, dbName)
         : '';
       setAnalysis({
         loading: false, result, rawData: raw, dataRows, error: null,
         insertSql, resetSql, nextOffset: startPos, editRows, fixEdits,
-        fixSql: buildFixDataSql(raw, activeFixes, activeOp, dbName),
+        fixSql: buildFixDataSql(raw, activeFixes, activeOp, code, dbName),
         sqlExecuted: false, resetExecuted: false, fixExecuted: false,
         catalogEntry, error12Variant, trailingCommaCount, mappingRows, sampleRecords,
         glueFixSql, glueExecuted: false,
+        splitHeaderFixSql, splitHeaderPairs, splitHeaderExecuted: false,
       });
       if (error12Variant === 'duplicate_columns') {
         setDupDataLoading(true);
-        ApiService.getTraceBufferDataSamples(activeOp, code)
+        ApiService.getTraceBufferDataSamples(activeOp, code, undefined, signal)
           .then(rows => setDupDataSamples(rows.slice(0, 5)))
           .catch(() => {})
           .finally(() => setDupDataLoading(false));
@@ -3748,20 +4576,28 @@ function FixErrorWizardModal({
           newName: '',
         })));
         setEhSamplesLoading(true);
-        ApiService.getTraceBufferDataSamples(activeOp!, code, dataFilterSql)
+        ApiService.getTraceBufferDataSamples(activeOp!, code, dataFilterSql, signal)
           .then(s => setEhSamples(s))
           .catch(() => {})
           .finally(() => setEhSamplesLoading(false));
       }
-      const dupHeaders = error12Variant === 'duplicate_columns'
-        ? [...new Set(dataRows.filter(r => r.issue === 'Duplicate').map(r => r.header))]
-        : [];
-      triggerFixValidation(buildPatternSql(error12Variant, emptyHeaderRows, dupHeaders));
+      triggerFixValidation(
+        error12Variant === 'duplicate_columns'
+          ? buildFixGuardSql(deriveFixOps(raw, activeFixes))
+          : buildPatternSql(error12Variant, emptyHeaderRows)
+      );
+      setStep(2);
+      finish();
     } catch (err: unknown) {
-      setAnalysis({ ...initAnalysis(), error: (err as Error).message, catalogEntry });
-    }
-    } finally {
-      setIsAnalyzing(false);
+      if ((err as Error).name === 'AbortError') {
+        // Cancelado externamente (Stop / cambio de estación / cierre del wizard) —
+        // quien lo canceló ya limpió la bandeja; aquí solo soltamos el estado local.
+        abortMapRef.current.delete('pipeline');
+        setPipelineState(null);
+        return;
+      }
+      setPipelineState({ phase: 'analyze', pct: basePct, label: '', error: (err as Error).message });
+      publishPipelineTask({ phase: 'analyze', pct: basePct, label: '', error: (err as Error).message });
     }
   };
 
@@ -3842,11 +4678,25 @@ function FixErrorWizardModal({
   const updateFixEdit = (pos: number, field: 'delete' | 'newHeader', val: boolean | string) => {
     setDupPreviewConfirmed(false);
     setDupPreviewExpanded(false);
+    const errorCode = selectedError?.Error_Code ?? 0;
     setAnalysis(prev => {
       if (!prev) return prev;
       const fixEdits = prev.fixEdits.map(f => f.pos === pos ? { ...f, [field]: val } : f);
       const changed = fixEdits.filter(f => f.delete || f.newHeader !== (prev.dataRows[f.pos]?.header ?? ''));
-      return { ...prev, fixEdits, fixSql: buildFixDataSql(prev.rawData, changed, activeOp ?? 0, dbName) };
+      if (prev.error12Variant === 'duplicate_columns' && activeOp !== null) {
+        setFixValidLoading(true);
+        setFixValidation(null);
+        ApiService.validateFix({
+          station_op: activeOp,
+          error_code: errorCode,
+          data_filter_sql: selectedError?.data_filter_sql ?? null,
+          pattern_sql: buildFixGuardSql(deriveFixOps(prev.rawData, changed)),
+        })
+          .then(r => setFixValidation(r))
+          .catch(() => {})
+          .finally(() => setFixValidLoading(false));
+      }
+      return { ...prev, fixEdits, fixSql: buildFixDataSql(prev.rawData, changed, activeOp ?? 0, errorCode, dbName) };
     });
   };
 
@@ -3858,6 +4708,12 @@ function FixErrorWizardModal({
     try {
       const res = await ApiService.runTraceAuditSql(sql, ctrl.signal);
       onToast(`Executed successfully. Rows affected: ${res.rows_affected}.`, 'success');
+      if (key.includes('reset')) {
+        const fixCode = analysis?.catalogEntry?.code ?? selectedError?.Error_Code ?? null;
+        if (fixCode !== null) {
+          void ApiService.recordFixSuccess(fixCode, selectedError?.detected_variant ?? null).catch(() => {});
+        }
+      }
       onDone();
     } catch (err: unknown) {
       if ((err as Error).name === 'AbortError') return;
@@ -3936,9 +4792,42 @@ function FixErrorWizardModal({
     );
   }, [errors, variantsByCode]);
 
+  // Una vez cargados los errores de initialOp, simula el click en el grupo de
+  // initialErrorCode — mismo efecto que el usuario clickeando el header a mano
+  // (deep-link desde "Fix now" en el popup de Drain).
+  useEffect(() => {
+    if (autoClassifyTriggeredRef.current || initialErrorCode === undefined || loadingErrors) return;
+    if (!errorGroups.some(g => g.code === initialErrorCode)) return;
+    autoClassifyTriggeredRef.current = true;
+    groupHeaderRefs.current.get(initialErrorCode)?.click();
+  }, [errorGroups, loadingErrors, initialErrorCode]);
+
+  // Deep-link desde Structure Timeline ("Map these columns" de un segmento): no hay
+  // un error real todavía (puede ser backlog PROCESSING_ERROR=0 sin drenar) así que
+  // no esperamos errorGroups — analizamos directo el sample_id del segmento, igual
+  // que un click de grupo real pero con headers ya conocidos (sin re-detectar firma).
+  useEffect(() => {
+    if (autoRecordTriggeredRef.current || initialRecordId === undefined || activeOp === null) return;
+    autoRecordTriggeredRef.current = true;
+    const entry: TraceActiveError = {
+      Error_Code: 12,
+      Records: initialRecordCount ?? 1,
+      Oldest_ID: initialRecordId,
+      Latest_ID: initialRecordId,
+      Date_From: '',
+      Date_To: '',
+      headers: initialSegmentHeaders ?? [],
+      data_filter_sql: null,
+      sample_id: initialRecordId,
+    };
+    setSelectedError(entry);
+    pipelineRetryRef.current = () => { void runAnalysisPipeline(entry, 0, 100); };
+    void runAnalysisPipeline(entry, 0, 100);
+  }, [activeOp, initialRecordId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <AnimatePresence>
-      {open && (
+      {open && !minimized && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -4062,7 +4951,7 @@ function FixErrorWizardModal({
                         />
                         <button
                           type="button"
-                          onClick={fetchErrors}
+                          onClick={() => fetchErrors()}
                           disabled={loadingErrors || !opInput.trim()}
                           className="flex items-center gap-2 px-5 py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[13px] font-semibold transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
                         >
@@ -4299,27 +5188,77 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                             const showVariantCards = isExpanded && group.allVariants.length > 1;
                             const isGroupSelected = !showVariantCards && selectedError?.Error_Code === group.code && !selectedError?.detected_variant;
 
-                            const selectGroupDirectly = () => {
-                              if (analyzeReadyTimerRef.current) clearTimeout(analyzeReadyTimerRef.current);
-                              setSelectedError({ ...group.entries[0], detected_variant: null, dup_headers: [] });
-                              setAnalyzeReady(false);
-                              analyzeReadyTimerRef.current = setTimeout(() => setAnalyzeReady(true), 400);
+                            const selectGroupDirectly = (basePct = 0, pctSpan = 100) => {
+                              const entry: TraceActiveError = { ...group.entries[0], detected_variant: null, dup_headers: [] };
+                              setSelectedError(entry);
+                              pipelineRetryRef.current = () => { void runAnalysisPipeline(entry, basePct, pctSpan); };
+                              void runAnalysisPipeline(entry, basePct, pctSpan);
                             };
 
                             const handleGroupHeaderClick = () => {
                               if (isLoadingThisGroup) return;
                               if (!group.variantsLoaded) {
                                 setLoadingVariantsCode(group.code);
-                                ApiService.getTraceErrorVariants(activeOp ?? 0, group.code)
+                                abortMapRef.current.get('pipeline')?.abort();
+                                const ctrl = new AbortController();
+                                abortMapRef.current.set('pipeline', ctrl);
+                                const startState = { phase: 'classify' as const, pct: 0, label: 'Starting…', error: null };
+                                setPipelineState(startState);
+                                taskTray.start({
+                                  id: taskId,
+                                  kind: 'classify',
+                                  title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
+                                  status: 'running',
+                                  pct: 0,
+                                  detail: startState.label,
+                                  onStop: () => {
+                                    ctrl.abort();
+                                    abortMapRef.current.delete('pipeline');
+                                    setPipelineState(null);
+                                    taskTray.remove(taskId);
+                                    onMinimizeChange(false);
+                                  },
+                                });
+                                pipelineRetryRef.current = handleGroupHeaderClick;
+                                ApiService.streamErrorVariants(
+                                  activeOp ?? 0,
+                                  group.code,
+                                  ev => {
+                                    const label = ev.phase === 'finalize'
+                                      ? `Finalizing ${ev.processed.toLocaleString()} / ${ev.total.toLocaleString()} groups…`
+                                      : ev.phase === 'cache'
+                                      ? 'Saving classification cache…'
+                                      : ev.phase === 'merge'
+                                      ? 'Merging worker results…'
+                                      : `Classifying ${ev.processed.toLocaleString()} / ${ev.total.toLocaleString()} records…`;
+                                    const next = {
+                                      phase: 'classify' as const,
+                                      pct: Math.min(100, (ev.processed / Math.max(ev.total, 1)) * 100),
+                                      label,
+                                      error: null,
+                                    };
+                                    setPipelineState(next);
+                                    publishPipelineTask(next);
+                                  },
+                                  ctrl.signal
+                                )
                                   .then(variants => {
+                                    abortMapRef.current.delete('pipeline');
                                     setVariantsByCode(prev => ({ ...prev, [group.code]: variants }));
                                     if (variants.length > 1) {
+                                      setPipelineState(null);
+                                      finishPipelineTask(true);
                                       setExpandedCodes(prev => new Set(prev).add(group.code));
                                     } else {
-                                      selectGroupDirectly();
+                                      selectGroupDirectly(70, 30);
                                     }
                                   })
-                                  .catch(() => setVariantsByCode(prev => ({ ...prev, [group.code]: [] })))
+                                  .catch(err => {
+                                    if ((err as Error).name === 'AbortError') { setPipelineState(null); return; }
+                                    const errState = { phase: 'classify' as const, pct: 0, label: '', error: (err as Error).message };
+                                    setPipelineState(errState);
+                                    publishPipelineTask(errState);
+                                  })
                                   .finally(() => setLoadingVariantsCode(null));
                                 return;
                               }
@@ -4338,15 +5277,17 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               <div key={group.code} className="space-y-1.5">
                                 {/* Header compacto del error */}
                                 <div
+                                  ref={el => { if (el) groupHeaderRefs.current.set(group.code, el); }}
                                   onClick={handleGroupHeaderClick}
                                   className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border-2 transition-all
-                                    ${isLoadingThisGroup ? 'cursor-wait' : 'cursor-pointer hover:border-slate-200 dark:hover:border-neutral-700'}
-                                    ${isGroupSelected ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/20' : 'border-slate-100 dark:border-neutral-800 bg-slate-50/50 dark:bg-neutral-900/40'}
+                                    ${isLoadingThisGroup ? 'cursor-wait animate-pulse border-sky-300 bg-sky-50/60 dark:border-sky-800 dark:bg-sky-950/20' : 'cursor-pointer hover:border-slate-200 dark:hover:border-neutral-700 active:scale-[0.99]'}
+                                    ${!isLoadingThisGroup && isGroupSelected ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/20' : ''}
+                                    ${!isLoadingThisGroup && !isGroupSelected ? 'border-slate-100 dark:border-neutral-800 bg-slate-50/50 dark:bg-neutral-900/40' : ''}
                                   `}
                                 >
                                   <div className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
                                     {isLoadingThisGroup ? (
-                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400 dark:text-neutral-500" />
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
                                     ) : group.variantsLoaded && group.allVariants.length > 1 ? (
                                       isExpanded
                                         ? <ChevronDown className="w-3.5 h-3.5 text-slate-400 dark:text-neutral-500" />
@@ -4420,6 +5361,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                       const spanishDesc = (() => {
                                         const m = v.message ?? '';
                                         if (!m) return 'No error message recorded';
+                                        if (group.code === 11) return 'Malformed DATA string — odd header/value token count';
                                         if (m.toUpperCase().startsWith('UNKNOWN COLUMN')) return 'Columns not recognized in the NexTrace mapping';
                                         if (m.toLowerCase().includes('no mapping')) return 'No mapping configured for this station';
                                         if (m.toLowerCase().includes('duplicate')) return 'Duplicate columns in the DATA string';
@@ -4430,17 +5372,17 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                         <button
                                           key={`${group.code}_${v.pattern_sql ?? v.sample_id}`}
                                           onClick={() => {
-                                            if (analyzeReadyTimerRef.current) clearTimeout(analyzeReadyTimerRef.current);
-                                            setSelectedError({
+                                            const entry: TraceActiveError = {
                                               ...parentEntry,
                                               detected_variant: v.variant,
                                               dup_headers: v.dup_headers,
                                               sample_id: v.sample_id,
                                               Records: v.Records,
                                               data_filter_sql: v.pattern_sql,
-                                            });
-                                            setAnalyzeReady(false);
-                                            analyzeReadyTimerRef.current = setTimeout(() => setAnalyzeReady(true), 400);
+                                            };
+                                            setSelectedError(entry);
+                                            pipelineRetryRef.current = () => { void runAnalysisPipeline(entry, 0, 100); };
+                                            void runAnalysisPipeline(entry, 0, 100);
                                             if (activeOp !== null) {
                                               setVariantValidation({ loading: true, count: null, sampleIds: [], message: v.message ?? '' });
                                               ApiService.validateErrorMessageVariant(activeOp, group.code, v.message ?? '')
@@ -4539,26 +5481,6 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                             {selectedError.Records.toLocaleString()} records in buffer
                           </p>
                         </div>
-                      </div>
-                    )}
-
-                    {analysis?.loading && (
-                      <div className="flex items-center justify-center py-10 gap-3">
-                        <Loader2 className="w-5 h-5 animate-spin text-sky-500" />
-                        <span className="text-[13px] text-slate-500 dark:text-neutral-400">Analyzing error...</span>
-                      </div>
-                    )}
-
-                    {analysis?.error && (
-                      <div className="rounded-xl border border-red-200 dark:border-red-900/40 bg-red-50 dark:bg-red-950/20 p-4 space-y-3">
-                        <p className="text-[12px] font-medium text-red-700 dark:text-red-400">{analysis.error}</p>
-                        <button
-                          type="button"
-                          onClick={() => setStep(1)}
-                          className="text-[11px] font-bold text-red-600 dark:text-red-400 underline underline-offset-2 hover:text-red-800 dark:hover:text-red-300 transition-colors"
-                        >
-                          ← Go back and try again
-                        </button>
                       </div>
                     )}
 
@@ -5087,6 +6009,34 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                       </div>
                     )}
 
+                    {/* Coma extra dentro de un header mapeado — la estación partió un nombre de
+                        columna real (p. ej. "SPARE 1") en dos tokens ("SPARE","1"), corriendo
+                        todo lo que viene después. Se detecta cruzando contra TA_LINE_OPERATION_MAP,
+                        no con heurística ciega, así que el merge es seguro. */}
+                    {analysis && !analysis.loading && !analysis.error && analysis.splitHeaderFixSql && (
+                      <div className="space-y-3">
+                        <div className="flex items-start gap-3 p-4 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/30">
+                          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                          <p className="text-[12px] text-amber-700 dark:text-amber-400">
+                            An extra comma splits a real mapped header name into two tokens
+                            {' '}({analysis.splitHeaderPairs.map(p => `"${p.first}"+"${p.second}" → "${p.merged}"`).join(', ')}),
+                            shifting every pair that follows. Run this UPDATE before the Reset.
+                          </p>
+                        </div>
+                        <SqlBox
+                          sql={sqlOverrides['split_header_fix'] ?? analysis.splitHeaderFixSql}
+                          onExec={() => execSqlWizard('split_header', sqlOverrides['split_header_fix'] ?? analysis.splitHeaderFixSql, () =>
+                            setAnalysis(prev => prev ? { ...prev, splitHeaderExecuted: true } : prev)
+                          )}
+                          onStop={() => abortMapRef.current.get('split_header')?.abort()}
+                          loading={!!execLoading['split_header']}
+                          done={analysis.splitHeaderExecuted}
+                          label="Fix split header name in DATA"
+                          onSqlChange={s => setSqlOverrides(p => ({ ...p, 'split_header_fix': s }))}
+                        />
+                      </div>
+                    )}
+
                     {/* Non-Error-12: show full AnalysisPanel */}
                     {analysis && !analysis.loading && !analysis.error && selectedError?.Error_Code !== 12 &&
                       (analysis.result || analysis.catalogEntry) && selectedError && (
@@ -5148,8 +6098,21 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                           const N = tokens.length;
                           const isOdd = N % 2 !== 0;
                           const orphanIdx = e11OrphanTokenIdx ?? (isOdd ? N - 1 : null);
-                          const insertSql = (orphanIdx !== null && e11HeaderName.trim() && activeOp !== null)
+                          // Role alternates Header(even)/Value(odd) under the naive pairing.
+                          // Dominant real-world case (confirmed against production: ~100% of a
+                          // 2000-record sample): the orphan is the trailing Header with no value
+                          // at all — the station omits the delimiter+value instead of sending an
+                          // empty string like it does for the fields before it. The original
+                          // "insert missing header" fix only covers the inverse (rarer) case: an
+                          // orphan Value with no header before it.
+                          const orphanIsHeaderRole = orphanIdx !== null && orphanIdx % 2 === 0;
+                          const orphanIsTrailing = orphanIdx !== null && orphanIdx === N - 1;
+                          const orphanHeaderText = (orphanIdx !== null && orphanIsHeaderRole) ? (tokens[orphanIdx]?.trim() ?? '') : '';
+                          const insertSql = (orphanIdx !== null && !orphanIsHeaderRole && e11HeaderName.trim() && activeOp !== null)
                             ? buildInsertMissingHeaderSql(activeOp, 11, dbName, orphanIdx, e11HeaderName.trim())
+                            : '';
+                          const appendValueSql = (orphanIsHeaderRole && orphanIsTrailing && orphanHeaderText && activeOp !== null)
+                            ? buildAppendMissingValueSql(activeOp, dbName, orphanHeaderText, e11AppendValue)
                             : '';
                           const resetSql11 = buildResetSql(activeOp ?? 0, 11, dbName, null, selectedError?.Records);
                           const thCls = "px-3 py-2.5 text-left text-[10px] font-bold uppercase tracking-widest text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-800/60 border-b border-neutral-200 dark:border-neutral-700";
@@ -5197,7 +6160,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                           return (
                                             <tr
                                               key={idx}
-                                              onClick={() => { setE11OrphanTokenIdx(idx); setE11FixDone(false); setE11ResetDone(false); }}
+                                              onClick={() => { setE11OrphanTokenIdx(idx); setE11FixDone(false); setE11AppendDone(false); setE11ResetDone(false); }}
                                               className={`cursor-pointer transition-colors ${isOrphan ? 'bg-amber-50 dark:bg-amber-950/20 hover:bg-amber-100/70 dark:hover:bg-amber-950/30' : 'hover:bg-neutral-50 dark:hover:bg-neutral-800/30'}`}
                                             >
                                               <td className={`${tdCls} font-mono text-[11px] text-neutral-400 w-12`}>{idx}</td>
@@ -5224,7 +6187,36 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                 </div>
                               </div>
 
-                              {orphanIdx !== null && (
+                              {orphanIdx !== null && orphanIsHeaderRole && orphanIsTrailing && (
+                                <div className="space-y-1.5">
+                                  <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-neutral-500">
+                                    Value to append after "{orphanHeaderText}" (token #{orphanIdx})
+                                  </label>
+                                  <p className="text-[11px] text-slate-400 dark:text-neutral-500">
+                                    This header is the last token in DATA and has no value — the station never sent it.
+                                    Leave empty to match the pattern seen on the fields right before it.
+                                  </p>
+                                  <input
+                                    type="text"
+                                    value={e11AppendValue}
+                                    onChange={e => { setE11AppendValue(e.target.value); setE11AppendDone(false); }}
+                                    placeholder="(leave empty)"
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[12px] font-mono text-slate-800 dark:text-neutral-200 placeholder:text-slate-300 dark:placeholder:text-neutral-600 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400 transition"
+                                  />
+                                </div>
+                              )}
+
+                              {orphanIdx !== null && orphanIsHeaderRole && !orphanIsTrailing && (
+                                <div className="flex items-start gap-3 p-4 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-100 dark:border-amber-900/30">
+                                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                                  <p className="text-[12px] text-amber-700 dark:text-amber-400">
+                                    This header is missing its value but is not the last token in DATA — the auto-generated
+                                    fix only handles the trailing case. Use the Lookup Tool to inspect and repair this record manually.
+                                  </p>
+                                </div>
+                              )}
+
+                              {orphanIdx !== null && !orphanIsHeaderRole && (
                                 <div className="space-y-1.5">
                                   <label className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-neutral-500">
                                     Header name to insert before token #{orphanIdx}
@@ -5237,6 +6229,17 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[12px] font-mono text-slate-800 dark:text-neutral-200 placeholder:text-slate-300 dark:placeholder:text-neutral-600 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400 transition"
                                   />
                                 </div>
+                              )}
+
+                              {appendValueSql && (
+                                <SqlBox
+                                  sql={appendValueSql}
+                                  label="1 · Append missing value to DATA"
+                                  loading={!!execLoading['e11_append']}
+                                  done={e11AppendDone}
+                                  onExec={() => execSqlWizard('e11_append', appendValueSql, () => setE11AppendDone(true))}
+                                  onStop={() => abortMapRef.current.get('e11_append')?.abort()}
+                                />
                               )}
 
                               {insertSql && (
@@ -5342,7 +6345,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               DATA string — all columns
                             </p>
                             <p className="text-[12px] text-slate-500 dark:text-neutral-400">
-                              Duplicate columns are preselected for removal. Uncheck any column you want to keep, or change its name in "New Header".
+                              Duplicate columns are preselected to be renamed with a numeric suffix (e.g. "HEAT SP 2"). Edit the name if needed, or check Delete to remove the column instead.
                             </p>
                           </div>
                           <DataParseTable
@@ -5827,7 +6830,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                       const removeFixEdits: FixDataEdit[] = sourceDataRows
                         .filter(r => removeSelectedPositions.has(r.pos))
                         .map(r => ({ pos: r.pos, delete: true, newHeader: r.header }));
-                      const removeSql = buildFixDataSql(analysis.rawData, removeFixEdits, activeOp!, dbName);
+                      const removeSql = buildFixDataSql(analysis.rawData, removeFixEdits, activeOp!, selectedError?.Error_Code ?? 0, dbName);
 
                       const GLOSARIO = [
                         { field: 'Numeric',      desc: 'Parse as number → enables Multiplier, UOM, chart axes.' },
@@ -5983,16 +6986,27 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                                 <input type="checkbox" checked={row.FTC} onChange={e => updateEditRowByHeader(row.NAME_IN_HEADER, 'FTC', e.target.checked)} className={chk} />
                                               </td>
                                               <td className={`${tdCls} w-24`}>
-                                                <select
-                                                  value={row.TYPE}
-                                                  onChange={e => updateEditRowByHeader(row.NAME_IN_HEADER, 'TYPE', e.target.value)}
-                                                  className={inp}
-                                                >
-                                                  <option value="">— type —</option>
-                                                  {assemblyList.map(a => (
-                                                    <option key={a.id} value={a.Name}>{a.Name}{a.Description ? ` — ${a.Description}` : ''}</option>
-                                                  ))}
-                                                </select>
+                                                <div className="flex items-center gap-1">
+                                                  <select
+                                                    value={row.TYPE}
+                                                    onChange={e => updateEditRowByHeader(row.NAME_IN_HEADER, 'TYPE', e.target.value)}
+                                                    className={inp}
+                                                  >
+                                                    <option value="">— type —</option>
+                                                    {assemblyList.map(a => (
+                                                      <option key={a.id} value={a.Name}>{a.Name}{a.Description ? ` — ${a.Description}` : ''}</option>
+                                                    ))}
+                                                  </select>
+                                                  <button
+                                                    type="button"
+                                                    title="Reload components"
+                                                    onClick={reloadAssemblyList}
+                                                    disabled={loadingAssemblyList}
+                                                    className="flex-none p-1 rounded text-neutral-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors disabled:opacity-50"
+                                                  >
+                                                    <RefreshCw className={`w-3 h-3 ${loadingAssemblyList ? 'animate-spin' : ''}`} />
+                                                  </button>
+                                                </div>
                                               </td>
                                               <td className={`${tdCls} w-14 text-center`}>
                                                 <input type="checkbox" checked={row.FTQ_Error} onChange={e => updateEditRowByHeader(row.NAME_IN_HEADER, 'FTQ_Error', e.target.checked)} className={chk} />
@@ -6007,16 +7021,27 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                                 <input type="checkbox" checked={row.Report} onChange={e => updateEditRowByHeader(row.NAME_IN_HEADER, 'Report', e.target.checked)} className={chk} />
                                               </td>
                                               <td className={tdCls}>
-                                                <select
-                                                  value={row.AssemblyName}
-                                                  onChange={e => updateEditRowByHeader(row.NAME_IN_HEADER, 'AssemblyName', e.target.value)}
-                                                  className={inp}
-                                                >
-                                                  <option value="">— none —</option>
-                                                  {assemblyList.map(a => (
-                                                    <option key={a.id} value={a.Name}>{a.Name}{a.Description ? ` — ${a.Description}` : ''}</option>
-                                                  ))}
-                                                </select>
+                                                <div className="flex items-center gap-1">
+                                                  <select
+                                                    value={row.AssemblyName}
+                                                    onChange={e => updateEditRowByHeader(row.NAME_IN_HEADER, 'AssemblyName', e.target.value)}
+                                                    className={inp}
+                                                  >
+                                                    <option value="">— none —</option>
+                                                    {assemblyList.map(a => (
+                                                      <option key={a.id} value={a.Name}>{a.Name}{a.Description ? ` — ${a.Description}` : ''}</option>
+                                                    ))}
+                                                  </select>
+                                                  <button
+                                                    type="button"
+                                                    title="Reload components"
+                                                    onClick={reloadAssemblyList}
+                                                    disabled={loadingAssemblyList}
+                                                    className="flex-none p-1 rounded text-neutral-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors disabled:opacity-50"
+                                                  >
+                                                    <RefreshCw className={`w-3 h-3 ${loadingAssemblyList ? 'animate-spin' : ''}`} />
+                                                  </button>
+                                                </div>
                                               </td>
                                               <td className={`${tdCls} w-14 text-center`}>
                                                 <input type="checkbox" checked={row.Numeric} onChange={e => updateEditRowByHeader(row.NAME_IN_HEADER, 'Numeric', e.target.checked)} className={chk} />
@@ -6720,20 +7745,6 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                   <Search className="w-3.5 h-3.5 text-neutral-300 dark:text-neutral-600" />
                   Lookup
                 </button>
-                {step === 1 && (
-                  <button
-                    type="button"
-                    onClick={runAnalysis}
-                    disabled={!selectedError || !analyzeReady || selectedError.Records === 0 || isAnalyzing}
-                    className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#0B192C] hover:bg-sky-600 text-white text-[12px] font-bold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-md"
-                  >
-                    {isAnalyzing ? (
-                      <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Analyzing...</>
-                    ) : (
-                      <>Analyze Error →</>
-                    )}
-                  </button>
-                )}
                 {step === 2 && !analysis?.loading && (
                   (selectedError?.Error_Code === 12 || (!analysis?.error12Variant && analysis?.resetSql && analysis?.catalogEntry?.category !== 'mapping'))
                     ? (
@@ -7075,6 +8086,36 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
               )}
             </AnimatePresence>
           </motion.div>
+
+          <FixAdvisorAgent
+            open={open}
+            showRecommendation={step === 3}
+            code={analysis?.catalogEntry?.code ?? selectedError?.Error_Code ?? null}
+            variant={selectedError?.detected_variant ?? null}
+            stationOp={activeOp ?? 0}
+            onExecSuggestedSql={execSqlWizard}
+            execLoading={execLoading}
+            abortMapRef={abortMapRef}
+          />
+
+          <AnimatePresence>
+            {pipelineState && taskTray.expandedId === taskId && (
+              <AnalysisPipelineOverlay
+                state={pipelineState}
+                onCancel={() => {
+                  abortMapRef.current.get('pipeline')?.abort();
+                  abortMapRef.current.delete('pipeline');
+                  setPipelineState(null);
+                  taskTray.remove(taskId);
+                }}
+                onRetry={() => pipelineRetryRef.current?.()}
+                onMinimize={() => {
+                  onMinimizeChange(true);
+                  taskTray.minimize(taskId);
+                }}
+              />
+            )}
+          </AnimatePresence>
         </motion.div>
       )}
     </AnimatePresence>

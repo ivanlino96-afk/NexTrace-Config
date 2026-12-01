@@ -230,7 +230,11 @@ export default function IndividualRecordPullWizardModal({ stationOp, stationId, 
 
   const sqlPreview = React.useMemo(() => {
     const parts: string[] = [];
+    const jobGroupRef = status === 'dedicated_needs_job' ? (currentGroup?.ID ?? '<group ID>') : '<new group ID>';
     if (status === 'new' || status === 'shared') {
+      if (status === 'shared' && currentGroup) {
+        parts.push(`-- 0) Already done: station removed from shared group ${currentGroup.Description} (ID ${currentGroup.ID})`);
+      }
       const desc = groupDescription.replace(/'/g, "''");
       parts.push(`-- 1) Create dedicated group
 INSERT INTO [NexTrace].[dbo].[RecordPullGroups]
@@ -247,9 +251,9 @@ INSERT INTO [NexTrace].[dbo].[RecordPullStations]
 VALUES
     (<new group ID>, '${stationId}', 1);`);
     }
-    parts.push(`-- 3) Create SQL Agent job\n${buildJobSqlPreview(jobName, createdGroupId ?? currentGroup?.ID ?? '<group ID>', form.scheduleInterval, form.scheduleStartTime, form.jobEnabled)}`);
+    parts.push(`-- 3) Create SQL Agent job\n${buildJobSqlPreview(jobName, jobGroupRef, form.scheduleInterval, form.scheduleStartTime, form.jobEnabled)}`);
     return parts.join('\n\n');
-  }, [status, groupDescription, form, stationId, jobName, createdGroupId, currentGroup]);
+  }, [status, groupDescription, form, stationId, jobName, currentGroup]);
 
   async function runExecution() {
     setPhase('executing');

@@ -26,3 +26,5 @@ export const msalConfig: Configuration = {
 };
 
 export const loginRequest = { scopes: [API_SCOPE] };
+
+export const graphPhotoRequest = { scopes: ['User.Read'] };

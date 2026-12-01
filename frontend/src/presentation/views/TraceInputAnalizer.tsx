@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -28,15 +28,25 @@ import {
   FileText,
   ChevronUp,
   BarChart3,
+  ShieldCheck,
+  GripVertical,
+  Trash2,
+  Pencil,
+  Presentation,
 } from 'lucide-react';
 import { LineCell, LineGroup, AssemblyDef, LineOperation, NHCPlant } from '../../domain/entities';
 import { useDatabase } from '../context/DatabaseContext';
 import { validateExcelSchema, validateCsvSchema, SchemaValidationResult } from '../../data/helpers/excelHelper';
 import SqlPreviewEditor from '../components/SqlPreviewEditor';
-import TabSelector from '../components/TabSelector';
-import CreateProjectModal, { NHCProject, Finding, FindingStatus, FindingSeverity, FindingCategory } from '../components/CreateProjectModal';
+import CreateProjectModal, { NHCProject, TimePlanActivity, Finding, FindingStatus, FindingSeverity, FindingCategory } from '../components/CreateProjectModal';
 import ProjectCard, { PROJECT_GRID_COLS } from '../components/ProjectCard';
 import ProjectDetailModal from '../components/ProjectDetailModal';
+import ReportSettingsModal from '../components/ReportSettingsModal';
+import OwnerPicker, { Avatar as OwnerAvatar, TEAM_MEMBERS } from '../components/OwnerPicker';
+import MachinesByCellModal from '../components/MachinesByCellModal';
+import Plt68MachinesByAreaModal from '../components/Plt68MachinesByAreaModal';
+import { exportReportToPptx, ReportPptxExportInput, PptxTimelineData, PptxStatusKey } from '../viewmodels/reportPptxExport';
+import { getStationsByErrorForDbUseCase, getMappingAuditStateUseCase } from '../../di';
 
 interface ParsedStation {
   opNumber: number;
@@ -64,6 +74,59 @@ const getOpDetails = (str: string): { baseOp: number; suffix: string } => {
   }
   return { baseOp: 1600, suffix: '' };
 };
+
+// Business-day helpers for the Time Plan Gantt — weekends never appear as columns.
+function isWeekend(d: Date): boolean {
+  const day = d.getDay();
+  return day === 0 || day === 6;
+}
+function addBusinessDays(start: Date, n: number): Date {
+  const d = new Date(start);
+  while (isWeekend(d)) d.setDate(d.getDate() + 1);
+  let count = 0;
+  while (count < n) {
+    d.setDate(d.getDate() + 1);
+    if (!isWeekend(d)) count++;
+  }
+  return d;
+}
+// Inverse of addBusinessDays — how many business days from `start` (weekend-adjusted
+// the same way) is `end`. Negative/same-day inputs come back as 0, never negative.
+function businessDaysBetween(start: Date, end: Date): number {
+  const d = new Date(start);
+  while (isWeekend(d)) d.setDate(d.getDate() + 1);
+  let count = 0;
+  while (d < end) {
+    d.setDate(d.getDate() + 1);
+    if (!isWeekend(d)) count++;
+  }
+  return count;
+}
+// `<input type="date">` wants a local calendar date, not UTC — toISOString() can land
+// on the wrong day depending on the viewer's timezone offset.
+function toLocalISODate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+// A project's own Time Plan activities, or — until it has any — the built-in
+// defaults seeded from Configure Time Plan's uniform per-activity durations.
+function defaultTimePlanActivities(cfg: { errorFreeDays: number; appConfigOffsetDays: number; appConfigDays: number }): TimePlanActivity[] {
+  return [
+    { id: 'error-free', name: 'Error-free transactions in NexTrace', startDay: 0, durationDays: cfg.errorFreeDays, isErrorFree: true },
+    { id: 'app-config', name: 'NexTrace app configuration', startDay: cfg.appConfigOffsetDays, durationDays: cfg.appConfigDays },
+  ];
+}
+
+// "Continuous load active" is a real, editable/reorderable activity like any other —
+// just never removable — so every line always has one even if it predates this field,
+// or a saved custom list never included it.
+function withContinuousActivity(activities: TimePlanActivity[], lineDays: number): TimePlanActivity[] {
+  if (activities.some(a => a.isContinuous)) return activities;
+  return [...activities, { id: 'continuous-load', name: 'Continuous load active', startDay: 0, durationDays: lineDays, isContinuous: true }];
+}
 
 interface TraceInputAnalizerProps {
   cells: LineCell[];
@@ -99,16 +162,86 @@ export default function TraceInputAnalizer({
   const operations = context?.operations || propsOperations;
   const refreshData = context?.refreshData || propsRefreshData;
   const targetDb = context?.targetDb || dbName || 'NexTrace_CD6';
+  // Report must stay queryable across every line's own db regardless of which one is
+  // globally active — used so a project's targetDb can be picked/fixed independently.
+  const availableDatabases = (context?.dbConfig?.availableDatabases || '')
+    .split(',')
+    .map(db => db.trim())
+    .filter(db => db !== '' && db.toLowerCase().startsWith('nextrace'));
+
+  // ── Active plant (top-level facility switcher) ──────────────────────────
+  // null = the original, un-suffixed storage keys below — kept exactly as they
+  // were so every Report screen built before this switcher existed (Ford/BMW/GM
+  // lines and all) keeps loading under "Planta 1" with zero migration. Any other
+  // value suffixes every Report storage key so a plant's lines, projects, exec
+  // report, etc. live in their own fully separate namespace.
+  const ACTIVE_PLANT_KEY = 'nhc_active_plant_id';
+  const [activePlantId, setActivePlantIdRaw] = useState<string | null>(() => {
+    try { return localStorage.getItem(ACTIVE_PLANT_KEY); } catch { return null; }
+  });
+  const keyFor = (base: string) => activePlantId ? `${base}__${activePlantId}` : base;
+  const setActivePlantId = (id: string | null) => {
+    setActivePlantIdRaw(id);
+    try {
+      if (id) localStorage.setItem(ACTIVE_PLANT_KEY, id);
+      else localStorage.removeItem(ACTIVE_PLANT_KEY);
+    } catch { /* ignore */ }
+  };
+
+  // P68's dbs exist but have no lines/stations mapped yet — seed its Time Plan from
+  // the schedule the user shared (Ford/BMW/GM/Stellantis, 3 weeks each in series,
+  // starting Mon Dec 21, 2026 right after P61) so it shows up the first time P68 is
+  // opened, instead of making the user re-type 4 lines × 5 activities by hand.
+  const P68_PLANT_ID = 'planta-68';
+  const P68_LABELS = ['Ford', 'BMW', 'GM', 'Stellantis'];
+  const buildP68TimePlanActivities = (): TimePlanActivity[] => [
+    { id: 'p68-plant-prep', name: 'Phases 0-2: Plant prep & validation', startDay: 0, durationDays: 5 },
+    { id: 'p68-genealogy', name: 'Phase 3: Genealogy configuration', startDay: 3, durationDays: 5 },
+    { id: 'p68-data-mapping', name: 'Phase 4: Data transaction & header mapping', startDay: 6, durationDays: 5 },
+    { id: 'p68-error-free', name: 'Error-free transactions in NexTrace', startDay: 8, durationDays: 5, isErrorFree: true },
+    { id: 'p68-app-config', name: 'NexTrace app configuration', startDay: 11, durationDays: 2 },
+  ];
+  const buildP68Projects = (): NHCProject[] => {
+    const lines: { area: string; planStartDate: string }[] = [
+      { area: 'Ford', planStartDate: '2026-12-21' },
+      { area: 'BMW', planStartDate: '2027-01-11' },
+      { area: 'GM', planStartDate: '2027-02-01' },
+      { area: 'Stellantis', planStartDate: '2027-02-22' },
+    ];
+    const now = new Date().toISOString();
+    return lines.map(l => ({
+      id: crypto.randomUUID(),
+      name: `${l.area} — P68`,
+      area: l.area,
+      createdAt: now,
+      updatedAt: now,
+      // Placeholder — db not configured/mapped yet, so manualMachines below skips the
+      // live fetch entirely; set the real db name here once it's ready to query.
+      targetDb: 'NexTrace_P68',
+      totalMachines: 0,
+      registeredMachines: 0,
+      coveragePercent: 0,
+      missingMachines: 0,
+      phases: { phase0: 0, phase1: 0, phase2: 0, phase3: 0, phase4: 0, phase5: 0 },
+      implementationPercent: 0,
+      manualMachines: { enabled: true, total: 0, mapped: 0 },
+      planStartDate: l.planStartDate,
+      planWeeks: 3,
+      timePlanActivities: buildP68TimePlanActivities(),
+    }));
+  };
 
   const PROJECTS_KEY = 'nhc_roadmap_projects';
-  const [projects, setProjects] = useState<NHCProject[]>(() => {
+  const loadProjects = (key: string): NHCProject[] => {
     try {
-      const stored = localStorage.getItem(PROJECTS_KEY);
+      const stored = localStorage.getItem(key);
       if (!stored) return [];
       const parsed = JSON.parse(stored) as NHCProject[];
       return parsed.map(p => {
-        let phases = p.phases ?? { phase1: 0, phase2: 0, phase3: p.coveragePercent, phase4: 0, phase5: 0 };
+        let phases = p.phases ?? { phase0: 100, phase1: 0, phase2: 0, phase3: p.coveragePercent, phase4: 0, phase5: 0 };
         if (!('phase5' in phases)) phases = { ...phases, phase5: 0 };
+        // Plant Preparation (phase0) added later — existing projects default to already done.
+        if (!('phase0' in phases)) phases = { ...phases, phase0: 100 };
         // Migrate old format where phase4 held the auto value instead of phase3
         if (phases.phase3 === 0 && phases.phase4 === p.coveragePercent) {
           phases = { ...phases, phase3: phases.phase4, phase4: 0 };
@@ -118,69 +251,146 @@ export default function TraceInputAnalizer({
           phases = { ...phases, phase1: 100, phase2: 100 };
         }
         const implementationPercent = Math.round(
-          (phases.phase1 + phases.phase2 + phases.phase3 + phases.phase4 + phases.phase5) / 5
+          (phases.phase0 + phases.phase1 + phases.phase2 + phases.phase3 + phases.phase4 + phases.phase5) / 6
         );
         return { ...p, phases, implementationPercent };
       });
     } catch { return []; }
-  });
+  };
+  const loadProjectsForActivePlant = (): NHCProject[] => {
+    const existing = loadProjects(keyFor(PROJECTS_KEY));
+    if (existing.length === 0 && activePlantId === P68_PLANT_ID) {
+      const seeded = buildP68Projects();
+      localStorage.setItem(keyFor(PROJECTS_KEY), JSON.stringify(seeded));
+      return seeded;
+    }
+    return existing;
+  };
+  const [projects, setProjects] = useState<NHCProject[]>(() => loadProjectsForActivePlant());
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [reportSettingsOpen, setReportSettingsOpen] = useState(false);
   const [selectedProject, setSelectedProject] = useState<NHCProject | null>(null);
 
   const handleSaveProject = (p: NHCProject) => {
-    const next = [p, ...projects];
+    const next = [{ ...p, updatedAt: p.createdAt }, ...projects];
     setProjects(next);
-    localStorage.setItem(PROJECTS_KEY, JSON.stringify(next));
+    localStorage.setItem(keyFor(PROJECTS_KEY), JSON.stringify(next));
   };
 
   const handleDeleteProject = (id: string) => {
     const next = projects.filter(p => p.id !== id);
     setProjects(next);
-    localStorage.setItem(PROJECTS_KEY, JSON.stringify(next));
+    localStorage.setItem(keyFor(PROJECTS_KEY), JSON.stringify(next));
   };
 
   const handleUpdateProject = (updated: NHCProject) => {
-    const next = projects.map(p => p.id === updated.id ? updated : p);
+    const stamped = { ...updated, updatedAt: new Date().toISOString() };
+    const next = projects.map(p => p.id === stamped.id ? stamped : p);
     setProjects(next);
-    localStorage.setItem(PROJECTS_KEY, JSON.stringify(next));
+    localStorage.setItem(keyFor(PROJECTS_KEY), JSON.stringify(next));
   };
 
+  // Auto-calc "Information Mapping" (phase4) for every project from its own db's Mapping
+  // Audit, and persist it so the project list reflects new checkboxes right away — without
+  // needing to open each project's detail modal. Keyed by id+targetDb only (not phases), so
+  // this doesn't refire when it writes back the computed value.
+  const projectSignature = projects.map(p => `${p.id}:${p.targetDb}:${p.manualMachines?.enabled ? `m${p.manualMachines.total}-${p.manualMachines.mapped}` : ''}`).join('|');
+  // Mapped/total counts per project's own db (raw, pre-rounding) — feeds the Progress by
+  // Label cards and the project-list summary strip so they show real Mapping Audit counts
+  // instead of re-deriving them from the already-rounded phase4 percent.
+  const [mappingCounts, setMappingCounts] = useState<Record<string, { mapped: number; total: number; withError: number }>>({});
+  // Surfaced instead of swallowed so a broken fetch (wrong targetDb, unreachable sibling db,
+  // auth issue) shows up next to the numbers instead of just leaving them blank with no clue.
+  const [mappingErrors, setMappingErrors] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!projects.length) return;
+    let cancelled = false;
+    (async () => {
+      const pctById = new Map<string, number>();
+      const countsById = new Map<string, { mapped: number; total: number; withError: number }>();
+      const errorsById = new Map<string, string>();
+      await Promise.all(projects.map(async (project) => {
+        // Manual override (Report Settings): no live db for this line yet — skip the
+        // network fetch entirely and feed the typed-in numbers through the same path.
+        if (project.manualMachines?.enabled) {
+          const { total, mapped } = project.manualMachines;
+          pctById.set(project.id, total > 0 ? Math.round((mapped / total) * 100) : 0);
+          countsById.set(project.id, { mapped, total, withError: 0 });
+          return;
+        }
+        try {
+          const [state, stationsForDb] = await Promise.all([
+            getMappingAuditStateUseCase.execute(project.targetDb),
+            getStationsByErrorForDbUseCase.execute(project.targetDb),
+          ]);
+          const mappedSet = new Set(state.mappedStationKeys);
+          const total = stationsForDb.length;
+          const mapped = stationsForDb.filter(s => mappedSet.has(`${s.StationOP}_${s.StationID}`)).length;
+          const withError = stationsForDb.filter(s => s.With_Error > 0).length;
+          pctById.set(project.id, total > 0 ? Math.round((mapped / total) * 100) : 0);
+          countsById.set(project.id, { mapped, total, withError });
+        } catch (e) {
+          errorsById.set(project.id, e instanceof Error ? e.message : 'Mapping Audit fetch failed');
+        }
+      }));
+      if (cancelled) return;
+      setMappingCounts(prev => countsById.size > 0 ? { ...prev, ...Object.fromEntries(countsById) } : prev);
+      setMappingErrors(Object.fromEntries(errorsById));
+      if (pctById.size === 0) return;
+      setProjects(prev => {
+        let changed = false;
+        const next = prev.map(p => {
+          const pct = pctById.get(p.id);
+          if (pct === undefined || p.phases.phase4 === pct) return p;
+          changed = true;
+          const nextPhases = { ...p.phases, phase0: p.phases.phase0 ?? 100, phase4: pct };
+          if (nextPhases.phase3 >= 10) { nextPhases.phase1 = 100; nextPhases.phase2 = 100; }
+          const implementationPercent = Math.round(
+            (nextPhases.phase0 + nextPhases.phase1 + nextPhases.phase2 + nextPhases.phase3 + nextPhases.phase4 + nextPhases.phase5) / 6
+          );
+          return { ...p, phases: nextPhases, implementationPercent };
+        });
+        if (changed) localStorage.setItem(keyFor(PROJECTS_KEY), JSON.stringify(next));
+        return changed ? next : prev;
+      });
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectSignature]);
+
+  // The plant list itself is NOT plant-scoped — it's the thing you switch between,
+  // so it always lives at this one fixed key regardless of activePlantId.
   const PLANTS_KEY = 'nhc_roadmap_plants';
+  const DEFAULT_PLANT_NAME = 'P61';
   const [plants, setPlants] = useState<NHCPlant[]>(() => {
     try {
       const stored = localStorage.getItem(PLANTS_KEY);
-      if (!stored) {
-        // Migrate old area labels to empty plants (name only, no description/machines)
-        const oldLabels = localStorage.getItem('nhc_area_labels');
-        if (oldLabels) {
-          const labels: string[] = JSON.parse(oldLabels);
-          return labels.map(name => ({
-            id: crypto.randomUUID(),
-            name,
-            description: '',
-            totalMachines: 0,
-            createdAt: new Date().toISOString(),
-          }));
-        }
-        return [];
+      let list: NHCPlant[] = stored ? JSON.parse(stored) : [];
+      // Rename from the earlier default name if that's what got persisted before.
+      list = list.map(p => p.name === 'Planta 6.8' ? { ...p, name: 'P68' } : p);
+      // Seed "P68" once — its dbs exist but have no stations/lines mapped yet,
+      // so its Report starts out mostly empty until projects are added under it.
+      if (!list.some(p => p.name === 'P68')) {
+        list = [...list, { id: P68_PLANT_ID, name: 'P68', description: '', totalMachines: 0, createdAt: new Date().toISOString() }];
       }
-      return JSON.parse(stored) as NHCPlant[];
+      localStorage.setItem(PLANTS_KEY, JSON.stringify(list));
+      return list;
     } catch { return []; }
   });
   const [createPlantOpen, setCreatePlantOpen] = useState(false);
-  const [selectedPlantId, setSelectedPlantId] = useState<string | null>(null);
 
   const handleCreatePlant = (plant: NHCPlant) => {
     const next = [...plants, plant];
     setPlants(next);
     localStorage.setItem(PLANTS_KEY, JSON.stringify(next));
+    setActivePlantId(plant.id);
   };
 
   const handleDeletePlant = (id: string) => {
     const next = plants.filter(p => p.id !== id);
     setPlants(next);
     localStorage.setItem(PLANTS_KEY, JSON.stringify(next));
-    if (selectedPlantId === id) setSelectedPlantId(null);
+    if (activePlantId === id) setActivePlantId(null);
   };
 
   const handleUpdatePlant = (updated: NHCPlant) => {
@@ -190,21 +400,243 @@ export default function TraceInputAnalizer({
   };
 
   const LABELS_KEY = 'nhc_area_labels';
-  const [areaLabels, setAreaLabels] = useState<string[]>(() => {
+  const loadLabels = (key: string): string[] => {
     try {
-      const stored = localStorage.getItem(LABELS_KEY);
+      const stored = localStorage.getItem(key);
       return stored ? JSON.parse(stored) : [];
     } catch { return []; }
-  });
+  };
+  const loadLabelsForActivePlant = (): string[] => {
+    const existing = loadLabels(keyFor(LABELS_KEY));
+    if (existing.length === 0 && activePlantId === P68_PLANT_ID) {
+      localStorage.setItem(keyFor(LABELS_KEY), JSON.stringify(P68_LABELS));
+      return P68_LABELS;
+    }
+    return existing;
+  };
+  const [areaLabels, setAreaLabels] = useState<string[]>(() => loadLabelsForActivePlant());
   const [showLabelInput, setShowLabelInput] = useState(false);
   const [newLabelValue, setNewLabelValue] = useState('');
+  const [selectedLabelFilter, setSelectedLabelFilter] = useState<string | null>(null);
+  // null = "All" (averaged across every registered line) — a deliberate, stable choice,
+  // not just the absence of one. Only recover when the currently selected label was
+  // itself deleted; never force a real line back onto someone who picked "All".
+  useEffect(() => {
+    if (selectedLabelFilter !== null && !areaLabels.includes(selectedLabelFilter)) {
+      setSelectedLabelFilter(areaLabels[0] ?? null);
+    }
+  }, [areaLabels, selectedLabelFilter]);
+
+
+  const EXEC_REPORT_KEY = 'nhc_exec_report';
+  const ALL_LABEL_KEY = 'All';
+  interface ExecActivityItem {
+    id: string;
+    text: string;
+    owner: string;
+  }
+  interface ExecReportState {
+    statusByLabel: Record<string, 'ok' | 'contained' | 'warning' | 'risk'>;
+    statusUpdatedAt?: Record<string, string>;
+    decisions: string[];
+    risks: string[];
+    todayItems: ExecActivityItem[];
+    completedItems: ExecActivityItem[];
+  }
+  const VALID_EXEC_STATUSES: ExecReportState['statusByLabel'][string][] = ['ok', 'contained', 'warning', 'risk'];
+  const loadExecReport = (key: string): ExecReportState => {
+    const fallback: ExecReportState = { statusByLabel: {}, statusUpdatedAt: {}, decisions: [], risks: [], todayItems: [], completedItems: [] };
+    try {
+      const stored = localStorage.getItem(key);
+      if (stored) {
+        const parsed = { ...fallback, ...JSON.parse(stored) };
+        // Older sessions persisted a single global `status` string instead of
+        // `statusByLabel` — migrate it into the "All" slot rather than lose/crash on it.
+        if (typeof (parsed as any).status === 'string' && VALID_EXEC_STATUSES.includes((parsed as any).status)) {
+          parsed.statusByLabel = { ...parsed.statusByLabel, [ALL_LABEL_KEY]: (parsed as any).status };
+        }
+        delete (parsed as any).status;
+        if (typeof parsed.statusByLabel !== 'object' || parsed.statusByLabel === null) parsed.statusByLabel = {};
+        return parsed;
+      }
+    } catch { /* fall through to default */ }
+    return fallback;
+  };
+  const [execReport, setExecReport] = useState<ExecReportState>(() => loadExecReport(keyFor(EXEC_REPORT_KEY)));
+  const persistExecReport = (next: ExecReportState) => {
+    setExecReport(next);
+    localStorage.setItem(keyFor(EXEC_REPORT_KEY), JSON.stringify(next));
+  };
+
+  // Per-activity durations applied uniformly to every line's Time Plan bars —
+  // set once in Configure Time Plan rather than per project.
+  const TIME_PLAN_CONFIG_KEY = 'nhc_timeplan_config';
+  interface TimePlanConfig {
+    errorFreeDays: number;
+    appConfigOffsetDays: number;
+    appConfigDays: number;
+  }
+  const DEFAULT_TIME_PLAN_CONFIG: TimePlanConfig = { errorFreeDays: 3, appConfigOffsetDays: 1, appConfigDays: 2 };
+  const loadTimePlanConfig = (key: string): TimePlanConfig => {
+    try {
+      const stored = localStorage.getItem(key);
+      if (stored) return { ...DEFAULT_TIME_PLAN_CONFIG, ...JSON.parse(stored) };
+    } catch { /* fall through to default */ }
+    return DEFAULT_TIME_PLAN_CONFIG;
+  };
+  const [timePlanConfig, setTimePlanConfig] = useState<TimePlanConfig>(() => loadTimePlanConfig(keyFor(TIME_PLAN_CONFIG_KEY)));
+  const persistTimePlanConfig = (next: TimePlanConfig) => {
+    setTimePlanConfig(next);
+    localStorage.setItem(keyFor(TIME_PLAN_CONFIG_KEY), JSON.stringify(next));
+  };
+  const [timePlanConfigOpen, setTimePlanConfigOpen] = useState(false);
+
+  // Line order in the Time Plan — drag-reorderable, independent of any project's
+  // own planStartDate. Only the first line in this order anchors the real calendar;
+  // every other line just follows it sequentially.
+  const LINE_ORDER_KEY = 'nhc_timeplan_line_order';
+  const loadLineOrder = (key: string): string[] => {
+    try {
+      const stored = localStorage.getItem(key);
+      if (stored) return JSON.parse(stored);
+    } catch { /* fall through to default */ }
+    return [];
+  };
+  const loadLineOrderForActivePlant = (): string[] => {
+    const existing = loadLineOrder(keyFor(LINE_ORDER_KEY));
+    if (existing.length === 0 && activePlantId === P68_PLANT_ID) {
+      localStorage.setItem(keyFor(LINE_ORDER_KEY), JSON.stringify(P68_LABELS));
+      return P68_LABELS;
+    }
+    return existing;
+  };
+  const [lineOrder, setLineOrder] = useState<string[]>(() => loadLineOrderForActivePlant());
+  const persistLineOrder = (next: string[]) => {
+    setLineOrder(next);
+    localStorage.setItem(keyFor(LINE_ORDER_KEY), JSON.stringify(next));
+  };
+  const [draggedLine, setDraggedLine] = useState<string | null>(null);
+
+  // The activities actually shown for a line: its own saved list (or the built-in
+  // defaults) PLUS the always-present "Continuous load active" row. Any mutation that
+  // targets an activity by id — including the auto-injected continuous one, which
+  // isn't in `project.timePlanActivities` until touched — must start from this, not
+  // the raw saved list, or editing/dragging the continuous row would silently no-op.
+  const getEffectiveActivities = (project: NHCProject): TimePlanActivity[] => {
+    const base = project.timePlanActivities && project.timePlanActivities.length > 0
+      ? project.timePlanActivities
+      : defaultTimePlanActivities(timePlanConfig);
+    const lineDays = Math.max(1, (project.planWeeks ?? 1) * 5);
+    return withContinuousActivity(base, lineDays);
+  };
+
+  // Drag-reorder the activity rows within one line — same idea as reordering lines,
+  // just scoped to one project's own activities list.
+  const [draggedActivity, setDraggedActivity] = useState<{ projectId: string; activityId: string } | null>(null);
+  const reorderActivity = (projectId: string, draggedId: string, targetId: string) => {
+    if (draggedId === targetId) return;
+    const project = projects.find(p => p.id === projectId);
+    if (!project) return;
+    const current = getEffectiveActivities(project);
+    const withoutDragged = current.filter(a => a.id !== draggedId);
+    const dragged = current.find(a => a.id === draggedId);
+    if (!dragged) return;
+    const targetIdx = withoutDragged.findIndex(a => a.id === targetId);
+    withoutDragged.splice(targetIdx, 0, dragged);
+    handleUpdateProject({ ...project, timePlanActivities: withoutDragged });
+  };
+
+  // Drag a bar horizontally along the Gantt to move it to a different date — separate
+  // from `draggedActivity` above (that one reorders the list top-to-bottom; this one
+  // repositions a single bar's own start day left/right on the timeline). grabOffsetDays
+  // is how many days into the bar the user actually grabbed, so the grabbed point stays
+  // under the cursor instead of always snapping the bar's left edge to the drop point.
+  const [draggedBar, setDraggedBar] = useState<{ projectId: string; activityId: string; grabOffsetDays: number } | null>(null);
+  const moveActivityToDay = (projectId: string, activityId: string, newStartDay: number) => {
+    const project = projects.find(p => p.id === projectId);
+    if (!project) return;
+    const current = getEffectiveActivities(project);
+    const activity = current.find(a => a.id === activityId);
+    if (!activity) return;
+    // No upper bound — an activity is free to move past its line's nominal planWeeks
+    // block (ganttData's day axis stretches to fit); only floored at 0.
+    const clampedStart = Math.max(0, newStartDay);
+    if (clampedStart === activity.startDay) return;
+    const next = current.map(a => a.id === activityId ? { ...a, startDay: clampedStart } : a);
+    handleUpdateProject({ ...project, timePlanActivities: next });
+  };
+
+  // Add/edit/remove one Time Plan activity for a given project.
+  const [activityEditModal, setActivityEditModal] = useState<{ projectId: string; activityId: string | null; name: string; startDay: number; durationDays: number; isContinuous?: boolean } | null>(null);
+  const saveActivityEditModal = () => {
+    if (!activityEditModal || !activityEditModal.name.trim()) { setActivityEditModal(null); return; }
+    const { projectId, activityId, name, startDay, durationDays } = activityEditModal;
+    const project = projects.find(p => p.id === projectId);
+    if (!project) { setActivityEditModal(null); return; }
+    const current = getEffectiveActivities(project);
+    const next = activityId
+      ? current.map(a => a.id === activityId ? { ...a, name, startDay, durationDays } : a)
+      : [...current, { id: crypto.randomUUID(), name, startDay, durationDays }];
+    handleUpdateProject({ ...project, timePlanActivities: next });
+    setActivityEditModal(null);
+  };
+  const deleteActivityEditModal = () => {
+    if (!activityEditModal || !activityEditModal.activityId) { setActivityEditModal(null); return; }
+    const project = projects.find(p => p.id === activityEditModal.projectId);
+    if (!project) { setActivityEditModal(null); return; }
+    const current = project.timePlanActivities && project.timePlanActivities.length > 0
+      ? project.timePlanActivities
+      : defaultTimePlanActivities(timePlanConfig);
+    handleUpdateProject({ ...project, timePlanActivities: current.filter(a => a.id !== activityEditModal.activityId) });
+    setActivityEditModal(null);
+  };
+  const [startDatePopupOpen, setStartDatePopupOpen] = useState(false);
+  const [statusEditOpen, setStatusEditOpen] = useState(false);
+  const [machinesModalOpen, setMachinesModalOpen] = useState(false);
+  const [plt68MachinesModalOpen, setPlt68MachinesModalOpen] = useState(false);
+
+  // Add/edit popup for Working Today / Completed bullets — itemId null means "new".
+  const [activityModal, setActivityModal] = useState<{ key: 'todayItems' | 'completedItems'; itemId: string | null; owner: string; text: string } | null>(null);
+  const saveActivityModal = () => {
+    if (!activityModal || !activityModal.text.trim()) { setActivityModal(null); return; }
+    const { key, itemId, owner, text } = activityModal;
+    const current = execReport[key];
+    const next = itemId
+      ? current.map(it => it.id === itemId ? { ...it, owner, text } : it)
+      : [...current, { id: crypto.randomUUID(), owner, text }];
+    persistExecReport({ ...execReport, [key]: next });
+    setActivityModal(null);
+  };
+  const deleteActivityModal = () => {
+    if (!activityModal || !activityModal.itemId) { setActivityModal(null); return; }
+    persistExecReport({ ...execReport, [activityModal.key]: execReport[activityModal.key].filter(it => it.id !== activityModal.itemId) });
+    setActivityModal(null);
+  };
+
+  // Same add/edit-via-popup pattern for the plain text lists: Decisions Needed and Risks.
+  const [textItemModal, setTextItemModal] = useState<{ kind: 'decision' | 'risk'; index: number | null; text: string } | null>(null);
+  const saveTextItemModal = () => {
+    if (!textItemModal || !textItemModal.text.trim()) { setTextItemModal(null); return; }
+    const { kind, index, text } = textItemModal;
+    const field = kind === 'decision' ? 'decisions' : 'risks';
+    const current = execReport[field];
+    const next = index !== null ? current.map((t, i) => i === index ? text : t) : [...current, text];
+    persistExecReport({ ...execReport, [field]: next });
+    setTextItemModal(null);
+  };
+  const deleteTextItemModal = () => {
+    if (!textItemModal || textItemModal.index === null) { setTextItemModal(null); return; }
+    const field = textItemModal.kind === 'decision' ? 'decisions' : 'risks';
+    persistExecReport({ ...execReport, [field]: execReport[field].filter((_, i) => i !== textItemModal.index) });
+    setTextItemModal(null);
+  };
 
   const handleAddLabel = () => {
     const v = newLabelValue.trim();
     if (!v || areaLabels.includes(v)) return;
     const next = [...areaLabels, v];
     setAreaLabels(next);
-    localStorage.setItem(LABELS_KEY, JSON.stringify(next));
+    localStorage.setItem(keyFor(LABELS_KEY), JSON.stringify(next));
     setNewLabelValue('');
     setShowLabelInput(false);
   };
@@ -212,8 +644,42 @@ export default function TraceInputAnalizer({
   const handleDeleteLabel = (label: string) => {
     const next = areaLabels.filter(l => l !== label);
     setAreaLabels(next);
-    localStorage.setItem(LABELS_KEY, JSON.stringify(next));
+    localStorage.setItem(keyFor(LABELS_KEY), JSON.stringify(next));
+    if (selectedLabelFilter === label) setSelectedLabelFilter(null);
   };
+
+  // Switching plants swaps the whole Report screen's data out from under it — reload
+  // every plant-scoped slice from the new plant's own storage keys and close any modal
+  // that might still be pointing at the previous plant's project/line. Skipped on the
+  // very first render since the useState initializers above already loaded the right
+  // plant's data for it.
+  const isFirstPlantRender = useRef(true);
+  useEffect(() => {
+    if (isFirstPlantRender.current) { isFirstPlantRender.current = false; return; }
+    setProjects(loadProjectsForActivePlant());
+    setAreaLabels(loadLabelsForActivePlant());
+    setExecReport(loadExecReport(keyFor(EXEC_REPORT_KEY)));
+    setTimePlanConfig(loadTimePlanConfig(keyFor(TIME_PLAN_CONFIG_KEY)));
+    setLineOrder(loadLineOrderForActivePlant());
+    setMappingCounts({});
+    setMappingErrors({});
+    setSelectedLabelFilter(null);
+    setSelectedProject(null);
+    setCreateProjectOpen(false);
+    setReportSettingsOpen(false);
+    setMachinesModalOpen(false);
+    setPlt68MachinesModalOpen(false);
+    setStartDatePopupOpen(false);
+    setStatusEditOpen(false);
+    setTimePlanConfigOpen(false);
+    setActivityEditModal(null);
+    setTextItemModal(null);
+    setActivityModal(null);
+    setDraggedLine(null);
+    setDraggedActivity(null);
+    setShowLabelInput(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePlantId]);
 
   const plantStats = useMemo(() => {
     const map: Record<string, { count: number; totalImpl: number; totalCoverage: number; roadmapMachines: number; configuredMachines: number }> = {};
@@ -231,19 +697,307 @@ export default function TraceInputAnalizer({
   }, [projects]);
 
   const labelStats = useMemo(() => {
-    const map: Record<string, { count: number; totalImpl: number; totalMachines: number; configuredMachines: number; completed: number }> = {};
+    const map: Record<string, { count: number; totalImpl: number; totalMachines: number; configuredMachines: number; completed: number; mappingMapped: number; mappingTotal: number; mappingWithError: number; mappingErrors: { project: string; targetDb: string; message: string }[] }> = {};
+    const seenDbByLabel: Record<string, Set<string>> = {};
     projects.forEach(p => {
       const key = p.area?.trim() || '';
       if (!key) return;
-      if (!map[key]) map[key] = { count: 0, totalImpl: 0, totalMachines: 0, configuredMachines: 0, completed: 0 };
+      if (!map[key]) map[key] = { count: 0, totalImpl: 0, totalMachines: 0, configuredMachines: 0, completed: 0, mappingMapped: 0, mappingTotal: 0, mappingWithError: 0, mappingErrors: [] };
       map[key].count++;
       map[key].totalImpl += p.implementationPercent ?? 0;
       map[key].totalMachines += p.totalMachines;
       map[key].configuredMachines += Math.round((p.phases?.phase3 ?? 0) / 100 * p.totalMachines);
       if ((p.implementationPercent ?? 0) === 100) map[key].completed++;
+      const err = mappingErrors[p.id];
+      if (err) map[key].mappingErrors.push({ project: p.name, targetDb: p.targetDb, message: err });
+      // Dedup by targetDb: projects sharing a db would otherwise double-count its stations.
+      // A manual-override project has no real shared db, so it dedups by its own id instead.
+      const dedupKey = p.manualMachines?.enabled ? `manual:${p.id}` : p.targetDb;
+      if (!seenDbByLabel[key]) seenDbByLabel[key] = new Set();
+      if (!seenDbByLabel[key].has(dedupKey)) {
+        seenDbByLabel[key].add(dedupKey);
+        const mc = mappingCounts[p.id];
+        if (mc) { map[key].mappingMapped += mc.mapped; map[key].mappingTotal += mc.total; map[key].mappingWithError += mc.withError; }
+      }
     });
     return map;
-  }, [projects]);
+  }, [projects, mappingCounts, mappingErrors]);
+
+  // PPTX export — same 6 phases/colors as ProjectDetailModal's PHASES and the same
+  // ok/contained/warning/risk status palette the Project Status card uses on screen, kept
+  // as small local copies here since neither is exported from those files.
+  const PPTX_PHASE_META: { key: keyof NHCProject['phases']; shortName: string; color: string }[] = [
+    { key: 'phase0', shortName: 'Plant Prep', color: '64748B' },
+    { key: 'phase1', shortName: 'Trace Input', color: '818CF8' },
+    { key: 'phase2', shortName: 'Validation', color: '22C55E' },
+    { key: 'phase3', shortName: 'Genealogy', color: '0090FF' },
+    { key: 'phase4', shortName: 'Mapping', color: 'F59E0B' },
+    { key: 'phase5', shortName: 'Data Pull', color: '10B981' },
+  ];
+  const PPTX_STATUS_RANK: Record<ExecReportState['statusByLabel'][string], number> = { ok: 0, contained: 1, warning: 2, risk: 3 };
+  // The deck shows only these 3 glossy status indicators (On Track / Delayed / Stop,
+  // user-supplied reference icons) everywhere a status appears — never the on-screen
+  // 4-state OK/Contained/Warning/Risk text/colors.
+  const PPTX_STATUS_KEY_MAP: Record<ExecReportState['statusByLabel'][string], PptxStatusKey> = {
+    ok: 'on-track',
+    contained: 'on-track',
+    warning: 'delayed',
+    risk: 'stop',
+  };
+  const [isExportingPptx, setIsExportingPptx] = useState(false);
+  // Mapping Audit counts are fetched per-project right after a plant switch (or on first
+  // load) and can take a few seconds per line's live db — exporting before they land was
+  // silently baking 0/0 "Machines Mapped" into the deck even though the on-screen cards
+  // looked right a moment later once the fetch resolved. Gate the button on it instead.
+  const mappingDataReady = useMemo(
+    () => projects.every(p => p.manualMachines?.enabled || mappingCounts[p.id] !== undefined || mappingErrors[p.id] !== undefined),
+    [projects, mappingCounts, mappingErrors],
+  );
+  // reportExportInput is declared further below (after `ganttData`), which it reads from
+  // to build the Timeline slide's real Gantt data — kept this far from its own consts only
+  // because of that dependency.
+  const handleExportPptx = async () => {
+    if (isExportingPptx) return;
+    setIsExportingPptx(true);
+    try {
+      await exportReportToPptx(reportExportInput);
+    } catch (e) {
+      console.error('PPTX export failed', e);
+    } finally {
+      setIsExportingPptx(false);
+    }
+  };
+
+  // Time Plan: each line is anchored to its OWN planStartDate — editable from any line's
+  // popup, independent of the others — not placed sequentially after the previous one in
+  // `lineOrder` (that still only controls display/row order). The shared axis's day 0 is
+  // the earliest of all of them; lines can legitimately overlap if their dates do. Each
+  // line's own activities (editable, addable, removable) size its block; "Continuous load"
+  // is a fixed trailing row, not part of the editable list.
+  const ganttData = useMemo(() => {
+    const withProject = areaLabels
+      .map(label => ({ label, project: projects.find(p => p.area?.trim() === label) }))
+      .filter((l): l is { label: string; project: NHCProject } => !!l.project);
+
+    const labelsWithProject = new Set(withProject.map(l => l.label));
+    const orderedLabels = [
+      ...lineOrder.filter(l => labelsWithProject.has(l)),
+      ...withProject.map(l => l.label).filter(l => !lineOrder.includes(l)),
+    ];
+    const byLabel = new Map<string, NHCProject>(withProject.map(l => [l.label, l.project]));
+
+    const lines = orderedLabels.map(label => {
+      const project = byLabel.get(label)!;
+      return {
+        label,
+        project,
+        days: Math.max(1, (project.planWeeks ?? 1) * 5),
+        ownStart: new Date(`${project.planStartDate || project.createdAt.slice(0, 10)}T00:00:00`),
+      };
+    });
+
+    if (lines.length === 0) {
+      return { totalDays: 0, weekGroups: [] as { label: string; span: number }[], dayLabels: [] as string[], lines: [] as any[], programStart: null as Date | null, programEnd: null as Date | null, firstProject: null as NHCProject | null };
+    }
+
+    const programStart = lines.reduce((min, l) => l.ownStart < min ? l.ownStart : min, lines[0].ownStart);
+    const placed = lines.map(l => ({ ...l, dayStart: businessDaysBetween(programStart, l.ownStart) }));
+
+    // Activities move completely freely now — including past their own line's nominal
+    // `days` (planWeeks) block — so the shared axis must stretch to wherever they actually
+    // land, not just to each line's planWeeks-derived length. First pass: resolve each
+    // line's raw activity list and how far its furthest activity actually reaches.
+    const rawPerLine = placed.map(l => {
+      const baseActivities = l.project.timePlanActivities && l.project.timePlanActivities.length > 0
+        ? l.project.timePlanActivities
+        : defaultTimePlanActivities(timePlanConfig);
+      const rawActivities = withContinuousActivity(baseActivities, l.days);
+      const maxActivityEnd = rawActivities.reduce((max, a) => Math.max(max, Math.max(0, a.startDay) + Math.max(1, a.durationDays)), 0);
+      return { ...l, rawActivities, lineSpan: Math.max(l.days, maxActivityEnd) };
+    });
+    const totalDays = Math.max(...rawPerLine.map(l => l.dayStart + l.lineSpan));
+    const programEnd = addBusinessDays(programStart, totalDays - 1);
+
+    const dayLabels = Array.from({ length: totalDays }, (_, i) =>
+      addBusinessDays(programStart, i).toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase()
+    );
+    const weekGroups: { label: string; span: number }[] = [];
+    for (let i = 0; i < totalDays; i += 5) {
+      weekGroups.push({ label: `WEEK ${weekGroups.length + 1}`, span: Math.min(5, totalDays - i) });
+    }
+
+    const ganttLines = rawPerLine.map((l) => {
+      const s = labelStats[l.label];
+      const errorFreePct = s && s.mappingTotal > 0 ? Math.round(((s.mappingTotal - s.mappingWithError) / s.mappingTotal) * 100) : 0;
+      // "Last" now means "reaches furthest right on the shared axis" (ties all count),
+      // not "last in display order" — a line's own dates (and how far its activities
+      // actually extend) decide this, not `lineOrder`.
+      const isLastLine = l.dayStart + l.lineSpan >= totalDays;
+      const activities = l.rawActivities.map(a => {
+        // No upper clamp — an activity can be dragged or dated past its own line's nominal
+        // block; only floored at 0 so it can never start before the line's own day 0.
+        const start = Math.max(0, a.startDay);
+        const span = Math.max(1, a.durationDays);
+        const amberDays = a.isErrorFree ? Math.round(span * errorFreePct / 100) : 0;
+        const navyEnd = l.dayStart + start + span;
+        const greySpan = totalDays - navyEnd;
+        return {
+          id: a.id,
+          name: a.name,
+          startDay: start,
+          durationDays: span,
+          isErrorFree: !!a.isErrorFree,
+          isContinuous: !!a.isContinuous,
+          col: `${l.dayStart + start + 2} / span ${span}`,
+          amberFraction: a.isErrorFree ? amberDays / span : 0,
+          greyCol: a.isContinuous && !isLastLine && greySpan > 0 ? `${navyEnd + 2} / span ${greySpan}` : null,
+          showInfinity: a.isContinuous && isLastLine,
+        };
+      });
+      return {
+        label: l.label,
+        projectId: l.project.id,
+        weekLabel: `WEEK ${Math.floor(l.dayStart / 5) + 1}`,
+        headerCol: `${l.dayStart + 2} / span ${l.days}`,
+        activities,
+        isLast: isLastLine,
+        dayStart: l.dayStart,
+        lineDays: l.days,
+      };
+    });
+
+    return { totalDays, weekGroups, dayLabels, lines: ganttLines, programStart, programEnd, firstProject: lines[0].project };
+  }, [projects, areaLabels, labelStats, timePlanConfig, lineOrder]);
+
+  // Every line's own `planStartDate` now decides its calendar position directly — this is
+  // just that date, weekend-snapped the same way the Gantt itself snaps it (derived from
+  // `ganttData.dayStart` so the two can never drift apart) — used instead of the raw field
+  // everywhere a line's start/end date is shown or edited, so a typed date always lands
+  // exactly where expected, from any line's own popup.
+  const effectiveLineStartDate = useMemo(() => {
+    const map: Record<string, Date> = {};
+    if (ganttData.programStart) {
+      ganttData.lines.forEach(gl => { map[gl.label] = addBusinessDays(ganttData.programStart!, gl.dayStart); });
+    }
+    return map;
+  }, [ganttData]);
+
+  const reportExportInput = useMemo((): ReportPptxExportInput => {
+    let worstStatusKey: ExecReportState['statusByLabel'][string] = 'ok';
+    const lines = areaLabels
+      .map(label => ({ label, project: projects.find(p => p.area?.trim() === label) }))
+      .filter((l): l is { label: string; project: NHCProject } => !!l.project)
+      .map(({ label, project }) => {
+        const donePhasesCount = PPTX_PHASE_META.filter(ph => (project.phases?.[ph.key] ?? 0) === 100).length;
+        const s = labelStats[label];
+        const rawStatusKey = execReport.statusByLabel[label] ?? 'warning';
+        if (PPTX_STATUS_RANK[rawStatusKey] > PPTX_STATUS_RANK[worstStatusKey]) worstStatusKey = rawStatusKey;
+        const weeks = project.planWeeks ?? 1;
+        const days = Math.max(1, weeks * 5);
+        const start = effectiveLineStartDate[label] ?? new Date(`${project.planStartDate || project.createdAt.slice(0, 10)}T00:00:00`);
+        const end = addBusinessDays(start, days - 1);
+        const fmt = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        return {
+          label,
+          implPercent: project.implementationPercent ?? 0,
+          donePhasesCount,
+          phases: PPTX_PHASE_META.map(ph => ({ shortName: ph.shortName, color: ph.color, pct: project.phases?.[ph.key] ?? 0 })),
+          machinesMapped: s?.mappingMapped ?? 0,
+          machinesTotal: s?.mappingTotal ?? 0,
+          statusKey: PPTX_STATUS_KEY_MAP[rawStatusKey],
+          sourceDb: project.manualMachines?.enabled ? 'Manual entry (no live db)' : project.targetDb,
+          startDateLabel: fmt(start),
+          endDateLabel: fmt(end),
+          durationLabel: `${days} working days (${weeks} wk)`,
+        };
+      });
+
+    let implSum = 0, activeLines = 0, mapped = 0, total = 0;
+    const seenDb = new Set<string>();
+    areaLabels.forEach(label => {
+      const s = labelStats[label];
+      if (!s || s.count === 0) return;
+      activeLines++;
+      implSum += Math.round(s.totalImpl / s.count);
+    });
+    projects.forEach(p => {
+      const dedupKey = p.manualMachines?.enabled ? `manual:${p.id}` : p.targetDb;
+      if (seenDb.has(dedupKey)) return;
+      seenDb.add(dedupKey);
+      const mc = mappingCounts[p.id];
+      if (mc) { mapped += mc.mapped; total += mc.total; }
+    });
+
+    const plantName = activePlantId === null ? DEFAULT_PLANT_NAME : (plants.find(p => p.id === activePlantId)?.name ?? 'Plant');
+    const toBulletItem = (it: ExecActivityItem) => ({ text: it.text, owner: it.owner || undefined });
+
+    // Real Time Plan Gantt (same `ganttData` the on-screen chart renders from) — reused as-is
+    // rather than recomputed, so the Timeline slide can never drift from what's on screen.
+    // `col`/`greyCol` are CSS grid-template strings ("N / span M"); day 0 sits at column 2.
+    const parseCol = (col: string): { startDay: number; span: number } => {
+      const [startStr, spanStr] = col.split('/');
+      return { startDay: parseInt(startStr, 10) - 2, span: parseInt(spanStr.replace('span', '').trim(), 10) };
+    };
+    const timeline: PptxTimelineData = {
+      totalDays: ganttData.totalDays,
+      weekGroups: ganttData.weekGroups,
+      lines: ganttData.lines.map(gl => ({
+        label: gl.label,
+        weekLabel: gl.weekLabel,
+        activities: gl.activities.map(act => {
+          const { startDay, span } = parseCol(act.col);
+          const grey = act.greyCol ? parseCol(act.greyCol) : null;
+          return {
+            name: act.name,
+            startDay,
+            span,
+            isErrorFree: act.isErrorFree,
+            amberFraction: act.amberFraction,
+            isContinuous: act.isContinuous,
+            continuousSpan: grey ? grey.span : 0,
+            showInfinity: act.showInfinity,
+          };
+        }),
+      })),
+      todayDayIndex: (() => {
+        if (!ganttData.programStart || !ganttData.programEnd) return null;
+        const today = new Date(); today.setHours(0, 0, 0, 0);
+        if (today < ganttData.programStart || today > ganttData.programEnd) return null;
+        return businessDaysBetween(ganttData.programStart, today);
+      })(),
+    };
+
+    return {
+      plantName,
+      // Fixed project champion — same name used elsewhere in the app (Dashboard's
+      // hardcoded "Welcome back, Ivan" hero), not derived from any per-line/plant data.
+      champion: 'Iván Lino',
+      generatedAtLabel: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }),
+      global: {
+        implPercent: activeLines > 0 ? Math.round(implSum / activeLines) : 0,
+        machinesMapped: mapped,
+        machinesTotal: total,
+        activeLines,
+        totalLines: areaLabels.length,
+        timelineStatusKey: PPTX_STATUS_KEY_MAP[worstStatusKey],
+      },
+      timeline,
+      lines,
+      todayItems: execReport.todayItems.map(toBulletItem),
+      completedItems: execReport.completedItems.map(toBulletItem),
+      decisions: execReport.decisions,
+      risks: execReport.risks,
+    };
+  }, [areaLabels, projects, labelStats, execReport, mappingCounts, activePlantId, plants, ganttData, effectiveLineStartDate]);
+
+  const reorderLine = (dragged: string, target: string) => {
+    if (dragged === target) return;
+    const current = ganttData.lines.map(l => l.label);
+    const withoutDragged = current.filter(l => l !== dragged);
+    const targetIdx = withoutDragged.indexOf(target);
+    withoutDragged.splice(targetIdx, 0, dragged);
+    persistLineOrder(withoutDragged);
+  };
 
   const [selectedStationIds, setSelectedStationIds] = useState<string[]>([]);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
@@ -1621,214 +2375,91 @@ export default function TraceInputAnalizer({
               Genealogy coverage by plant · logged cases · roadmap analysis.
             </p>
           </div>
-          <button
-            onClick={() => setCreateProjectOpen(true)}
-            className="shrink-0 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
-          >
-            <FolderPlus className="w-4 h-4" /> New Project
-          </button>
+          <div className="shrink-0 flex items-center gap-2">
+            <div className="relative flex items-center">
+              <Database className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+              <select
+                value={activePlantId ?? '__plant1__'}
+                onChange={e => {
+                  const v = e.target.value;
+                  if (v === '__new__') { setCreatePlantOpen(true); return; }
+                  setActivePlantId(v === '__plant1__' ? null : v);
+                }}
+                className="appearance-none bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-full pl-8 pr-7 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-sky-400 shadow-xs"
+              >
+                <option value="__plant1__">{DEFAULT_PLANT_NAME}</option>
+                {plants.map(p => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+                <option value="__new__">+ New plant…</option>
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 pointer-events-none" />
+            </div>
+            <button
+              onClick={() => setCreateProjectOpen(true)}
+              className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
+            >
+              <FolderPlus className="w-4 h-4" /> New Project
+            </button>
+            <button
+              onClick={handleExportPptx}
+              disabled={isExportingPptx || areaLabels.length === 0 || !mappingDataReady}
+              title={!mappingDataReady ? 'Waiting for Mapping Audit counts to finish loading…' : 'Export this report to PowerPoint (global + one slide per line)'}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 hover:text-sky-600 hover:border-sky-300 disabled:opacity-50 disabled:cursor-not-allowed rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-xs flex items-center gap-2"
+            >
+              <Presentation className="w-4 h-4" /> {isExportingPptx ? 'Exporting…' : !mappingDataReady ? 'Loading…' : 'Export to PPT'}
+            </button>
+            <button
+              onClick={() => setReportSettingsOpen(true)}
+              aria-label="Report settings"
+              className="w-9 h-9 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:text-sky-600 hover:border-sky-300 transition-all active:scale-95 shadow-xs flex items-center justify-center"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {/* Project cards grid */}
-        {projects.length > 0 && (
+        {/* Project cards grid — always rendered (not gated on projects.length) so the
+            Line filter's "+ New Label" stays reachable for a brand-new plant that has
+            neither projects nor labels yet; the heavy indicators below stay gated on
+            areaLabels.length so they never render without a real line to show. */}
+        {(
           <div id="report-plants" className="space-y-5">
-            {/* Plant KPI cards — selectable to filter projects */}
-            {plants.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-3">
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 flex-1">
-                    Progress by Plant
-                    {selectedPlantId && (
-                      <button
-                        onClick={() => setSelectedPlantId(null)}
-                        className="ml-3 text-sky-500 hover:text-sky-700 normal-case tracking-normal font-semibold"
-                      >
-                        (View all)
-                      </button>
-                    )}
-                  </p>
-                  <button
-                    onClick={() => setCreatePlantOpen(true)}
-                    className="flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-3 py-1 text-[10px] font-bold transition-all active:scale-95 shadow-sm"
-                  >
-                    <Plus className="w-3 h-3" /> New Plant
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-3">
-                  {plants.map(plant => {
-                    const r       = 30;
-                    const circ    = 2 * Math.PI * r;
-                    const arcFull = circ * 0.75;
-                    const stats      = plantStats[plant.name];
-                    const count      = stats?.count ?? 0;
-                    const avgImpl    = count > 0 ? Math.round(stats.totalImpl / count) : 0;
-                    const configured = stats?.configuredMachines ?? 0;
-                    const plantTarget = plant.totalMachines;
-                    const coveragePct = plantTarget > 0
-                      ? Math.min(100, Math.round((configured / plantTarget) * 100))
-                      : 0;
-                    const arcColor = coveragePct >= 80 ? '#0284C7' : coveragePct >= 50 ? '#64748B' : '#F87171';
-                    const arcFill  = arcFull * (coveragePct / 100);
-                    const isSelected = selectedPlantId === plant.id;
-
-                    return (
-                      <div
-                        key={plant.id}
-                        className="group/plant cursor-pointer"
-                        onClick={() => setSelectedPlantId(isSelected ? null : plant.id)}
-                        style={{
-                          position: 'relative',
-                          backgroundColor: isSelected ? '#EFF6FF' : 'white',
-                          borderRadius: 16,
-                          padding: '18px 20px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 16,
-                          minWidth: 260,
-                          border: isSelected ? '1.5px solid #0284C7' : '1px solid #E2E8F0',
-                          boxShadow: isSelected
-                            ? '0 0 0 3px rgba(2,132,199,0.12), 0 2px 8px rgba(0,0,0,0.06)'
-                            : '0 1px 3px rgba(0,0,0,0.04)',
-                          opacity: count === 0 && plantTarget === 0 ? 0.6 : 1,
-                          transition: 'all 0.15s',
-                        }}
-                      >
-                        {/* Delete button */}
-                        <button
-                          onClick={e => { e.stopPropagation(); handleDeletePlant(plant.id); }}
-                          className="absolute top-2 right-2 w-5 h-5 rounded-full items-center justify-center opacity-0 group-hover/plant:opacity-100 hidden group-hover/plant:flex transition-all"
-                          style={{ color: '#94A3B8', backgroundColor: '#F1F5F9' }}
-                          onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; e.currentTarget.style.backgroundColor = '#FEF2F2'; }}
-                          onMouseLeave={e => { e.currentTarget.style.color = '#94A3B8'; e.currentTarget.style.backgroundColor = '#F1F5F9'; }}
-                          title="Delete plant"
-                        >
-                          <X style={{ width: 10, height: 10 }} />
-                        </button>
-
-                        {/* Arc gauge */}
-                        <div style={{ position: 'relative', flexShrink: 0 }}>
-                          <svg width="80" height="80" viewBox="0 0 80 80">
-                            <circle
-                              cx="40" cy="40" r={r}
-                              fill="none"
-                              stroke="#F1F5F9"
-                              strokeWidth={7}
-                              strokeLinecap="round"
-                              strokeDasharray={`${arcFull} ${circ - arcFull}`}
-                              transform="rotate(135 40 40)"
-                            />
-                            <circle
-                              cx="40" cy="40" r={r}
-                              fill="none"
-                              stroke={arcColor}
-                              strokeWidth={7}
-                              strokeLinecap="round"
-                              strokeDasharray={`${arcFill} ${circ - arcFill}`}
-                              transform="rotate(135 40 40)"
-                              style={{ transition: 'stroke-dasharray 0.6s ease-out' }}
-                            />
-                          </svg>
-                          <div style={{
-                            position: 'absolute', inset: 0,
-                            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-                          }}>
-                            <span style={{ fontSize: 16, fontWeight: 900, color: arcColor, lineHeight: 1 }}>
-                              {coveragePct}%
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Info */}
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <p style={{
-                            fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase',
-                            color: isSelected ? '#0284C7' : '#64748B', margin: 0,
-                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                          }}>
-                            {plant.name}
-                          </p>
-                          {plant.description && (
-                            <p style={{
-                              fontSize: 10, color: '#94A3B8', margin: '2px 0 0',
-                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                            }}>
-                              {plant.description}
-                            </p>
-                          )}
-
-                          {/* Machine count */}
-                          {plantTarget > 0 ? (
-                            <>
-                              <div style={{ display: 'flex', alignItems: 'baseline', gap: 3, margin: '8px 0 5px' }}>
-                                <span style={{ fontSize: 22, fontWeight: 900, color: '#0F172A', lineHeight: 1 }}>
-                                  {configured}
-                                </span>
-                                <span style={{ fontSize: 11, fontWeight: 600, color: '#94A3B8' }}>
-                                  / {plantTarget} mach.
-                                </span>
-                              </div>
-                              <div style={{ height: 4, backgroundColor: '#F1F5F9', borderRadius: 9999, overflow: 'hidden', marginBottom: 5 }}>
-                                <div style={{ width: `${coveragePct}%`, height: '100%', backgroundColor: arcColor, borderRadius: 9999, transition: 'width 0.6s ease-out' }} />
-                              </div>
-                            </>
-                          ) : (
-                            <p style={{ fontSize: 12, fontWeight: 600, color: '#CBD5E1', margin: '8px 0 5px' }}>
-                              No machines defined
-                            </p>
-                          )}
-
-                          <p style={{ fontSize: 10, fontWeight: 600, color: '#CBD5E1', margin: 0 }}>
-                            {count > 0
-                              ? `${count} proj. · impl ${avgImpl}%`
-                              : 'No projects assigned'}
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Create plant button when no plants exist yet */}
-            {plants.length === 0 && (
-              <div className="flex items-center justify-between bg-slate-50 dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl px-5 py-4">
-                <div>
-                  <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Create your first plant</p>
-                  <p className="text-[10px] text-slate-400 mt-0.5">Group projects by plant to track progress per facility</p>
-                </div>
-                <button
-                  onClick={() => setCreatePlantOpen(true)}
-                  className="shrink-0 flex items-center gap-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-full px-4 py-2 text-[10px] font-bold transition-all active:scale-95 shadow-sm"
-                >
-                  <Plus className="w-3 h-3" /> New Plant
-                </button>
-              </div>
-            )}
-
-            {/* ── Etiquetas de área ── */}
+            {/* ── Line filter — same chip design the old Labels row used, now also the line selector ── */}
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
-                Labels
+                Line
               </span>
-              {areaLabels.map(label => (
-                <span
-                  key={label}
-                  className="group/label inline-flex items-center gap-1.5 bg-sky-50 dark:bg-sky-950/20 text-sky-700 dark:text-sky-400 border border-sky-100 dark:border-sky-900/30 rounded-full px-3 py-1 text-[10px] font-bold"
-                >
-                  {label}
-                  <button
-                    onClick={() => handleDeleteLabel(label)}
-                    className="opacity-0 group-hover/label:opacity-100 transition-opacity"
-                    style={{ color: '#94A3B8', background: 'none', border: 'none', cursor: 'pointer', display: 'flex', padding: 0 }}
-                    onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; }}
-                    onMouseLeave={e => { e.currentTarget.style.color = '#94A3B8'; }}
-                    title="Delete label"
+              <span
+                onClick={() => setSelectedLabelFilter(null)}
+                className="inline-flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-full px-3 py-1 text-[10px] font-bold cursor-pointer"
+                style={selectedLabelFilter === null ? { borderColor: '#0284C7', backgroundColor: '#DBEAFE', color: '#0284C7' } : undefined}
+              >
+                All
+              </span>
+              {areaLabels.map(label => {
+                const isActive = selectedLabelFilter === label;
+                return (
+                  <span
+                    key={label}
+                    onClick={() => setSelectedLabelFilter(label)}
+                    className="group/label inline-flex items-center gap-1.5 bg-sky-50 dark:bg-sky-950/20 text-sky-700 dark:text-sky-400 border border-sky-100 dark:border-sky-900/30 rounded-full px-3 py-1 text-[10px] font-bold cursor-pointer"
+                    style={isActive ? { borderColor: '#0284C7', backgroundColor: '#DBEAFE' } : undefined}
                   >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              ))}
+                    {label}
+                    <button
+                      onClick={e => { e.stopPropagation(); handleDeleteLabel(label); }}
+                      className="opacity-0 group-hover/label:opacity-100 transition-opacity"
+                      style={{ color: '#94A3B8', background: 'none', border: 'none', cursor: 'pointer', display: 'flex', padding: 0 }}
+                      onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; }}
+                      onMouseLeave={e => { e.currentTarget.style.color = '#94A3B8'; }}
+                      title="Delete label"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                );
+              })}
               {showLabelInput ? (
                 <div className="flex items-center gap-1.5">
                   <input
@@ -1856,341 +2487,602 @@ export default function TraceInputAnalizer({
               )}
             </div>
 
-            {/* ── Progress by label ── */}
-            {areaLabels.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
-                  Progress by Label
-                </p>
-                <div className="flex flex-wrap gap-3">
-                  {areaLabels.map(label => {
-                    const stats  = labelStats[label];
-                    const count  = stats?.count ?? 0;
-                    const avgImpl = count > 0 ? Math.round(stats.totalImpl / count) : 0;
-                    const configured = stats?.configuredMachines ?? 0;
-                    const totalMach  = stats?.totalMachines ?? 0;
-                    const completed  = stats?.completed ?? 0;
-                    const coveragePct = totalMach > 0
-                      ? Math.min(100, Math.round((configured / totalMach) * 100))
-                      : avgImpl;
-                    const arcColor = '#0284C7';
-                    const r       = 30;
-                    const circ    = 2 * Math.PI * r;
-                    const arcFull = circ * 0.75;
-                    const arcFill = arcFull * (avgImpl / 100);
-                    return (
-                      <div
-                        key={label}
-                        style={{
-                          backgroundColor: 'white',
-                          borderRadius: 16,
-                          padding: '18px 20px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 16,
-                          minWidth: 240,
-                          border: '1px solid #E2E8F0',
-                          boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
-                          opacity: count === 0 ? 0.55 : 1,
-                        }}
-                      >
-                        {/* Arc gauge */}
-                        <div style={{ position: 'relative', flexShrink: 0 }}>
-                          <svg width="80" height="80" viewBox="0 0 80 80">
-                            <circle cx="40" cy="40" r={r} fill="none" stroke="#F1F5F9" strokeWidth={7} strokeLinecap="round"
-                              strokeDasharray={`${arcFull} ${circ - arcFull}`} transform="rotate(135 40 40)" />
-                            <circle cx="40" cy="40" r={r} fill="none" stroke={arcColor} strokeWidth={7} strokeLinecap="round"
-                              strokeDasharray={`${arcFill} ${circ - arcFill}`} transform="rotate(135 40 40)"
-                              style={{ transition: 'stroke-dasharray 0.6s ease-out' }} />
-                          </svg>
-                          <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                            <span style={{ fontSize: 16, fontWeight: 900, color: arcColor, lineHeight: 1 }}>{avgImpl}%</span>
-                          </div>
-                        </div>
+            {/* ── Report / Time Plan tabs ── */}
+            {areaLabels.length > 0 && (() => {
+              let implSum = 0, activeLines = 0;
+              areaLabels.forEach(label => {
+                const s = labelStats[label];
+                if (!s || s.count === 0) return;
+                activeLines++;
+                implSum += Math.round(s.totalImpl / s.count);
+              });
+              const avgImplAll = activeLines > 0 ? Math.round(implSum / activeLines) : 0;
 
-                        {/* Info */}
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <p style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase', color: '#64748B', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {label}
-                          </p>
-                          {totalMach > 0 ? (
-                            <>
-                              <div style={{ display: 'flex', alignItems: 'baseline', gap: 3, margin: '8px 0 5px' }}>
-                                <span style={{ fontSize: 22, fontWeight: 900, color: '#0F172A', lineHeight: 1 }}>{configured}</span>
-                                <span style={{ fontSize: 11, fontWeight: 600, color: '#94A3B8' }}>/ {totalMach} mach.</span>
-                              </div>
-                              <div style={{ height: 4, backgroundColor: '#F1F5F9', borderRadius: 9999, overflow: 'hidden', marginBottom: 5 }}>
-                                <div style={{ width: `${coveragePct}%`, height: '100%', backgroundColor: arcColor, borderRadius: 9999, transition: 'width 0.6s ease-out' }} />
-                              </div>
-                            </>
-                          ) : (
-                            <p style={{ fontSize: 12, fontWeight: 600, color: '#CBD5E1', margin: '8px 0 5px' }}>
-                              {count === 0 ? 'No projects' : 'No machines defined'}
-                            </p>
-                          )}
-                          <p style={{ fontSize: 10, fontWeight: 600, color: '#CBD5E1', margin: 0 }}>
-                            {count > 0 ? `${count} proj. · ${completed} completed` : 'No projects assigned'}
-                          </p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+              // "All" Mapping Audit aggregate: real stations/ops from Trace Audit → Mapping
+              // Audit per line's own db (NexTrace_CD6=Ford, NexTrace_BMW=BMW, NexTrace_GM=GM),
+              // deduped by targetDb so two projects sharing a db never double-count it.
+              const mappingAllAgg = (() => {
+                const seen = new Set<string>();
+                let mapped = 0, total = 0;
+                projects.forEach(p => {
+                  const dedupKey = p.manualMachines?.enabled ? `manual:${p.id}` : p.targetDb;
+                  if (seen.has(dedupKey)) return;
+                  seen.add(dedupKey);
+                  const mc = mappingCounts[p.id];
+                  if (mc) { mapped += mc.mapped; total += mc.total; }
+                });
+                return { mapped, total };
+              })();
 
-            {/* Project list */}
-            <div id="report-projects" />
-            {(() => {
-              const selectedPlant = selectedPlantId ? plants.find(pl => pl.id === selectedPlantId) : null;
-              const visibleProjects = selectedPlant
-                ? projects.filter(p => p.plant?.trim() === selectedPlant.name)
-                : projects;
-              const avgImpl = visibleProjects.length
-                ? Math.round(visibleProjects.reduce((s, p) => s + (p.implementationPercent ?? 0), 0) / visibleProjects.length)
-                : 0;
-              const totalMachines = visibleProjects.reduce((s, p) => s + p.totalMachines, 0);
-              const totalConfig   = visibleProjects.reduce((s, p) => s + Math.round((p.phases?.phase3 ?? 0) / 100 * p.totalMachines), 0);
-              const totalPend     = totalMachines - totalConfig;
-              const completed     = visibleProjects.filter(p => (p.implementationPercent ?? 0) === 100).length;
-              const inProgress    = visibleProjects.filter(p => { const i = p.implementationPercent ?? 0; return i >= 25 && i < 100; }).length;
-              const notStarted    = visibleProjects.filter(p => (p.implementationPercent ?? 0) < 25).length;
-              const totalCases    = visibleProjects.reduce((s, p) => s + (p.findings ?? []).length, 0);
-              const openCases     = visibleProjects.reduce((s, p) => s + (p.findings ?? []).filter(f => f.status === 'open').length, 0);
-              return (
-                <div className="space-y-3">
-                  {/* Executive summary strip */}
-                  <div id="report-summary" />
-                  {visibleProjects.length > 0 && (
-                    <div style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(6, 1fr)',
-                      gap: 10,
-                    }}>
-                      {[
-                        { label: selectedPlant ? `Projects · ${selectedPlant.name}` : 'Projects', value: String(visibleProjects.length), color: '#0F172A', sub: 'total registered' },
-                        { label: 'Avg. Impl.',      value: `${avgImpl}%`,           color: avgImpl >= 80 ? '#10B981' : avgImpl >= 25 ? '#0090FF' : '#94A3B8', sub: 'implementation progress' },
-                        { label: 'Completed',       value: String(completed),       color: '#10B981',  sub: '100% implementation'  },
-                        { label: 'In Progress',     value: String(inProgress),      color: '#0090FF',  sub: '≥25% implemented'    },
-                        { label: 'Not Started',     value: String(notStarted),      color: '#94A3B8',  sub: 'under 25%'         },
-                        { label: 'Cases',           value: String(totalCases),      color: openCases > 0 ? '#F87171' : '#34D399', sub: openCases > 0 ? `${openCases} open` : 'none open' },
-                      ].map(({ label, value, color, sub }) => (
-                        <div key={label} style={{
-                          background: 'white', border: '1px solid #E2E8F0',
-                          borderRadius: 12, padding: '16px 18px',
-                        }}>
-                          <p style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.1em', margin: 0 }}>{label}</p>
-                          <p style={{ fontSize: 30, fontWeight: 900, color, margin: '6px 0 3px', lineHeight: 1 }}>{value}</p>
-                          <p style={{ fontSize: 10, color: '#CBD5E1', fontWeight: 600, margin: 0 }}>{sub}</p>
-                        </div>
-                      ))}
-                    </div>
+              const activeLabelKey = selectedLabelFilter ?? ALL_LABEL_KEY;
+              const isAllSelected = selectedLabelFilter === null;
+              const selStats = selectedLabelFilter ? labelStats[selectedLabelFilter] : undefined;
+              const hasSelData = !!selStats && selStats.count > 0;
+              // A specific line with no project yet must show empty/zero, never silently
+              // fall back to the "All" aggregate — that was the bug: picking "Ford" showed
+              // whatever the one existing (unrelated) project's numbers were.
+              const noDataForSelectedLine = !isAllSelected && !hasSelData;
+              const displayImpl = isAllSelected ? avgImplAll : (hasSelData ? Math.round(selStats!.totalImpl / selStats!.count) : 0);
+              const displayMappingTotal = isAllSelected ? mappingAllAgg.total : (hasSelData ? selStats!.mappingTotal : 0);
+              const displayMappingMapped = isAllSelected ? mappingAllAgg.mapped : (hasSelData ? selStats!.mappingMapped : 0);
+              // Surfaced so a wrong/unreachable number is diagnosable from the screen itself
+              // instead of silently showing 0 — this was dropped when the old label cards
+              // were replaced and is restored here.
+              const activeMappingErrors = hasSelData
+                ? selStats!.mappingErrors
+                : areaLabels.flatMap(l => labelStats[l]?.mappingErrors ?? []);
+              const selProjectForDb = selectedLabelFilter ? projects.find(p => p.area?.trim() === selectedLabelFilter) : undefined;
+              const activeTargetDb = selProjectForDb
+                ? (selProjectForDb.manualMachines?.enabled ? 'Manual entry (no live db)' : selProjectForDb.targetDb)
+                : undefined;
+
+              // No single line selected ("All") — Start/Duration/End have no one project to
+              // read from, so they stay null/— instead of showing one line's values.
+              const selLineWeeks = selProjectForDb?.planWeeks ?? null;
+              const selLineDays = selProjectForDb ? Math.max(1, (selLineWeeks ?? 1) * 5) : null;
+              // Real calendar position (ganttData's cumulative placement), not the raw
+              // planStartDate field — they only agree when this line is first in order.
+              const selLineStart = selProjectForDb
+                ? (effectiveLineStartDate[selectedLabelFilter ?? ''] ?? new Date(`${selProjectForDb.planStartDate || selProjectForDb.createdAt.slice(0, 10)}T00:00:00`))
+                : null;
+              const selLineEnd = selLineStart && selLineDays ? addBusinessDays(selLineStart, selLineDays - 1) : null;
+
+              const STATUS_META: Record<ExecReportState['statusByLabel'][string], { label: string; solid: string; Icon: typeof CheckCircle }> = {
+                ok:        { label: 'OK',        solid: '#10B981', Icon: CheckCircle },
+                contained: { label: 'Contained', solid: '#0284C7', Icon: ShieldCheck },
+                warning:   { label: 'Warning',   solid: '#F59E0B', Icon: AlertTriangle },
+                risk:      { label: 'Risk',      solid: '#DC2626', Icon: AlertCircle },
+              };
+              const statusMeta = STATUS_META[execReport.statusByLabel[activeLabelKey]] ?? STATUS_META.warning;
+              const progressColor = displayImpl >= 70 ? '#10B981' : displayImpl >= 30 ? '#F59E0B' : '#EF4444';
+              const PR = 50, PCIRC = 2 * Math.PI * PR, PARCFULL = PCIRC * 0.75;
+              const progressArcDash = `${(PARCFULL * displayImpl / 100).toFixed(1)} ${(PCIRC - PARCFULL * displayImpl / 100).toFixed(1)}`;
+              const mappingPct = displayMappingTotal > 0 ? Math.round((displayMappingMapped / displayMappingTotal) * 100) : 0;
+
+              const renderActivityList = (title: string, items: ExecActivityItem[], key: 'todayItems' | 'completedItems') => (
+                <div style={{ flex: '1 1 220px', minWidth: 200, border: '1px solid #E2E8F0', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <p style={{ margin: 0, fontSize: 9.5, fontWeight: 800, letterSpacing: '0.1em', color: '#94A3B8' }}>{title}</p>
+                    <button
+                      onClick={() => setActivityModal({ key, itemId: null, owner: '', text: '' })}
+                      aria-label={`Add to ${title.toLowerCase()}`}
+                      style={{ width: 20, height: 20, borderRadius: '50%', border: 'none', backgroundColor: '#EFF6FF', color: '#0284C7', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}
+                    >
+                      <Plus style={{ width: 12, height: 12 }} />
+                    </button>
+                  </div>
+                  {items.length === 0 && (
+                    <p style={{ margin: 0, fontSize: 10.5, color: '#CBD5E1' }}>Nothing yet — tap + to add.</p>
                   )}
+                  {items.map(item => (
+                    <div
+                      key={item.id}
+                      onClick={() => setActivityModal({ key, itemId: item.id, owner: item.owner, text: item.text })}
+                      style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}
+                    >
+                      <span style={{ fontSize: 14, color: '#CBD5E1', lineHeight: 1, flexShrink: 0 }}>•</span>
+                      <OwnerAvatar member={TEAM_MEMBERS.find(m => m.name === item.owner)} size={18} />
+                      <span style={{ fontSize: 10.5, fontWeight: 700, color: '#475569', flexShrink: 0, maxWidth: 60, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.owner || 'Unassigned'}</span>
+                      <span style={{ fontSize: 11.5, color: '#334155', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.text}</span>
+                    </div>
+                  ))}
+                </div>
+              );
 
-                  {/* Table */}
-                  <div style={{ overflowX: 'auto' }}>
-                    <div style={{ border: '1px solid #E2E8F0', borderRadius: 16, overflow: 'hidden', background: 'white', width: '100%' }}>
-                      {/* Column headers */}
-                      <div style={{
-                        display: 'grid',
-                        gridTemplateColumns: PROJECT_GRID_COLS,
-                        alignItems: 'center',
-                        backgroundColor: '#F1F5F9',
-                        padding: '10px 16px 10px 19px',
-                      }}>
-                        {['Project', 'Impl.', 'Machines', 'Status', 'Created', ''].map(h => (
-                          <span key={h} style={{
-                            fontSize: 9, fontWeight: 700, color: '#94A3B8',
-                            letterSpacing: '0.12em', textTransform: 'uppercase',
-                          }}>
-                            {h}
-                          </span>
-                        ))}
+              const gridTemplate = `220px repeat(${Math.max(ganttData.totalDays, 1)}, 1fr)`;
+              const fmtDate = (d: Date | null) => d ? d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : '—';
+              const CR = 46, CCIRC = 2 * Math.PI * CR, CARCFULL = CCIRC * 0.75;
+              const compactArcDash = `${(CARCFULL * displayImpl / 100).toFixed(1)} ${(CCIRC - CARCFULL * displayImpl / 100).toFixed(1)}`;
+              const PHASE_KEYS = ['phase0', 'phase1', 'phase2', 'phase3', 'phase4', 'phase5'] as const;
+              const donePhasesCount = selProjectForDb ? PHASE_KEYS.filter(k => (selProjectForDb.phases?.[k] ?? 0) === 100).length : 0;
+              const fmtDateTime = (iso?: string) => iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
+
+              return (
+                <div style={{ display: 'flex', gap: 28 }}>
+
+                  {/* ── Sidebar: status narrative, always visible ── */}
+                  <div style={{ width: 360, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
+                    <div>
+                      <span style={{ fontSize: 9.5, fontWeight: 800, letterSpacing: '0.12em', color: '#DC0202' }}>NEXTRACE HIERARCHY ROLLOUT</span>
+                      <h2 style={{ margin: '4px 0 0', fontSize: 16, fontWeight: 800, color: '#0F172A', lineHeight: 1.25 }}>Weekly Executive Status Report</h2>
+                    </div>
+
+                    {noDataForSelectedLine && (
+                      <p style={{ margin: 0, fontSize: 10.5, fontWeight: 700, color: '#92400E', backgroundColor: '#FEF3C7', border: '1px solid #FDE68A', borderRadius: 8, padding: '7px 10px' }}>
+                        No project created yet for "{selectedLabelFilter}" — the indicators below are empty until one exists.
+                      </p>
+                    )}
+                    {activeTargetDb && (
+                      <p style={{ margin: 0, fontSize: 9, color: '#94A3B8', fontFamily: 'monospace' }}>
+                        Source db for "{selectedLabelFilter}": {activeTargetDb}
+                      </p>
+                    )}
+                    {activeMappingErrors.length > 0 && (
+                      <p style={{ margin: 0, fontSize: 10, fontWeight: 700, color: '#DC2626', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 8, padding: '7px 10px' }}>
+                        ⚠ Mapping Audit unreachable: {activeMappingErrors.map(e => `${e.project} (${e.targetDb}) — ${e.message}`).join(' · ')}
+                      </p>
+                    )}
+
+                    {/* Overall Progress — click to open this line's project and edit the phase % behind it */}
+                    <div
+                      onClick={() => selProjectForDb && setSelectedProject(selProjectForDb)}
+                      title={selProjectForDb ? 'See how this % is calculated' : undefined}
+                      style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 18, padding: 18, minHeight: 210, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 10px rgba(15,23,42,0.06)', cursor: selProjectForDb ? 'pointer' : 'default' }}
+                    >
+                      <p style={{ margin: '0 0 8px', fontSize: 11, fontWeight: 800, letterSpacing: '0.08em', color: '#94A3B8' }}>OVERALL PROGRESS</p>
+                      <div style={{ position: 'relative', width: 112, height: 112 }}>
+                        <svg width="112" height="112" viewBox="0 0 112 112">
+                          <circle cx="56" cy="56" r={CR} fill="none" stroke="#E2E8F0" strokeWidth={11} strokeLinecap="round" strokeDasharray={`${CARCFULL} ${CCIRC - CARCFULL}`} transform="rotate(135 56 56)" />
+                          <circle cx="56" cy="56" r={CR} fill="none" stroke={progressColor} strokeWidth={11} strokeLinecap="round" strokeDasharray={compactArcDash} transform="rotate(135 56 56)" />
+                        </svg>
+                        <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 28, fontWeight: 900, color: progressColor }}>{displayImpl}%</div>
                       </div>
-                      {/* Rows */}
-                      <AnimatePresence mode="popLayout">
-                        {visibleProjects.map(p => (
-                          <ProjectCard
-                            key={p.id}
-                            project={p}
-                            onDelete={handleDeleteProject}
-                            onOpenDetail={() => setSelectedProject(p)}
-                          />
-                        ))}
-                      </AnimatePresence>
-                      {visibleProjects.length === 0 && (
-                        <div style={{ padding: '40px 16px', textAlign: 'center' }}>
-                          <p style={{ fontSize: 12, color: '#CBD5E1', fontWeight: 600 }}>
-                            {selectedPlant
-                              ? `No projects in plant "${selectedPlant.name}"`
-                              : 'No saved projects'
-                            }
-                          </p>
-                        </div>
-                      )}
-                      {/* Summary footer */}
-                      {visibleProjects.length > 1 && (
-                        <div style={{
-                          display: 'grid',
-                          gridTemplateColumns: PROJECT_GRID_COLS,
-                          alignItems: 'center',
-                          backgroundColor: '#F8FAFC',
-                          borderTop: '2px solid #E2E8F0',
-                          padding: '10px 16px 10px 19px',
-                        }}>
-                          <span style={{ fontSize: 9, fontWeight: 800, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-                            Summary · {visibleProjects.length} projects{selectedPlant ? ` · ${selectedPlant.name}` : ''}
-                          </span>
-                          <div>
-                            <p style={{ fontSize: 20, fontWeight: 900, color: avgImpl >= 25 ? '#0090FF' : '#94A3B8', margin: 0, lineHeight: 1 }}>{avgImpl}%</p>
-                            <p style={{ fontSize: 9, color: '#CBD5E1', margin: '3px 0 0', fontWeight: 700, textTransform: 'uppercase' }}>average</p>
-                          </div>
-                          <div style={{ display: 'flex', gap: 5 }}>
-                            {[
-                              { label: 'Total',   value: totalMachines, color: '#0F172A' },
-                              { label: 'Config.', value: totalConfig,   color: '#0090FF' },
-                              { label: 'Pend.',   value: totalPend,     color: '#94A3B8' },
-                            ].map(({ label, value, color }) => (
-                              <div key={label} style={{ flex: 1, textAlign: 'center', backgroundColor: '#F1F5F9', borderRadius: 6, padding: '5px 3px' }}>
-                                <p style={{ fontSize: 16, fontWeight: 800, color, margin: 0, lineHeight: 1 }}>{value}</p>
-                                <p style={{ fontSize: 8, color: '#CBD5E1', margin: '2px 0 0', fontWeight: 700, textTransform: 'uppercase' }}>{label}</p>
-                              </div>
+                      <div style={{ marginTop: 12, width: '100%', paddingTop: 10, borderTop: '1px solid #F1F5F9', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <span style={{ fontSize: 10.5, fontWeight: 700, color: '#475569' }}>{donePhasesCount}/6 phases at 100%</span>
+                        <span style={{ fontSize: 9.5, color: '#CBD5E1' }}>Updated {fmtDateTime(selProjectForDb?.updatedAt)}</span>
+                      </div>
+                    </div>
+
+                    {/* Machines Mapped — click to see/edit the breakdown by cell (or, for P68
+                        where no db is mapped yet, the static per-area Station ID audit) */}
+                    <div
+                      onClick={() => {
+                        if (!selProjectForDb) return;
+                        if (activePlantId === P68_PLANT_ID) { setPlt68MachinesModalOpen(true); return; }
+                        if (!selProjectForDb.manualMachines?.enabled) setMachinesModalOpen(true);
+                      }}
+                      title={selProjectForDb && (activePlantId === P68_PLANT_ID || !selProjectForDb.manualMachines?.enabled) ? 'See machines by cell' : undefined}
+                      style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 18, padding: 18, minHeight: 210, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 10px rgba(15,23,42,0.06)', cursor: selProjectForDb && (activePlantId === P68_PLANT_ID || !selProjectForDb.manualMachines?.enabled) ? 'pointer' : 'default' }}
+                    >
+                      <p style={{ margin: 0, fontSize: 11, fontWeight: 800, letterSpacing: '0.08em', color: '#94A3B8' }}>MACHINES MAPPED</p>
+                      <p style={{ margin: '8px 0 8px', fontSize: 42, fontWeight: 900, color: '#0F172A', lineHeight: 1 }}>{displayMappingMapped} <span style={{ fontSize: 18, fontWeight: 700, color: '#94A3B8' }}>/ {displayMappingTotal}</span></p>
+                      <div style={{ width: '100%', height: 9, borderRadius: 999, backgroundColor: '#E2E8F0' }}><div style={{ width: `${mappingPct}%`, height: '100%', borderRadius: 999, backgroundColor: '#0284C7', transition: 'width 0.6s ease-out' }} /></div>
+                      <div style={{ marginTop: 12, paddingTop: 10, width: '100%', borderTop: '1px solid #F1F5F9', textAlign: 'center' }}>
+                        <span style={{ fontSize: 10.5, fontWeight: 700, color: '#0284C7' }}>{mappingPct}% complete</span>
+                      </div>
+                    </div>
+
+                    {/* Project Status — dropdown lives behind the pencil button so the card itself stays a clean, centered status readout */}
+                    <div style={{ position: 'relative', backgroundColor: statusMeta.solid, borderRadius: 18, padding: 18, minHeight: 210, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, boxShadow: `0 10px 24px ${statusMeta.solid}55` }}>
+                      <button
+                        onClick={() => setStatusEditOpen(o => !o)}
+                        aria-label="Change status"
+                        style={{ position: 'absolute', top: 14, right: 14, width: 26, height: 26, borderRadius: '50%', border: 'none', backgroundColor: 'rgba(255,255,255,0.22)', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                      >
+                        <Pencil style={{ width: 13, height: 13 }} />
+                      </button>
+                      <p style={{ margin: 0, fontSize: 11, fontWeight: 800, color: 'rgba(255,255,255,0.85)' }}>PROJECT STATUS</p>
+                      <statusMeta.Icon style={{ width: 46, height: 46, color: 'white' }} strokeWidth={2.1} />
+                      <p style={{ margin: 0, fontSize: 26, fontWeight: 900, color: 'white' }}>{statusMeta.label}</p>
+                      <div style={{ marginTop: 6, paddingTop: 10, width: '100%', borderTop: '1px solid rgba(255,255,255,0.25)', fontSize: 9.5, color: 'rgba(255,255,255,0.75)', textAlign: 'center' }}>
+                        Last updated {fmtDateTime(execReport.statusUpdatedAt?.[activeLabelKey])}
+                      </div>
+                      {statusEditOpen && (
+                        <div
+                          onClick={e => e.stopPropagation()}
+                          style={{ position: 'absolute', top: 46, right: 14, zIndex: 20, backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 12, boxShadow: '0 12px 32px rgba(0,0,0,0.18)', padding: 8 }}
+                        >
+                          <select
+                            autoFocus
+                            value={execReport.statusByLabel[activeLabelKey] ?? 'warning'}
+                            onChange={e => {
+                              persistExecReport({
+                                ...execReport,
+                                statusByLabel: { ...execReport.statusByLabel, [activeLabelKey]: e.target.value as ExecReportState['statusByLabel'][string] },
+                                statusUpdatedAt: { ...execReport.statusUpdatedAt, [activeLabelKey]: new Date().toISOString() },
+                              });
+                              setStatusEditOpen(false);
+                            }}
+                            style={{ fontSize: 11, fontWeight: 700, padding: '6px 10px', borderRadius: 999, border: '1px solid #E2E8F0', cursor: 'pointer', backgroundColor: 'white', color: '#0F172A' }}
+                          >
+                            {(Object.keys(STATUS_META) as ExecReportState['statusByLabel'][string][]).map(k => (
+                              <option key={k} value={k}>{STATUS_META[k].label}</option>
                             ))}
-                          </div>
-                          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                            {completed > 0 && (
-                              <span style={{ fontSize: 9, fontWeight: 700, color: '#10B981', backgroundColor: '#ECFDF5', borderRadius: 9999, padding: '3px 9px' }}>
-                                {completed} ✓
-                              </span>
-                            )}
-                            {inProgress > 0 && (
-                              <span style={{ fontSize: 9, fontWeight: 700, color: '#0090FF', backgroundColor: '#EFF6FF', borderRadius: 9999, padding: '3px 9px' }}>
-                                {inProgress} in progress
-                              </span>
-                            )}
-                            {notStarted > 0 && (
-                              <span style={{ fontSize: 9, fontWeight: 700, color: '#94A3B8', backgroundColor: '#F8FAFC', borderRadius: 9999, padding: '3px 9px' }}>
-                                {notStarted} not started
-                              </span>
-                            )}
-                          </div>
-                          <span />
+                          </select>
                         </div>
                       )}
                     </div>
                   </div>
+
+                  {/* ── Main: execution ── */}
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+
+                    {/* Working Today / Completed / Decisions Needed / Risks — one box, 4 sections */}
+                    <div style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 16, padding: 14, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                      {renderActivityList('WORKING TODAY', execReport.todayItems, 'todayItems')}
+                      {renderActivityList('COMPLETED', execReport.completedItems, 'completedItems')}
+
+                      {/* Decisions needed */}
+                      <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderLeft: '3px solid #DC0202', borderRadius: 10, padding: 12 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 7 }}>
+                          <p style={{ margin: 0, fontSize: 9.5, fontWeight: 800, letterSpacing: '0.1em', color: '#DC0202' }}>DECISIONS NEEDED</p>
+                          <button
+                            onClick={() => setTextItemModal({ kind: 'decision', index: null, text: '' })}
+                            aria-label="Add decision"
+                            style={{ width: 20, height: 20, borderRadius: '50%', border: 'none', backgroundColor: '#FFE4E6', color: '#DC0202', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}
+                          >
+                            <Plus style={{ width: 12, height: 12 }} />
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          {execReport.decisions.length === 0 && (
+                            <p style={{ margin: 0, fontSize: 10.5, color: '#FCA5A5' }}>Nothing yet — tap + to add.</p>
+                          )}
+                          {execReport.decisions.map((d, i) => (
+                            <div
+                              key={i}
+                              onClick={() => setTextItemModal({ kind: 'decision', index: i, text: d })}
+                              style={{ display: 'flex', alignItems: 'flex-start', gap: 7, cursor: 'pointer' }}
+                            >
+                              <span style={{ fontSize: 14, color: '#DC0202', lineHeight: 1.3, flexShrink: 0 }}>•</span>
+                              <span style={{ fontSize: 11.5, color: '#334155', lineHeight: 1.4 }}>{d}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Risks */}
+                      <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 10, padding: 12 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 7 }}>
+                          <p style={{ margin: 0, fontSize: 9.5, fontWeight: 800, letterSpacing: '0.1em', color: '#94A3B8' }}>RISKS / BLOCKERS</p>
+                          <button
+                            onClick={() => setTextItemModal({ kind: 'risk', index: null, text: '' })}
+                            aria-label="Add risk"
+                            style={{ width: 20, height: 20, borderRadius: '50%', border: 'none', backgroundColor: '#E2E8F0', color: '#475569', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}
+                          >
+                            <Plus style={{ width: 12, height: 12 }} />
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          {execReport.risks.length === 0 && (
+                            <p style={{ margin: 0, fontSize: 10.5, color: '#CBD5E1' }}>Nothing yet — tap + to add.</p>
+                          )}
+                          {execReport.risks.map((r, i) => (
+                            <div
+                              key={i}
+                              onClick={() => setTextItemModal({ kind: 'risk', index: i, text: r })}
+                              style={{ display: 'flex', alignItems: 'flex-start', gap: 7, cursor: 'pointer' }}
+                            >
+                              <span style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: '#F87171', flexShrink: 0, marginTop: 5 }} />
+                              <span style={{ fontSize: 11.5, color: '#334155', lineHeight: 1.4 }}>{r}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Start / Duration / End boxes — Start and Duration are editable for whichever line is selected; each line is anchored to its own date independently of the others */}
+                    <div style={{ position: 'relative' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 14 }}>
+                        <div
+                          onClick={() => selProjectForDb && setStartDatePopupOpen(o => !o)}
+                          style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 14, padding: '14px 18px', cursor: selProjectForDb ? 'pointer' : 'default' }}
+                        >
+                          <p style={{ margin: '0 0 4px', fontSize: 9.5, fontWeight: 800, letterSpacing: '0.1em', color: '#94A3B8' }}>START DATE</p>
+                          <p style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0F172A' }}>{fmtDate(selLineStart)}</p>
+                        </div>
+                        <div
+                          onClick={() => selProjectForDb && setStartDatePopupOpen(o => !o)}
+                          style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 14, padding: '14px 18px', cursor: selProjectForDb ? 'pointer' : 'default' }}
+                        >
+                          <p style={{ margin: '0 0 4px', fontSize: 9.5, fontWeight: 800, letterSpacing: '0.1em', color: '#94A3B8' }}>DURATION</p>
+                          <p style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0F172A' }}>
+                            {selLineDays ? <>{selLineDays} working days <span style={{ fontSize: 12, fontWeight: 600, color: '#94A3B8' }}>({selLineWeeks} wk)</span></> : '—'}
+                          </p>
+                        </div>
+                        <div style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 14, padding: '14px 18px' }}>
+                          <p style={{ margin: '0 0 4px', fontSize: 9.5, fontWeight: 800, letterSpacing: '0.1em', color: '#94A3B8' }}>END DATE</p>
+                          <p style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#DC0202' }}>{fmtDate(selLineEnd)}</p>
+                        </div>
+                      </div>
+
+                      {startDatePopupOpen && selProjectForDb && (
+                        <div style={{ position: 'absolute', top: '110%', left: 0, zIndex: 20, backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 14, boxShadow: '0 12px 32px rgba(0,0,0,0.14)', padding: 18, display: 'flex', gap: 14, alignItems: 'flex-end', flexWrap: 'wrap', maxWidth: 420 }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 4 }}>Start date</label>
+                            <input
+                              type="date"
+                              value={selProjectForDb.planStartDate ?? selProjectForDb.createdAt.slice(0, 10)}
+                              onChange={e => handleUpdateProject({ ...selProjectForDb!, planStartDate: e.target.value })}
+                              style={{ fontSize: 13, fontWeight: 600, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 12px', outline: 'none' }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 4 }}>Duration (weeks)</label>
+                            <input
+                              type="number" min={1} max={52}
+                              value={selProjectForDb.planWeeks ?? 1}
+                              onChange={e => handleUpdateProject({ ...selProjectForDb!, planWeeks: Math.min(52, Math.max(1, parseInt(e.target.value, 10) || 1)) })}
+                              style={{ width: 90, fontSize: 13, fontWeight: 600, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 12px', outline: 'none' }}
+                            />
+                          </div>
+                          <button
+                            onClick={() => setStartDatePopupOpen(false)}
+                            style={{ fontSize: 11, fontWeight: 700, color: '#475569', border: '1px solid #E2E8F0', borderRadius: 999, padding: '8px 16px', backgroundColor: 'white', cursor: 'pointer' }}
+                          >Done</button>
+                          <p style={{ width: '100%', margin: 0, fontSize: 10, color: '#94A3B8' }}>
+                            Editing "{selProjectForDb.name}" ({selProjectForDb.area}) — every line is anchored to its own start date independently, so this moves only this line in the Gantt below.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Gantt */}
+                    <div>
+                      <div style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 16, overflow: 'hidden' }}>
+                        {ganttData.lines.length === 0 ? (
+                          <p style={{ margin: 0, padding: '40px 20px', textAlign: 'center', fontSize: 12, fontWeight: 600, color: '#94A3B8' }}>
+                            Set a plan start date and duration for each line's project to see its real Time Plan here.
+                          </p>
+                        ) : (
+                          <div style={{ overflowX: 'auto' }}>
+                            <div style={{ minWidth: Math.max(700, 220 + ganttData.totalDays * 56), position: 'relative' }}>
+
+                              <div style={{ display: 'grid', gridTemplateColumns: gridTemplate, background: '#0B192C' }}>
+                                <div style={{ gridColumn: '1 / 2', gridRow: '1 / 3', padding: '10px 16px', fontSize: 9, fontWeight: 700, letterSpacing: '0.1em', color: '#94A3B8', display: 'flex', alignItems: 'center' }}>ACTIVITY</div>
+                                {(() => {
+                                  let acc = 0;
+                                  return ganttData.weekGroups.map((wg, i) => {
+                                    const start = acc + 2;
+                                    acc += wg.span;
+                                    return (
+                                      <div key={i} style={{ gridColumn: `${start} / span ${wg.span}`, gridRow: '1 / 2', padding: '10px 10px 2px', fontSize: 10, fontWeight: 800, letterSpacing: '0.06em', color: '#FFFFFF', textAlign: 'center', borderLeft: i > 0 ? '1px solid rgba(255,255,255,0.14)' : 'none' }}>
+                                        {wg.label}
+                                      </div>
+                                    );
+                                  });
+                                })()}
+                                {ganttData.dayLabels.map((d, i) => (
+                                  <div key={i} style={{ gridColumn: `${i + 2} / span 1`, gridRow: '2 / 3', padding: '2px 4px 8px', fontSize: 9, fontWeight: 700, color: '#94A3B8', textAlign: 'center' }}>{d}</div>
+                                ))}
+                              </div>
+
+                              {ganttData.lines.map((gl, idx) => (
+                                <div
+                                  key={gl.label}
+                                  onDragOver={e => e.preventDefault()}
+                                  onDrop={() => { if (draggedLine) { reorderLine(draggedLine, gl.label); setDraggedLine(null); } }}
+                                  style={{ borderLeft: '3px solid #DC0202', background: 'white', borderTop: idx > 0 ? '1px solid #E2E8F0' : 'none', opacity: draggedLine === gl.label ? 0.4 : 1 }}
+                                >
+                                  <div style={{ padding: '10px 16px 4px', fontSize: 11, fontWeight: 800, color: '#0F172A', background: '#FEF2F2', display: 'flex', alignItems: 'center', gap: 8 }}>
+                                    <span
+                                      draggable
+                                      onDragStart={() => setDraggedLine(gl.label)}
+                                      onDragEnd={() => setDraggedLine(null)}
+                                      title="Drag to reorder"
+                                      style={{ display: 'flex', cursor: 'grab', color: '#F87171' }}
+                                    >
+                                      <GripVertical style={{ width: 14, height: 14 }} />
+                                    </span>
+                                    {gl.label.toUpperCase()} <span style={{ fontWeight: 700, color: '#DC0202', marginLeft: 6, fontSize: 10 }}>{gl.weekLabel}</span>
+                                    <button
+                                      onClick={() => setActivityEditModal({ projectId: gl.projectId, activityId: null, name: '', startDay: 0, durationDays: 1 })}
+                                      style={{ display: 'flex', alignItems: 'center', gap: 4, border: 'none', background: 'transparent', color: '#0284C7', fontSize: 10, fontWeight: 700, cursor: 'pointer', padding: 0, marginLeft: 'auto' }}
+                                    >
+                                      <Plus style={{ width: 11, height: 11 }} /> Add activity
+                                    </button>
+                                  </div>
+
+                                  {gl.activities.map(act => (
+                                    <div
+                                      key={act.id}
+                                      onClick={() => setActivityEditModal({ projectId: gl.projectId, activityId: act.id, name: act.name, startDay: act.startDay, durationDays: act.durationDays, isContinuous: act.isContinuous })}
+                                      onDragOver={e => e.preventDefault()}
+                                      onDrop={e => {
+                                        e.stopPropagation();
+                                        e.preventDefault();
+                                        if (draggedBar && draggedBar.projectId === gl.projectId) {
+                                          const rect = e.currentTarget.getBoundingClientRect();
+                                          const labelColWidth = 220;
+                                          const dayWidth = (rect.width - labelColWidth) / Math.max(ganttData.totalDays, 1);
+                                          const xWithinGrid = e.clientX - rect.left - labelColWidth;
+                                          const globalDay = Math.round(xWithinGrid / dayWidth) - draggedBar.grabOffsetDays;
+                                          moveActivityToDay(gl.projectId, draggedBar.activityId, globalDay - gl.dayStart);
+                                          setDraggedBar(null);
+                                          return;
+                                        }
+                                        if (draggedActivity && draggedActivity.projectId === gl.projectId) {
+                                          reorderActivity(gl.projectId, draggedActivity.activityId, act.id);
+                                        }
+                                        setDraggedActivity(null);
+                                      }}
+                                      className="group/activity"
+                                      style={{ display: 'grid', gridTemplateColumns: gridTemplate, alignItems: 'center', minHeight: 36, borderTop: '1px solid #F1F5F9', cursor: 'pointer', opacity: (draggedActivity?.activityId === act.id || draggedBar?.activityId === act.id) ? 0.4 : 1 }}
+                                    >
+                                      <div style={{ padding: '0 16px', fontSize: 11, color: '#334155', display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
+                                        <span
+                                          draggable
+                                          onClick={e => e.stopPropagation()}
+                                          onDragStart={e => { e.stopPropagation(); setDraggedActivity({ projectId: gl.projectId, activityId: act.id }); }}
+                                          onDragEnd={() => setDraggedActivity(null)}
+                                          title="Drag to reorder"
+                                          style={{ display: 'flex', cursor: 'grab', color: '#CBD5E1', flexShrink: 0 }}
+                                        >
+                                          <GripVertical style={{ width: 12, height: 12 }} />
+                                        </span>
+                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{act.name}</span>
+                                      </div>
+                                      {act.isErrorFree ? (
+                                        <div
+                                          draggable
+                                          onDragStart={e => {
+                                            e.stopPropagation();
+                                            const rect = e.currentTarget.getBoundingClientRect();
+                                            const dayWidth = rect.width / Math.max(1, act.durationDays);
+                                            const grabOffsetDays = Math.round((e.clientX - rect.left) / dayWidth);
+                                            setDraggedBar({ projectId: gl.projectId, activityId: act.id, grabOffsetDays });
+                                          }}
+                                          onDragEnd={() => setDraggedBar(null)}
+                                          title="Drag to a different date"
+                                          style={{ gridColumn: act.col, height: 18, borderRadius: 999, overflow: 'hidden', display: 'flex', cursor: 'grab' }}
+                                        >
+                                          <div style={{ flex: act.amberFraction, backgroundColor: '#F59E0B' }} />
+                                          <div style={{ flex: 1 - act.amberFraction, backgroundColor: '#0B192C' }} />
+                                        </div>
+                                      ) : act.isContinuous ? (
+                                        <>
+                                          <div
+                                            draggable
+                                            onDragStart={e => {
+                                            e.stopPropagation();
+                                            const rect = e.currentTarget.getBoundingClientRect();
+                                            const dayWidth = rect.width / Math.max(1, act.durationDays);
+                                            const grabOffsetDays = Math.round((e.clientX - rect.left) / dayWidth);
+                                            setDraggedBar({ projectId: gl.projectId, activityId: act.id, grabOffsetDays });
+                                          }}
+                                            onDragEnd={() => setDraggedBar(null)}
+                                            title="Drag to a different date"
+                                            style={{ gridColumn: act.col, height: 18, borderRadius: act.greyCol ? '999px 0 0 999px' : 999, backgroundColor: '#0B192C', cursor: 'grab' }}
+                                          />
+                                          {act.greyCol && (
+                                            <div style={{ gridColumn: act.greyCol, height: 18, borderRadius: '0 999px 999px 0', backgroundColor: '#CBD5E1', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                              <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: '0.04em', color: '#475569' }}>
+                                                {idx === 0 ? 'CONTINUOUS LOADING (ALWAYS ACTIVE)' : 'CONTINUOUS LOADING'}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {act.showInfinity && (
+                                            <div style={{ gridColumn: `${ganttData.totalDays + 2} / span 1`, fontSize: 16, fontWeight: 800, color: '#94A3B8', textAlign: 'center' }}>∞</div>
+                                          )}
+                                        </>
+                                      ) : (
+                                        <div
+                                          draggable
+                                          onDragStart={e => {
+                                            e.stopPropagation();
+                                            const rect = e.currentTarget.getBoundingClientRect();
+                                            const dayWidth = rect.width / Math.max(1, act.durationDays);
+                                            const grabOffsetDays = Math.round((e.clientX - rect.left) / dayWidth);
+                                            setDraggedBar({ projectId: gl.projectId, activityId: act.id, grabOffsetDays });
+                                          }}
+                                          onDragEnd={() => setDraggedBar(null)}
+                                          title="Drag to a different date"
+                                          style={{ gridColumn: act.col, height: 18, borderRadius: 999, backgroundColor: '#0B192C', cursor: 'grab' }}
+                                        />
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              ))}
+
+                              {/* "Today" marker — dashed line at the current business day's
+                                  column, so progress against the plan reads at a glance.
+                                  Hidden outside the program's own date range. */}
+                              {(() => {
+                                if (!ganttData.programStart || !ganttData.programEnd || ganttData.totalDays === 0) return null;
+                                const today = new Date(); today.setHours(0, 0, 0, 0);
+                                if (today < ganttData.programStart || today > ganttData.programEnd) return null;
+                                const todayIdx = businessDaysBetween(ganttData.programStart, today);
+                                const frac = todayIdx / ganttData.totalDays;
+                                return (
+                                  <div
+                                    title={`Today — ${today.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`}
+                                    style={{
+                                      position: 'absolute', top: 0, bottom: 0,
+                                      left: `calc(220px + (100% - 220px) * ${frac})`,
+                                      borderLeft: '2px dashed #DC0202', zIndex: 5, pointerEvents: 'none',
+                                    }}
+                                  >
+                                    <span style={{ position: 'absolute', top: -2, left: 4, fontSize: 8.5, fontWeight: 800, letterSpacing: '0.04em', color: '#DC0202', backgroundColor: 'white', padding: '1px 4px', borderRadius: 4, whiteSpace: 'nowrap' }}>
+                                      TODAY
+                                    </span>
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      <p style={{ margin: '8px 0 0', fontSize: 10, color: '#94A3B8' }}>
+                        Bars: navy = execution · amber = in progress · grey = continuous loading stays active after go-live. Dashed red line = today.
+                      </p>
+                    </div>
+
+                    {/* Configure Time Plan */}
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        onClick={() => setTimePlanConfigOpen(o => !o)}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 700, color: '#475569', backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 999, padding: '6px 14px', cursor: 'pointer' }}
+                      >
+                        <Settings style={{ width: 13, height: 13 }} /> Configure Time Plan
+                      </button>
+                    </div>
+                    {timePlanConfigOpen && (
+                      <div style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 14, padding: 18, display: 'flex', flexWrap: 'wrap', gap: 16, alignSelf: 'flex-end' }}>
+                        <div>
+                          <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 4 }}>Error-free transactions (days)</label>
+                          <input
+                            type="number" min={1} max={20}
+                            value={timePlanConfig.errorFreeDays}
+                            onChange={e => persistTimePlanConfig({ ...timePlanConfig, errorFreeDays: Math.max(1, parseInt(e.target.value, 10) || 1) })}
+                            style={{ width: 100, fontSize: 13, fontWeight: 700, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 12px', outline: 'none' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 4 }}>App config start offset (days)</label>
+                          <input
+                            type="number" min={0} max={20}
+                            value={timePlanConfig.appConfigOffsetDays}
+                            onChange={e => persistTimePlanConfig({ ...timePlanConfig, appConfigOffsetDays: Math.max(0, parseInt(e.target.value, 10) || 0) })}
+                            style={{ width: 100, fontSize: 13, fontWeight: 700, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 12px', outline: 'none' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 4 }}>App configuration (days)</label>
+                          <input
+                            type="number" min={1} max={20}
+                            value={timePlanConfig.appConfigDays}
+                            onChange={e => persistTimePlanConfig({ ...timePlanConfig, appConfigDays: Math.max(1, parseInt(e.target.value, 10) || 1) })}
+                            style={{ width: 100, fontSize: 13, fontWeight: 700, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 12px', outline: 'none' }}
+                          />
+                        </div>
+                        <p style={{ width: '100%', margin: 0, fontSize: 10, color: '#94A3B8' }}>
+                          Applies to every line. Each line's own total duration still comes from its "Duration (weeks)" field in the project pop-up.
+                        </p>
+                      </div>
+                    )}
+
+                  </div>
+                  {machinesModalOpen && selProjectForDb && (
+                    <MachinesByCellModal
+                      targetDb={selProjectForDb.targetDb}
+                      lineLabel={selectedLabelFilter ?? selProjectForDb.area}
+                      onClose={() => setMachinesModalOpen(false)}
+                      onCountsChange={counts => setMappingCounts(prev => ({ ...prev, [selProjectForDb.id]: counts }))}
+                    />
+                  )}
+
+                  {plt68MachinesModalOpen && (
+                    <Plt68MachinesByAreaModal onClose={() => setPlt68MachinesModalOpen(false)} />
+                  )}
                 </div>
               );
             })()}
 
-            {/* ── Casos Levantados ── */}
-            <div id="report-cases" />
-            <AllFindingsPanel
-              projects={selectedPlantId
-                ? projects.filter(p => p.plant?.trim() === plants.find(pl => pl.id === selectedPlantId)?.name)
-                : projects}
-              selectedPlantName={selectedPlantId ? plants.find(pl => pl.id === selectedPlantId)?.name : undefined}
-              onOpenProject={(id) => {
-                const p = projects.find(x => x.id === id);
-                if (p) setSelectedProject(p);
-              }}
-            />
+            <div id="report-projects" />
+
           </div>
         )}
-
-        {/* Drag and Drop Uploader Area */}
-        <div id="report-upload" />
-        <div
-          className={`relative border-2 border-dashed rounded-3xl p-8 transition-all flex flex-col items-center justify-center text-center cursor-pointer ${
-            dragActive
-              ? 'border-emerald-500 bg-emerald-50/20 dark:bg-emerald-950/20'
-              : file 
-                ? 'border-emerald-200 bg-white dark:bg-slate-900 dark:border-emerald-900/30' 
-                : 'border-slate-200 dark:border-slate-800 hover:border-slate-400 bg-white dark:bg-slate-900 hover:bg-slate-50/50 dark:hover:bg-slate-850/50'
-          }`}
-          onDragEnter={handleDrag}
-          onDragLeave={handleDrag}
-          onDragOver={handleDrag}
-          onDrop={handleDrop}
-          onClick={() => document.getElementById('excel-file-input')?.click()}
-        >
-          <input
-            id="excel-file-input"
-            type="file"
-            className="hidden"
-            accept=".xlsx, .xls, .csv"
-            onChange={handleFileInput}
-          />
-          
-          <div className="w-14 h-14 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 rounded-2xl flex items-center justify-center mb-4 shadow-sm">
-            <UploadCloud className="w-7 h-7" />
-          </div>
-
-          {file ? (
-            <div className="space-y-1.5 animate-fade-in">
-              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">{file.name}</p>
-              <p className="text-[10px] text-slate-400 dark:text-slate-500 font-mono font-bold uppercase">{(file.size / 1024).toFixed(1)} KB • {file.name.toLowerCase().endsWith('.csv') ? 'CSV Document' : 'Excel Spreadsheet'}</p>
-              <div className="pt-2 flex justify-center">
-                <span className="bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 font-mono text-[9px] font-bold px-2 py-0.5 rounded-md border border-emerald-100 dark:border-emerald-900/30 flex items-center gap-1">
-                  <Check className="w-3 h-3" /> Ready
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                Drag and drop your Excel or CSV file here or <span className="text-emerald-600 dark:text-emerald-450 font-extrabold">browse your files</span>
-              </p>
-              <p className="text-[10px] text-slate-400 dark:text-slate-500 max-w-xs">
-                Supports standard spreadsheet formats .xlsx, .xls and flat CSV files
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* Copy-paste Backup Section (DLP Bypass compliance) */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 space-y-4">
-          <button
-            type="button"
-            onClick={() => setShowPasteArea(!showPasteArea)}
-            className="flex items-center justify-between w-full text-left focus:outline-none cursor-pointer"
-          >
-            <div>
-              <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                🔒 File uploads blocked by corporate policies (DLP)?
-              </h4>
-              <p className="text-[10px] text-slate-400 dark:text-slate-550 mt-0.5">
-                If your company blocks file uploads in Google Chrome, click here to paste the CSV content directly.
-              </p>
-            </div>
-            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-450 hover:text-emerald-700">
-              {showPasteArea ? 'Hide' : 'Paste text'}
-            </span>
-          </button>
-
-          {showPasteArea && (
-            <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800 animate-slide-up">
-              <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-normal">
-                Open your CSV file in Notepad, copy all content (<kbd className="bg-slate-100 dark:bg-slate-850 dark:text-slate-350 px-1 rounded font-mono font-bold text-[9px]">Ctrl+A</kbd> and <kbd className="bg-slate-100 dark:bg-slate-850 dark:text-slate-350 px-1 rounded font-mono font-bold text-[9px]">Ctrl+C</kbd>) and paste it below:
-              </p>
-              <textarea
-                value={pastedText}
-                onChange={(e) => setPastedText(e.target.value)}
-                placeholder={`OP;Description;StationID;StationName;ParentAssembly;AssignedComponent\n1616;Assemble Bushing;SD802524X02;OP83A: Assemble Tele Bushing - Station 2;T_BUSH;LJCKT\n1616;Assemble Bushing;SD802524X03;OP83A: Assemble Tele Bushing - Station 3;T_BUSH;NONE`}
-                rows={6}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-205 dark:border-slate-800 rounded-2xl p-4 font-mono text-[11px] text-slate-705 dark:text-slate-205 focus:ring-2 focus:ring-emerald-500 focus:outline-none transition-all placeholder:text-slate-400 select-text"
-              />
-              <button
-                type="button"
-                onClick={handleAnalyzePastedCsv}
-                disabled={loading || !pastedText.trim()}
-                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs px-5 py-2.5 rounded-xl transition-all shadow-md active:scale-95 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" /> Analyze Pasted CSV Text
-              </button>
-            </div>
-          )}
-        </div>
 
         {/* Loading / Processing animation state */}
         {loading && (
@@ -3795,6 +4687,7 @@ export default function TraceInputAnalizer({
           <CreateProjectModal
             operations={operations}
             targetDb={targetDb}
+            availableDatabases={availableDatabases}
             plants={plants}
             labels={areaLabels}
             onSave={handleSaveProject}
@@ -3810,12 +4703,218 @@ export default function TraceInputAnalizer({
             project={selectedProject}
             plants={plants}
             areaLabels={areaLabels}
+            availableDatabases={availableDatabases}
             onClose={() => setSelectedProject(null)}
             onUpdate={updated => {
               handleUpdateProject(updated);
               setSelectedProject(updated);
             }}
           />
+        )}
+      </AnimatePresence>
+
+      {/* Report Settings Modal */}
+      <AnimatePresence>
+        {reportSettingsOpen && (
+          <ReportSettingsModal
+            projects={projects}
+            availableDatabases={availableDatabases}
+            onUpdateProject={handleUpdateProject}
+            onClose={() => setReportSettingsOpen(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Add/edit a Working Today / Completed bullet */}
+      <AnimatePresence>
+        {activityModal && (
+          <div
+            onClick={() => setActivityModal(null)}
+            style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15,23,42,0.5)', backdropFilter: 'blur(3px)', zIndex: 60, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              style={{ backgroundColor: 'white', borderRadius: 16, padding: 20, width: '100%', maxWidth: 380, boxShadow: '0 24px 64px rgba(0,0,0,0.2)', display: 'flex', flexDirection: 'column', gap: 14 }}
+            >
+              <p style={{ margin: 0, fontSize: 12, fontWeight: 800, color: '#0F172A' }}>
+                {activityModal.itemId ? 'Edit activity' : 'Add activity'}
+              </p>
+              <div>
+                <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6 }}>Owner</label>
+                <OwnerPicker
+                  value={activityModal.owner}
+                  onChange={name => setActivityModal(m => m && { ...m, owner: name })}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6 }}>What's being done</label>
+                <textarea
+                  autoFocus
+                  value={activityModal.text}
+                  onChange={e => setActivityModal(m => m && { ...m, text: e.target.value })}
+                  placeholder="e.g. Mapping Ford stations in Mapping Audit"
+                  rows={2}
+                  style={{ width: '100%', boxSizing: 'border-box', fontSize: 12.5, lineHeight: 1.5, color: '#334155', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 10px', outline: 'none', resize: 'vertical', fontFamily: 'inherit' }}
+                />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+                {activityModal.itemId ? (
+                  <button
+                    onClick={deleteActivityModal}
+                    style={{ border: 'none', background: 'transparent', color: '#DC2626', fontSize: 11.5, fontWeight: 700, cursor: 'pointer', padding: '8px 0' }}
+                  >Delete</button>
+                ) : <span />}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    onClick={() => setActivityModal(null)}
+                    style={{ fontSize: 12, fontWeight: 700, color: '#475569', border: '1px solid #E2E8F0', borderRadius: 999, padding: '8px 18px', backgroundColor: 'white', cursor: 'pointer' }}
+                  >Cancel</button>
+                  <button
+                    onClick={saveActivityModal}
+                    disabled={!activityModal.text.trim()}
+                    style={{ fontSize: 12, fontWeight: 700, color: 'white', border: 'none', borderRadius: 999, padding: '8px 18px', backgroundColor: activityModal.text.trim() ? '#0B192C' : '#CBD5E1', cursor: activityModal.text.trim() ? 'pointer' : 'default' }}
+                  >Save</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Add/edit a Decision or Risk bullet */}
+      <AnimatePresence>
+        {textItemModal && (
+          <div
+            onClick={() => setTextItemModal(null)}
+            style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15,23,42,0.5)', backdropFilter: 'blur(3px)', zIndex: 60, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              style={{ backgroundColor: 'white', borderRadius: 16, padding: 20, width: '100%', maxWidth: 380, boxShadow: '0 24px 64px rgba(0,0,0,0.2)', display: 'flex', flexDirection: 'column', gap: 14 }}
+            >
+              <p style={{ margin: 0, fontSize: 12, fontWeight: 800, color: '#0F172A' }}>
+                {textItemModal.index !== null ? 'Edit' : 'Add'} {textItemModal.kind === 'decision' ? 'decision' : 'risk'}
+              </p>
+              <textarea
+                autoFocus
+                value={textItemModal.text}
+                onChange={e => setTextItemModal(m => m && { ...m, text: e.target.value })}
+                placeholder={textItemModal.kind === 'decision' ? 'Decision to make…' : 'Risk or blocker…'}
+                rows={2}
+                style={{ width: '100%', boxSizing: 'border-box', fontSize: 12.5, lineHeight: 1.5, color: '#334155', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 10px', outline: 'none', resize: 'vertical', fontFamily: 'inherit' }}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                {textItemModal.index !== null ? (
+                  <button
+                    onClick={deleteTextItemModal}
+                    style={{ border: 'none', background: 'transparent', color: '#DC2626', fontSize: 11.5, fontWeight: 700, cursor: 'pointer', padding: '8px 0' }}
+                  >Delete</button>
+                ) : <span />}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    onClick={() => setTextItemModal(null)}
+                    style={{ fontSize: 12, fontWeight: 700, color: '#475569', border: '1px solid #E2E8F0', borderRadius: 999, padding: '8px 18px', backgroundColor: 'white', cursor: 'pointer' }}
+                  >Cancel</button>
+                  <button
+                    onClick={saveTextItemModal}
+                    disabled={!textItemModal.text.trim()}
+                    style={{ fontSize: 12, fontWeight: 700, color: 'white', border: 'none', borderRadius: 999, padding: '8px 18px', backgroundColor: textItemModal.text.trim() ? '#0B192C' : '#CBD5E1', cursor: textItemModal.text.trim() ? 'pointer' : 'default' }}
+                  >Save</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Add/edit/delete a Time Plan activity */}
+      <AnimatePresence>
+        {activityEditModal && (
+          <div
+            onClick={() => setActivityEditModal(null)}
+            style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15,23,42,0.5)', backdropFilter: 'blur(3px)', zIndex: 60, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              style={{ backgroundColor: 'white', borderRadius: 16, padding: 20, width: '100%', maxWidth: 380, boxShadow: '0 24px 64px rgba(0,0,0,0.2)', display: 'flex', flexDirection: 'column', gap: 14 }}
+            >
+              <p style={{ margin: 0, fontSize: 12, fontWeight: 800, color: '#0F172A' }}>
+                {activityEditModal.activityId ? 'Edit activity' : 'Add activity'}
+              </p>
+              <div>
+                <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6 }}>Name</label>
+                <input
+                  autoFocus
+                  value={activityEditModal.name}
+                  onChange={e => setActivityEditModal(m => m && { ...m, name: e.target.value })}
+                  placeholder="e.g. Operator training"
+                  style={{ width: '100%', boxSizing: 'border-box', fontSize: 12.5, color: '#334155', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 10px', outline: 'none' }}
+                />
+              </div>
+              {(() => {
+                const editProject = projects.find(p => p.id === activityEditModal.projectId);
+                const editLabel = editProject?.area?.trim();
+                // The line's real calendar position (ganttData's cumulative placement), not
+                // its raw planStartDate — they only agree when this line is first in order.
+                const lineStart = (editLabel && effectiveLineStartDate[editLabel])
+                  || (editProject ? new Date(`${editProject.planStartDate || editProject.createdAt.slice(0, 10)}T00:00:00`) : new Date());
+                const startDate = addBusinessDays(lineStart, activityEditModal.startDay);
+                const endDate = addBusinessDays(lineStart, activityEditModal.startDay + activityEditModal.durationDays - 1);
+                return (
+                  <div style={{ display: 'flex', gap: 12 }}>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6 }}>Start date</label>
+                      <input
+                        type="date"
+                        value={toLocalISODate(startDate)}
+                        onChange={e => {
+                          if (!e.target.value) return;
+                          const newStart = new Date(`${e.target.value}T00:00:00`);
+                          const newStartDay = Math.max(0, businessDaysBetween(lineStart, newStart));
+                          setActivityEditModal(m => m && { ...m, startDay: newStartDay });
+                        }}
+                        style={{ width: '100%', boxSizing: 'border-box', fontSize: 12.5, fontWeight: 700, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 12px', outline: 'none' }}
+                      />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ display: 'block', fontSize: 9.5, fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6 }}>End date</label>
+                      <input
+                        type="date"
+                        value={toLocalISODate(endDate)}
+                        onChange={e => {
+                          if (!e.target.value) return;
+                          const newEnd = new Date(`${e.target.value}T00:00:00`);
+                          const newDuration = Math.max(1, businessDaysBetween(startDate, newEnd) + 1);
+                          setActivityEditModal(m => m && { ...m, durationDays: newDuration });
+                        }}
+                        style={{ width: '100%', boxSizing: 'border-box', fontSize: 12.5, fontWeight: 700, color: '#0F172A', border: '1.5px solid #E2E8F0', borderRadius: 10, padding: '8px 12px', outline: 'none' }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+              <p style={{ margin: 0, fontSize: 10, color: '#94A3B8' }}>Dates are this line's own schedule — weekends are skipped automatically.</p>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+                {activityEditModal.activityId && !activityEditModal.isContinuous ? (
+                  <button
+                    onClick={deleteActivityEditModal}
+                    style={{ display: 'flex', alignItems: 'center', gap: 4, border: 'none', background: 'transparent', color: '#DC2626', fontSize: 11.5, fontWeight: 700, cursor: 'pointer', padding: '8px 0' }}
+                  ><Trash2 style={{ width: 13, height: 13 }} /> Delete</button>
+                ) : <span />}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    onClick={() => setActivityEditModal(null)}
+                    style={{ fontSize: 12, fontWeight: 700, color: '#475569', border: '1px solid #E2E8F0', borderRadius: 999, padding: '8px 18px', backgroundColor: 'white', cursor: 'pointer' }}
+                  >Cancel</button>
+                  <button
+                    onClick={saveActivityEditModal}
+                    disabled={!activityEditModal.name.trim()}
+                    style={{ fontSize: 12, fontWeight: 700, color: 'white', border: 'none', borderRadius: 999, padding: '8px 18px', backgroundColor: activityEditModal.name.trim() ? '#0B192C' : '#CBD5E1', cursor: activityEditModal.name.trim() ? 'pointer' : 'default' }}
+                  >Save</button>
+                </div>
+              </div>
+            </div>
+          </div>
         )}
       </AnimatePresence>
 

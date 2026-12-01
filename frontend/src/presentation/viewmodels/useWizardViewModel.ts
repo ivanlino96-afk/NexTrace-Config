@@ -3,6 +3,7 @@ import { WizardState, GroupEntry, MachineEntry, LineCell, AssemblyDef, LineGroup
 import {
   createCellUseCase,
   createAssemblyUseCase,
+  updateAssemblyUseCase,
   createGroupUseCase,
   createOperationUseCase
 } from '../../di';
@@ -147,6 +148,29 @@ export function useWizardViewModel({
         `SQL Server Error (FK Conflict): ${err.message || 'Unknown error'}`
       ]);
       showToast(err.message || 'Error creating assembly catalog', 'error');
+      throw err;
+    } finally {
+      setLoading?.(false);
+    }
+  }, [refreshData, showToast, appendLog, setLoading]);
+
+  const handleUpdateAssemblyInline = useCallback(async (id: number, def: Omit<AssemblyDef, 'id'>): Promise<AssemblyDef> => {
+    const cmdStr = `sqlcmd -S SERVER -Q "UPDATE TA_ASSEMBLY_DEF SET Name='${def.Name}', Description='${def.Description}', Parent=${def.Parent ? `'${def.Parent}'` : 'NULL'}, MainSerial=${def.MainSerial}, SerialLength=${def.SerialLength !== null ? def.SerialLength : 'NULL'} WHERE id=${id}"`;
+    setLoading?.(true);
+    try {
+      const asm = await updateAssemblyUseCase.execute(id, def);
+      await refreshData();
+      appendLog(cmdStr, [
+        "(1 row affected)",
+        `Assembly component '${asm.Name}' updated successfully in catalogs.`
+      ]);
+      return asm;
+    } catch (err: any) {
+      appendLog(cmdStr, [
+        `Msg 547, Level 16, State 0`,
+        `SQL Server Error (FK Conflict): ${err.message || 'Unknown error'}`
+      ]);
+      showToast(err.message || 'Error updating assembly catalog', 'error');
       throw err;
     } finally {
       setLoading?.(false);
@@ -418,6 +442,7 @@ export function useWizardViewModel({
     handleCloseWizard,
     handleAddCellInline,
     handleAddAssemblyInline,
+    handleUpdateAssemblyInline,
     handleAddGroupInline,
     handleAddOperationInline,
     resetWizard

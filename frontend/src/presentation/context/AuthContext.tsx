@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { AccountInfo } from '@azure/msal-browser';
-import { msalInstance, msalReady, acquireAccessToken } from '../../config/msalInstance';
+import { msalInstance, msalReady, acquireAccessToken, fetchUserPhotoUrl } from '../../config/msalInstance';
 import { loginRequest } from '../../config/msalConfig';
 
 interface AuthContextType {
@@ -9,6 +9,7 @@ interface AuthContextType {
   isInitializing: boolean;
   isAdmin: boolean;
   justSignedIn: boolean;
+  avatarUrl: string | null;
   clearJustSignedIn: () => void;
   login: () => Promise<void>;
   logout: () => Promise<void>;
@@ -21,6 +22,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [isInitializing, setIsInitializing] = useState(true);
   const [justSignedIn, setJustSignedIn] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
 
   useEffect(() => {
     msalReady.then(({ isRedirectReturn }) => {
@@ -31,6 +33,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     });
   }, []);
+
+  useEffect(() => {
+    if (!account) {
+      setAvatarUrl(null);
+      return;
+    }
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    fetchUserPhotoUrl().then((url) => {
+      if (cancelled) {
+        if (url) URL.revokeObjectURL(url);
+        return;
+      }
+      createdUrl = url;
+      setAvatarUrl(url);
+    });
+    return () => {
+      cancelled = true;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [account]);
 
   const clearJustSignedIn = useCallback(() => {
     setJustSignedIn(false);
@@ -49,7 +72,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   return (
     <AuthContext.Provider
-      value={{ account, isAuthenticated: !!account, isInitializing, isAdmin, justSignedIn, clearJustSignedIn, login, logout, getAccessToken: acquireAccessToken }}
+      value={{ account, isAuthenticated: !!account, isInitializing, isAdmin, justSignedIn, avatarUrl, clearJustSignedIn, login, logout, getAccessToken: acquireAccessToken }}
     >
       {children}
     </AuthContext.Provider>

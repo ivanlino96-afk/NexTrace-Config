@@ -1,4 +1,4 @@
-import { IHierarchyRepository, IDbConfigRepository, ITraceAuditRepository } from '../../domain/repositories';
+import { IHierarchyRepository, IDbConfigRepository, ITraceAuditRepository, IIndexHealthRepository, IFixAdvisorRepository } from '../../domain/repositories';
 import { ApiService } from '../datasources/api';
 import {
   LineCell,
@@ -9,8 +9,15 @@ import {
   DashboardMetrics,
   DashboardKpiMetrics,
   DashboardKpiSnapshotDiff,
+  StationReadyState,
+  MappingAuditState,
   TraceBufferByStation,
-  GroupComponents
+  GroupComponents,
+  TraceMappingRow,
+  IndexHealthSnapshot,
+  FixRecommendationRequest,
+  FixRecommendation,
+  FixAdvisorStatus
 } from '../../domain/entities';
 
 export class HierarchyRepositoryImpl implements IHierarchyRepository {
@@ -20,6 +27,14 @@ export class HierarchyRepositoryImpl implements IHierarchyRepository {
 
   async submitDashboardKpiSnapshot(dbName: string, metrics: DashboardKpiMetrics): Promise<DashboardKpiSnapshotDiff> {
     return ApiService.submitDashboardKpiSnapshot(dbName, metrics);
+  }
+
+  async getStationReadyState(dbName: string): Promise<StationReadyState> {
+    return ApiService.getStationReadyState(dbName);
+  }
+
+  async setStationReady(dbName: string, operationId: number, ready: boolean): Promise<StationReadyState> {
+    return ApiService.setStationReady(dbName, operationId, ready);
   }
 
   async getCells(): Promise<LineCell[]> {
@@ -36,6 +51,10 @@ export class HierarchyRepositoryImpl implements IHierarchyRepository {
 
   async createAssembly(assembly: Omit<AssemblyDef, 'id'>): Promise<AssemblyDef> {
     return ApiService.createAssembly(assembly);
+  }
+
+  async updateAssembly(id: number, assembly: Omit<AssemblyDef, 'id'>): Promise<AssemblyDef> {
+    return ApiService.updateAssembly(id, assembly);
   }
 
   async getGroupComponents(groupId: number): Promise<GroupComponents> {
@@ -65,6 +84,14 @@ export class HierarchyRepositoryImpl implements IHierarchyRepository {
   async updateStationFields(id: number, data: { station_name: string; station_id: string; op: number; id_group: number; current_op: number }): Promise<LineOperation> {
     return ApiService.updateStationFields(id, data);
   }
+
+  async updateGroupAssembly(groupId: number, assemblyName: string): Promise<LineGroup> {
+    return ApiService.updateGroupAssembly(groupId, assemblyName);
+  }
+
+  async updateGroupAsmFlag(groupId: number, value: number): Promise<LineGroup> {
+    return ApiService.updateGroupAsmFlag(groupId, value);
+  }
 }
 
 export class DbConfigRepositoryImpl implements IDbConfigRepository {
@@ -90,5 +117,47 @@ export class DbConfigRepositoryImpl implements IDbConfigRepository {
 export class TraceAuditRepositoryImpl implements ITraceAuditRepository {
   async getStationsByError(): Promise<TraceBufferByStation[]> {
     return ApiService.getTraceBufferByStation();
+  }
+
+  async getStationsByErrorForDb(dbName: string): Promise<TraceBufferByStation[]> {
+    return ApiService.getTraceBufferByStationForDb(dbName);
+  }
+
+  async getMappingAuditState(dbName: string): Promise<MappingAuditState> {
+    return ApiService.getMappingAuditState(dbName);
+  }
+
+  async setMappingAuditReady(dbName: string, stationKey: string, mapped: boolean): Promise<MappingAuditState> {
+    return ApiService.setMappingAuditReady(dbName, stationKey, mapped);
+  }
+
+  async getTraceMappingForGroup(groupId: number, targetDb: string): Promise<TraceMappingRow[]> {
+    return ApiService.getTraceMappingForGroup(groupId, targetDb);
+  }
+
+  async updateMappingRowName(rowId: number, displayName: string, targetDb: string): Promise<{ status: string }> {
+    return ApiService.updateMappingRowName(rowId, displayName, targetDb);
+  }
+
+  async deleteMappingRow(rowId: number, targetDb: string): Promise<{ status: string }> {
+    return ApiService.deleteMappingRow(rowId, targetDb);
+  }
+}
+
+export class IndexHealthRepositoryImpl implements IIndexHealthRepository {
+  async getAlerts(): Promise<IndexHealthSnapshot> {
+    return ApiService.getIndexHealthAlerts();
+  }
+}
+
+export class FixAdvisorRepositoryImpl implements IFixAdvisorRepository {
+  async getRecommendation(req: FixRecommendationRequest, signal?: AbortSignal): Promise<FixRecommendation> {
+    return ApiService.getFixRecommendation(req, signal);
+  }
+  async recordSuccess(code: number, variant: string | null): Promise<{ recorded: boolean }> {
+    return ApiService.recordFixSuccess(code, variant);
+  }
+  async getStatus(signal?: AbortSignal): Promise<FixAdvisorStatus> {
+    return ApiService.getFixAdvisorStatus(signal);
   }
 }

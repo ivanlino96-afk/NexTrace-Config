@@ -7,6 +7,7 @@ import {
 import { LineOperation, NHCPlant } from '../../domain/entities';
 
 export interface PhaseProgress {
+  phase0: number;
   phase1: number;
   phase2: number;
   phase3: number;
@@ -34,6 +35,8 @@ export interface NHCProject {
   area: string;
   plant?: string;
   createdAt: string;
+  // Stamped on every edit (handleUpdateProject) — drives the "Last updated" shown on Report.
+  updatedAt?: string;
   targetDb: string;
   totalMachines: number;
   registeredMachines: number;
@@ -42,6 +45,31 @@ export interface NHCProject {
   phases: PhaseProgress;
   implementationPercent: number;
   findings?: Finding[];
+  // Real schedule for the Time Plan Gantt — a planned start date + duration in
+  // weeks is all we capture; per-phase positions inside that span are derived,
+  // never separately dated.
+  planStartDate?: string;
+  planWeeks?: number;
+  // Manual override for the Report indicators when this line has no live db to query
+  // yet (e.g. a new plant before its NexTrace db exists) — set from Report Settings.
+  manualMachines?: { enabled: boolean; total: number; mapped: number };
+  // Time Plan activities for this line — editable per project (add/remove/reposition).
+  // Undefined means "use the built-in defaults" (seeded from Configure Time Plan).
+  timePlanActivities?: TimePlanActivity[];
+}
+
+export interface TimePlanActivity {
+  id: string;
+  name: string;
+  startDay: number;
+  durationDays: number;
+  // Only the seeded "Error-free transactions" activity ties its fill to the real
+  // Mapping Audit % — a custom activity has no real metric to show, so it's a plain bar.
+  isErrorFree?: boolean;
+  // Renders as navy for its own startDay/durationDays span, then keeps going (grey,
+  // or an ∞ mark on the last line) — editable and reorderable like any activity,
+  // but never removable, since every line always has something continuously active.
+  isContinuous?: boolean;
 }
 
 interface ProjectStats {
@@ -54,6 +82,7 @@ interface ProjectStats {
 interface Props {
   operations: LineOperation[];
   targetDb: string;
+  availableDatabases: string[];
   plants: NHCPlant[];
   labels: string[];
   onSave: (project: NHCProject) => void;
@@ -98,10 +127,16 @@ async function extractStationIds(file: File): Promise<string[]> {
 
 const CIRC = 2 * Math.PI * 20;
 
-export default function CreateProjectModal({ operations, targetDb, plants, labels, onSave, onClose }: Props) {
+export default function CreateProjectModal({ operations, targetDb, availableDatabases, plants, labels, onSave, onClose }: Props) {
   const [projectName, setProjectName] = useState('');
   const [area, setArea] = useState('');
   const [plantName, setPlantName] = useState('');
+  // Defaults to whatever db is globally active, but is independently editable —
+  // a project's real db (e.g. "Ford" → NexTrace_CD6) can differ from whatever
+  // happens to be active in the app at creation time.
+  const [localTargetDb, setLocalTargetDb] = useState(targetDb);
+  const [planStartDate, setPlanStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [planWeeks, setPlanWeeks] = useState(3);
   const [file, setFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [parsing, setParsing] = useState(false);
@@ -156,20 +191,22 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
 
   const handleSave = () => {
     if (!projectName.trim() || !stats) return;
-    const phases: PhaseProgress = { phase1: 0, phase2: 0, phase3: stats.coverage, phase4: 0, phase5: 0 };
+    const phases: PhaseProgress = { phase0: 100, phase1: 0, phase2: 0, phase3: stats.coverage, phase4: 0, phase5: 0 };
     // Phase 3 is auto-calculated; if >= 10% the previous steps are considered complete
     if (stats.coverage >= 10) {
       phases.phase1 = 100;
       phases.phase2 = 100;
     }
-    const implementationPercent = Math.round((phases.phase1 + phases.phase2 + phases.phase3 + phases.phase4 + phases.phase5) / 5);
+    const implementationPercent = Math.round((phases.phase0 + phases.phase1 + phases.phase2 + phases.phase3 + phases.phase4 + phases.phase5) / 6);
     onSave({
       id: crypto.randomUUID(),
       name: projectName.trim(),
       area: area.trim(),
       plant: plantName.trim(),
       createdAt: new Date().toISOString(),
-      targetDb,
+      targetDb: localTargetDb,
+      planStartDate,
+      planWeeks,
       totalMachines: stats.total,
       registeredMachines: stats.registered,
       coveragePercent: stats.coverage,
@@ -277,6 +314,65 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
                 No labels — create them in the main panel
               </div>
             )}
+          </div>
+
+          {/* Target database — independent of whichever db is currently active in the app */}
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
+              Target Database
+            </label>
+            {availableDatabases.length > 0 ? (
+              <select
+                value={localTargetDb}
+                onChange={e => setLocalTargetDb(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all appearance-none cursor-pointer font-mono"
+              >
+                {!availableDatabases.includes(localTargetDb) && (
+                  <option value={localTargetDb}>{localTargetDb}</option>
+                )}
+                {availableDatabases.map(db => (
+                  <option key={db} value={db}>{db}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={localTargetDb}
+                onChange={e => setLocalTargetDb(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-mono font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all"
+              />
+            )}
+            <p className="text-[10px] text-slate-400 dark:text-slate-600">
+              Database this project's Mapping Audit / Information Mapping is sourced from. Defaults to the currently active database — change it if this project tracks a different line's db.
+            </p>
+          </div>
+
+          {/* Plan start + duration — drives the Time Plan Gantt, 2 columns */}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
+                Plan start date
+              </label>
+              <input
+                type="date"
+                value={planStartDate}
+                onChange={e => setPlanStartDate(e.target.value)}
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase">
+                Duration (weeks)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={52}
+                value={planWeeks}
+                onChange={e => setPlanWeeks(Math.min(52, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-600 transition-all"
+              />
+            </div>
           </div>
 
           {/* File drop zone */}
@@ -409,7 +505,7 @@ export default function CreateProjectModal({ operations, targetDb, plants, label
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
                   Found <strong className="text-slate-700 dark:text-slate-300">{stats.total}</strong> stations in the roadmap.{' '}
                   <strong className="text-emerald-600 dark:text-emerald-400">{stats.registered}</strong> are already configured in{' '}
-                  <span className="font-mono text-sky-600 dark:text-sky-400">{targetDb}</span>.
+                  <span className="font-mono text-sky-600 dark:text-sky-400">{localTargetDb}</span>.
                 </p>
               </motion.div>
             )}

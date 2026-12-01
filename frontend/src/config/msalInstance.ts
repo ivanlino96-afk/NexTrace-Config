@@ -4,7 +4,7 @@ import {
   AuthenticationResult,
   InteractionRequiredAuthError,
 } from '@azure/msal-browser';
-import { msalConfig, loginRequest } from './msalConfig';
+import { msalConfig, loginRequest, graphPhotoRequest } from './msalConfig';
 
 export const msalInstance = new PublicClientApplication(msalConfig);
 
@@ -45,5 +45,26 @@ export async function acquireAccessToken(): Promise<string> {
       throw new Error('Redirigiendo para renovar sesión de Microsoft Entra ID...');
     }
     throw err;
+  }
+}
+
+export async function fetchUserPhotoUrl(): Promise<string | null> {
+  await msalReady;
+  const account = msalInstance.getActiveAccount();
+  if (!account) return null;
+  try {
+    const result = await msalInstance.acquireTokenSilent({ ...graphPhotoRequest, account });
+    const res = await fetch('https://graph.microsoft.com/v1.0/me/photo/$value', {
+      headers: { Authorization: `Bearer ${result.accessToken}` },
+    });
+    if (!res.ok) {
+      console.warn('[Graph photo] HTTP', res.status, await res.text().catch(() => ''));
+      return null;
+    }
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  } catch (err) {
+    console.warn('[Graph photo] token/fetch error', err);
+    return null;
   }
 }

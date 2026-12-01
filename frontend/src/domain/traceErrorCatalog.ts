@@ -103,6 +103,71 @@ export const TRACE_ERROR_CATALOG: TraceErrorEntry[] = [
         action: 'run_sql',
       },
     ],
+    variants: [
+      {
+        id: 'trailing_missing_value',
+        label: 'Header Without Value (trailing)',
+        description:
+          'The DATA string ends with a header token that has no value at all — not even an empty one (e.g. "...,ZONE,,STATION,,MATERIAL" ' +
+          'where the trailing "MATERIAL" header has nothing after it). The station always sends this field last and sometimes omits its value ' +
+          'entirely instead of sending an empty string like it does for the fields before it. Recoverable: append the missing value ' +
+          '(commonly empty, matching the adjacent fields) to complete the pair.',
+        troubleshooting: [
+          {
+            id: '11_trailing_inspect',
+            label: 'Confirm the orphan token is the last one and is a header',
+            description:
+              'Open the Fix Error Wizard for this station\'s error 11 — it loads a sample DATA string, splits it by comma, and flags the ' +
+              'odd-one-out token. Confirm the flagged token sits at the very end of the string and is playing the "Header" role (even position).',
+          },
+          {
+            id: '11_trailing_append',
+            label: 'Append the missing value',
+            description:
+              'Enter the value this trailing header should have received (leave empty to match the common pattern seen in production, ' +
+              'where this field is usually blank). The wizard generates an UPDATE that appends ",<value>" only to records whose DATA ' +
+              'ends with that exact header name — other variants are never touched.',
+            action: 'run_sql',
+          },
+          {
+            id: '11_trailing_reset',
+            label: 'Reset PROCESSING_ERROR to 0',
+            description: 'After the append, reset PROCESSING_ERROR = 0 so NexTrace reprocesses the now-even DATA string.',
+            action: 'run_sql',
+          },
+        ],
+      },
+      {
+        id: 'missing_header',
+        label: 'Value Without Header',
+        description:
+          'A value token appears with no header before it (two values in a row, e.g. "H1,v1,v2,H3,v3" — "v2" has no header). ' +
+          'The station dropped a header name while keeping its value. Recoverable only if the intended header name is known.',
+        troubleshooting: [
+          {
+            id: '11_missing_header_select',
+            label: 'Select the orphan value token',
+            description:
+              'In the Fix Error Wizard\'s token table, click the row holding the orphan value (role "Value", no header before it) ' +
+              'to mark it as the insertion point.',
+          },
+          {
+            id: '11_missing_header_insert',
+            label: 'Insert the missing header name',
+            description:
+              'Enter the header name that should precede the orphan value and run the generated UPDATE, which inserts "<name>," ' +
+              'right before that token for every record of this station with error 11.',
+            action: 'run_sql',
+          },
+          {
+            id: '11_missing_header_reset',
+            label: 'Reset PROCESSING_ERROR to 0',
+            description: 'After the insert, reset PROCESSING_ERROR = 0 so NexTrace reprocesses the now-even DATA string.',
+            action: 'run_sql',
+          },
+        ],
+      },
+    ],
   },
   {
     code: 12,

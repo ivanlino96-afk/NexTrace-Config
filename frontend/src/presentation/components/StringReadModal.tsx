@@ -1,33 +1,13 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, FileSearch, AlertTriangle, CheckCircle2, Copy } from 'lucide-react';
+import { repairGluedTokens } from '../../domain/dataStringParser';
 
 interface DataRow {
   pos: number;
   header: string;
   value: string;
   issue: 'Empty header' | 'Numeric header' | 'Duplicate' | 'Missing comma (auto-repaired)' | null;
-}
-
-// Un token puede venir sin la coma que separa header de valor (dato de origen mal formado).
-// Se detecta y se parte antes del pareo posicional normal.
-const GLUED_TOKEN_RE = /^([A-Za-z_][A-Za-z0-9_\- ]*?)(-?\d+(?:\.\d+)?)$/;
-
-function repairGluedTokens(raw: string): { parts: string[]; repairedIdx: Set<number> } {
-  const original = raw.split(',');
-  const parts: string[] = [];
-  const repairedIdx = new Set<number>();
-  for (const rawToken of original) {
-    const token = rawToken.trim();
-    const m = token.match(GLUED_TOKEN_RE);
-    if (m) {
-      repairedIdx.add(parts.length);
-      parts.push(m[1].trim(), m[2]);
-    } else {
-      parts.push(token);
-    }
-  }
-  return { parts, repairedIdx };
 }
 
 function parseDataString(raw: string): DataRow[] {

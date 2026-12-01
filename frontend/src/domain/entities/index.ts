@@ -123,6 +123,47 @@ export interface RunParseResult {
   raw_log: string[];
 }
 
+export interface ErrorBreakdownEntry {
+  code: number;
+  count: number;
+}
+
+export interface StationLiveStats {
+  remaining: number;
+  errors_total: number;
+  error_breakdown: ErrorBreakdownEntry[];
+}
+
+export interface DrainDateRange {
+  from: string; // YYYY-MM-DD
+  to: string;   // YYYY-MM-DD, exclusivo
+}
+
+export interface ActiveDrain {
+  run_id: string;
+  station_op: number;
+  db_name: string;
+  processed_total: number;
+  errors_total: number;
+  remaining: number;
+  error_breakdown?: ErrorBreakdownEntry[];
+  date_from?: string | null;
+  date_to?: string | null;
+}
+
+export interface DrainProgressEvent {
+  processed_total: number;
+  errors_total: number;
+  remaining: number;
+  chunk_attempted?: number;
+  error_breakdown?: ErrorBreakdownEntry[];
+  done?: boolean;
+  cancelled?: boolean;
+  stalled?: boolean;
+  error?: boolean;
+  msg?: string;
+}
+
 export interface RecordPullDestination {
   ID: number;
   Server: string;
@@ -156,6 +197,30 @@ export interface RecordPullGroup {
   useModel: boolean;
   LastRecID: number | null;
   LastRunTime: string | null;
+}
+
+export interface RecordPullGroupUpdate {
+  enabled?: boolean;
+  freq_sec?: number;
+  use_model?: boolean;
+  num_recs_pull?: string;
+}
+
+export interface RecordPullJobHistoryEntry {
+  run_datetime: string;
+  run_status: number; // 0=Failed, 1=Succeeded, 2=Retry, 3=Canceled, 4=InProgress
+  duration_seconds: number;
+  message: string | null;
+}
+
+export interface RecordPullGroupJobHistory {
+  job_name: string | null;
+  history: RecordPullJobHistoryEntry[];
+}
+
+export interface RecordPullGroupJobStatus {
+  job_name: string;
+  enabled: boolean;
 }
 
 export interface RecordPullStation {
@@ -259,6 +324,14 @@ export interface DashboardKpiSnapshot extends DashboardKpiMetrics {
 export interface DashboardKpiSnapshotDiff {
   current: DashboardKpiSnapshot;
   previous: DashboardKpiSnapshot | null;
+}
+
+export interface StationReadyState {
+  readyOperationIds: number[];
+}
+
+export interface MappingAuditState {
+  mappedStationKeys: string[];
 }
 
 export type KpiTrendDirection = 'up' | 'down' | 'flat';
@@ -366,6 +439,28 @@ export interface SerialFlowResponse {
   days_back: number;
   nodes: SerialFlowNode[];
   edges: SerialFlowEdge[];
+}
+
+// ─── Structure Timeline (schema drift de DATA a través del tiempo, por OP) ────
+
+export interface StructureTimelineSegment {
+  headers: string[];
+  first_year: number;
+  first_month: number;
+  last_year: number;
+  last_month: number;
+  record_count: number;
+  unmapped_headers: string[];
+  new_headers_vs_previous: string[];
+  sample_id: number;
+}
+
+export interface StructureTimelineResponse {
+  station_op: number;
+  group_id: number | null;
+  mapped_headers: string[];
+  total_records: number;
+  segments: StructureTimelineSegment[];
 }
 
 // ─── Area Flow (flujo entre Workflow Projects, por Cliente) ───────────────────
@@ -559,6 +654,8 @@ export interface TraceBufferByStation {
   No_Error: number;
   Oldest: string;
   Most_Recent: string;
+  CellID: number | null;
+  CellName: string | null;
 }
 
 export interface ErrorVariantDetail {
@@ -572,6 +669,16 @@ export interface ErrorVariantDetail {
   headers?: string[];
   date_from?: string | null;
   date_to?: string | null;
+}
+
+export interface ErrorVariantProgressEvent {
+  progress: number;
+  processed: number;
+  total: number;
+  phase?: 'fetch' | 'merge' | 'cache' | 'finalize';
+  done?: boolean;
+  result?: ErrorVariantDetail[];
+  error?: string;
 }
 
 export interface TraceActiveError {
@@ -636,6 +743,26 @@ export interface TraceErrorSample {
 export interface TraceBufferDataSample {
   ID: number;
   data: string;
+}
+
+export interface TraceBufferFullRecord {
+  ID: number;
+  Timestamp: string | null;
+  PLCID: string | null;
+  StationOP: number | null;
+  StationID: string | null;
+  DataFunction: number | null;
+  Serial: string | null;
+  Status: number | null;
+  PLC_Status: number | null;
+  Model: string | null;
+  PN: string | null;
+  COUNTER: number | null;
+  DATA: string | null;
+  PREPROCESSING: boolean | null;
+  PROCESSING_ERROR: number | null;
+  ERROR_MESSAGE: string | null;
+  GUID: string | null;
 }
 
 export interface TraceMappingRow {
@@ -714,6 +841,22 @@ export interface IndexFragmentationRecord {
   page_count: number;
 }
 
+export interface IndexHealthAlertRecord {
+  tabla: string;
+  indice: string;
+  frag_pct: number;
+  page_count: number;
+  severity: 'critical' | 'warning';
+  suggested_action: 'REBUILD' | 'REORGANIZE';
+}
+
+export interface IndexHealthSnapshot {
+  db: string;
+  checked_at: string | null;
+  total_indexes_checked: number;
+  alerts: IndexHealthAlertRecord[];
+}
+
 // ─── Lookup Tool Entities ─────────────────────────────────────────────────────
 
 export type LookupOperator =
@@ -737,4 +880,27 @@ export interface LookupQueryResult {
   rows: Record<string, string | null>[];
   total: number;
   sql: string;
+}
+
+// ─── Fix Advisor Agent Entities ───────────────────────────────────────────────
+
+export interface FixRecommendationRequest {
+  code: number;
+  variant: string | null;
+  stationOp: number;
+  rawContext: string;
+  dbName?: string;
+}
+
+export interface FixRecommendation {
+  code: number;
+  variant: string | null;
+  summary: string;
+  steps: string[];
+  suggestedSql: string | null;
+  confidenceSource: 'catalog' | 'llm' | 'unavailable';
+}
+
+export interface FixAdvisorStatus {
+  llmAvailable: boolean;
 }

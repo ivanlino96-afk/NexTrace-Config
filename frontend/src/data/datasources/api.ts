@@ -1,4 +1,4 @@
-import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse } from '../../domain/entities';
+import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupUpdate, RecordPullGroupJobHistory, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, StationLiveStats, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, ErrorVariantProgressEvent, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceBufferFullRecord, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, IndexHealthSnapshot, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse, StructureTimelineResponse, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus, DrainProgressEvent, ActiveDrain, DrainDateRange } from '../../domain/entities';
 import { acquireAccessToken } from '../../config/msalInstance';
 
 const API_BASE_URL = '/api/v1';
@@ -55,6 +55,17 @@ export class ApiService {
     });
   }
 
+  static getStationReadyState(dbName: string): Promise<StationReadyState> {
+    return this.request<StationReadyState>(`/dashboard/station-ready?dbName=${encodeURIComponent(dbName)}`);
+  }
+
+  static setStationReady(dbName: string, operationId: number, ready: boolean): Promise<StationReadyState> {
+    return this.request<StationReadyState>('/dashboard/station-ready', {
+      method: 'POST',
+      body: JSON.stringify({ dbName, operationId, ready }),
+    });
+  }
+
   // Cells
   static getCells(): Promise<LineCell[]> {
     return this.request<LineCell[]>('/cells');
@@ -75,6 +86,19 @@ export class ApiService {
   static createAssembly(assembly: Omit<AssemblyDef, 'id'>): Promise<AssemblyDef> {
     return this.request<AssemblyDef>('/assemblies', {
       method: 'POST',
+      body: JSON.stringify({
+        name: assembly.Name,
+        description: assembly.Description,
+        parent: assembly.Parent,
+        main_serial: assembly.MainSerial,
+        serial_length: assembly.SerialLength
+      }),
+    });
+  }
+
+  static updateAssembly(id: number, assembly: Omit<AssemblyDef, 'id'>): Promise<AssemblyDef> {
+    return this.request<AssemblyDef>(`/assemblies/${id}`, {
+      method: 'PUT',
       body: JSON.stringify({
         name: assembly.Name,
         description: assembly.Description,
@@ -156,6 +180,20 @@ export class ApiService {
     });
   }
 
+  static updateGroupAssembly(groupId: number, assemblyName: string): Promise<LineGroup> {
+    return this.request<LineGroup>(`/groups/${groupId}/assembly`, {
+      method: 'PATCH',
+      body: JSON.stringify({ assembly_name: assemblyName }),
+    });
+  }
+
+  static updateGroupAsmFlag(groupId: number, value: number): Promise<LineGroup> {
+    return this.request<LineGroup>(`/groups/${groupId}/asm-flag`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_asm_op_or_ftc: value }),
+    });
+  }
+
   // Database Connection Config
   static getDbConfig(): Promise<DbConfig> {
     return this.request<DbConfig>('/config');
@@ -186,6 +224,19 @@ export class ApiService {
   static deleteMappingGroup(groupId: number, targetDb: string): Promise<{ success: boolean; deleted: number }> {
     const params = new URLSearchParams({ target_db: targetDb });
     return this.request(`/mapping/delete-group/${groupId}?${params}`, { method: 'DELETE' });
+  }
+
+  static updateMappingRowName(rowId: number, displayName: string, targetDb: string): Promise<{ status: string }> {
+    const params = new URLSearchParams({ target_db: targetDb });
+    return this.request(`/mapping/update-row/${rowId}?${params}`, {
+      method: 'PUT',
+      body: JSON.stringify({ display_name: displayName }),
+    });
+  }
+
+  static deleteMappingRow(rowId: number, targetDb: string): Promise<{ status: string }> {
+    const params = new URLSearchParams({ target_db: targetDb });
+    return this.request(`/mapping/delete-row/${rowId}?${params}`, { method: 'DELETE' });
   }
 
   static saveMappingRows(rows: object[], targetDb: string): Promise<{ success: boolean; inserted: number }> {
@@ -280,6 +331,11 @@ export class ApiService {
     if (opts?.daysBack) params.set('days_back', String(opts.daysBack));
     const qs = params.toString();
     return this.request<SerialFlowResponse>(`/trace-audit/serial-flow/${encodeURIComponent(stationId)}${qs ? `?${qs}` : ''}`);
+  }
+
+  static getStructureTimeline(stationOp: number, dbName?: string): Promise<StructureTimelineResponse> {
+    const qs = dbName ? `?dbName=${encodeURIComponent(dbName)}` : '';
+    return this.request<StructureTimelineResponse>(`/trace-audit/structure-timeline/${stationOp}${qs}`);
   }
 
   // Area Flow (flujo entre Workflow Projects, por Cliente)
@@ -455,6 +511,10 @@ export class ApiService {
     });
   }
 
+  static deleteRecordPullGroup(id: number): Promise<void> {
+    return this.request<void>(`/config/record-pull-groups/${id}`, { method: 'DELETE' });
+  }
+
   // Record Pull Stations
   static getRecordPullStations(): Promise<RecordPullStation[]> {
     return this.request<{ stations: RecordPullStation[] }>('/config/record-pull-stations')
@@ -469,6 +529,10 @@ export class ApiService {
     return this.request('/config/record-pull-stations', {
       method: 'POST', body: JSON.stringify(params),
     });
+  }
+
+  static deleteRecordPullStation(id: number): Promise<void> {
+    return this.request<void>(`/config/record-pull-stations/${id}`, { method: 'DELETE' });
   }
 
   // Record Pull Models
@@ -510,6 +574,22 @@ export class ApiService {
       method: 'PATCH',
       body: JSON.stringify({ last_rec_id: lastRecId }),
     });
+  }
+
+  static updateRecordPullGroup(groupId: number, payload: RecordPullGroupUpdate): Promise<RecordPullGroup> {
+    return this.request(`/config/record-pull-groups/${groupId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static getRecordPullGroupJobHistory(groupId: number, top: number = 5): Promise<RecordPullGroupJobHistory> {
+    return this.request(`/config/record-pull-groups/${groupId}/job-history?top=${top}`);
+  }
+
+  static getRecordPullGroupsJobStatus(): Promise<Record<string, RecordPullGroupJobStatus>> {
+    return this.request<{ groups: Record<string, RecordPullGroupJobStatus> }>('/config/record-pull-groups/job-status')
+      .then(r => r.groups);
   }
 
   static createAgentJob(params: {
@@ -574,6 +654,86 @@ export class ApiService {
     });
   }
 
+  static async drainStation(
+    stationOp: number,
+    dbName: string,
+    runId: string,
+    onProgress: (ev: DrainProgressEvent) => void,
+    chunkSize = 500,
+    signal?: AbortSignal,
+    dateRange?: DrainDateRange
+  ): Promise<DrainProgressEvent> {
+    const token = await acquireAccessToken();
+    const params = new URLSearchParams({
+      station_op: String(stationOp),
+      run_id: runId,
+      db_name: dbName,
+      chunk_size: String(chunkSize),
+    });
+    if (dateRange) {
+      params.set('date_from', dateRange.from);
+      params.set('date_to', dateRange.to);
+    }
+    const response = await fetch(`${API_BASE_URL}/parse/drain-station?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+    if (!response.ok) {
+      let msg = `HTTP error! status: ${response.status}`;
+      try {
+        const data = await response.json();
+        msg = data.detail || data.message || msg;
+      } catch {
+        // use default
+      }
+      throw new Error(msg);
+    }
+
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalEvent: DrainProgressEvent = { processed_total: 0, errors_total: 0, remaining: 0 };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const ev: DrainProgressEvent = JSON.parse(line.slice(6));
+        onProgress(ev);
+        finalEvent = ev;
+      }
+    }
+    return finalEvent;
+  }
+
+  static cancelDrainStation(runId: string): Promise<{ ok: boolean }> {
+    return this.request('/parse/drain-station/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ run_id: runId }),
+    });
+  }
+
+  static forceKillDrainStation(runId: string): Promise<{ ok: boolean }> {
+    return this.request('/parse/drain-station/force-kill', {
+      method: 'POST',
+      body: JSON.stringify({ run_id: runId }),
+    });
+  }
+
+  static getActiveDrains(): Promise<ActiveDrain[]> {
+    return this.request<{ drains: ActiveDrain[] }>('/parse/active-drains')
+      .then(r => r.drains);
+  }
+
+  static getStationLiveStats(stationOp: number, dateRange?: DrainDateRange): Promise<StationLiveStats> {
+    const qs = dateRange ? `?date_from=${dateRange.from}&date_to=${dateRange.to}` : '';
+    return this.request<StationLiveStats>(`/parse/station-live-stats/${stationOp}${qs}`);
+  }
+
   // ── Trace Audit ──────────────────────────────────────────────────────────────
 
   static getTraceBufferTotals(): Promise<TraceBufferTotals> {
@@ -610,6 +770,19 @@ export class ApiService {
     return this.request<IndexFragmentationRecord[]>('/trace-audit/index-fragmentation');
   }
 
+  static createIndexMaintenanceJob(params: {
+    tabla: string;
+    indice: string;
+    hour: number;
+    minute: number;
+    enabled: boolean;
+  }): Promise<{ success: boolean; job_name: string }> {
+    return this.request('/trace-audit/create-index-maintenance-job', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+  }
+
   static rebuildIndex(tabla: string, indice: string): Promise<{ success: boolean; ddl: string }> {
     return this.request('/trace-audit/rebuild-index', {
       method: 'POST',
@@ -626,8 +799,69 @@ export class ApiService {
     });
   }
 
+  static getIndexHealthAlerts(): Promise<IndexHealthSnapshot> {
+    return this.request<IndexHealthSnapshot>('/trace-audit/index-health/alerts');
+  }
+
+  // ── Fix Advisor Agent ───────────────────────────────────────────────────────
+
+  static getFixRecommendation(req: FixRecommendationRequest, signal?: AbortSignal): Promise<FixRecommendation> {
+    return this.request<{
+      code: number;
+      variant: string | null;
+      summary: string;
+      steps: string[];
+      suggested_sql: string | null;
+      confidence_source: 'catalog' | 'llm' | 'unavailable';
+    }>('/fix-advisor/recommend', {
+      method: 'POST',
+      body: JSON.stringify({
+        code: req.code,
+        variant: req.variant,
+        station_op: req.stationOp,
+        raw_context: req.rawContext,
+        db_name: req.dbName,
+      }),
+      signal,
+    }).then((res) => ({
+      code: res.code,
+      variant: res.variant,
+      summary: res.summary,
+      steps: res.steps,
+      suggestedSql: res.suggested_sql,
+      confidenceSource: res.confidence_source,
+    }));
+  }
+
+  static recordFixSuccess(code: number, variant: string | null): Promise<{ recorded: boolean }> {
+    return this.request('/fix-advisor/record-success', {
+      method: 'POST',
+      body: JSON.stringify({ code, variant }),
+    });
+  }
+
+  static getFixAdvisorStatus(signal?: AbortSignal): Promise<FixAdvisorStatus> {
+    return this.request<{ llm_available: boolean }>('/fix-advisor/status', { signal })
+      .then((res) => ({ llmAvailable: res.llm_available }));
+  }
+
   static getTraceBufferByStation(): Promise<TraceBufferByStation[]> {
     return this.request<TraceBufferByStation[]>('/trace-audit/by-station');
+  }
+
+  static getTraceBufferByStationForDb(dbName: string): Promise<TraceBufferByStation[]> {
+    return this.request<TraceBufferByStation[]>(`/trace-audit/by-station?dbName=${encodeURIComponent(dbName)}`);
+  }
+
+  static getMappingAuditState(dbName: string): Promise<MappingAuditState> {
+    return this.request<MappingAuditState>(`/trace-audit/mapping-audit-ready?dbName=${encodeURIComponent(dbName)}`);
+  }
+
+  static setMappingAuditReady(dbName: string, stationKey: string, mapped: boolean): Promise<MappingAuditState> {
+    return this.request<MappingAuditState>('/trace-audit/mapping-audit-ready', {
+      method: 'POST',
+      body: JSON.stringify({ dbName, stationKey, mapped }),
+    });
   }
 
   static getTraceErrorCodeSummary(): Promise<TraceErrorCodeSummary[]> {
@@ -640,6 +874,42 @@ export class ApiService {
 
   static getTraceErrorVariants(stationOp: number, errorCode: number): Promise<ErrorVariantDetail[]> {
     return this.request<ErrorVariantDetail[]>(`/trace-audit/error-variants/${stationOp}/${errorCode}`);
+  }
+
+  static async streamErrorVariants(
+    stationOp: number,
+    errorCode: number,
+    onProgress: (ev: ErrorVariantProgressEvent) => void,
+    signal?: AbortSignal
+  ): Promise<ErrorVariantDetail[]> {
+    const token = await acquireAccessToken();
+    const response = await fetch(`${API_BASE_URL}/trace-audit/error-variants-stream/${stationOp}/${errorCode}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal,
+    });
+    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult: ErrorVariantDetail[] = [];
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const ev: ErrorVariantProgressEvent = JSON.parse(line.slice(6));
+        onProgress(ev);
+        if (ev.done) {
+          finalResult = ev.result ?? [];
+        }
+      }
+    }
+    return finalResult;
   }
 
   static validateErrorMessageVariant(
@@ -657,38 +927,49 @@ export class ApiService {
     return this.request<TraceStationInfo[]>(`/trace-audit/station-info/${stationOp}`);
   }
 
-  static getTraceErrorSignature(stationOp: number, errorCode: number): Promise<Array<{
+  static getTraceErrorSignature(stationOp: number, errorCode: number, signal?: AbortSignal): Promise<Array<{
     signature_id: string | null;
     headers: string[];
     first_header: string | null;
     data_filter_sql: string | null;
   }>> {
-    return this.request(`/trace-audit/error-signature/${stationOp}/${errorCode}`);
+    return this.request(`/trace-audit/error-signature/${stationOp}/${errorCode}`, { signal });
   }
 
-  static analyzeTraceMapping(recordId: number): Promise<TraceMappingAnalysis> {
+  static analyzeTraceMapping(recordId: number, signal?: AbortSignal): Promise<TraceMappingAnalysis> {
     return this.request<TraceMappingAnalysis>('/trace-audit/analyze-mapping', {
       method: 'POST',
       body: JSON.stringify({ record_id: recordId }),
+      signal,
     });
   }
 
-  static getTraceDataRaw(recordId: number): Promise<{ data: string }> {
-    return this.request<{ data: string }>(`/trace-audit/data-raw/${recordId}`);
+  static getTraceDataRaw(recordId: number, signal?: AbortSignal): Promise<{ data: string }> {
+    return this.request<{ data: string }>(`/trace-audit/data-raw/${recordId}`, { signal });
+  }
+
+  static getBufferRecordFull(recordId: number, signal?: AbortSignal): Promise<TraceBufferFullRecord> {
+    return this.request<TraceBufferFullRecord>(`/trace-audit/buffer-record/${recordId}`, { signal });
   }
 
   static getTraceErrorSamples(stationOp: number, errorCode: number, dataFilterSql?: string | null): Promise<TraceErrorSample[]> {
-    const qs = dataFilterSql ? `?data_filter_sql=${encodeURIComponent(dataFilterSql)}` : '';
-    return this.request<TraceErrorSample[]>(`/trace-audit/error-samples/${stationOp}/${errorCode}${qs}`);
+    return this.request<TraceErrorSample[]>('/trace-audit/error-samples', {
+      method: 'POST',
+      body: JSON.stringify({ station_op: stationOp, error_code: errorCode, data_filter_sql: dataFilterSql ?? null }),
+    });
   }
 
   static getTraceBufferDataSamples(
     stationOp: number,
     errorCode: number,
     dataFilterSql?: string | null,
+    signal?: AbortSignal,
   ): Promise<TraceBufferDataSample[]> {
-    const qs = dataFilterSql ? `?data_filter_sql=${encodeURIComponent(dataFilterSql)}` : '';
-    return this.request<TraceBufferDataSample[]>(`/trace-audit/error-samples/${stationOp}/${errorCode}/data${qs}`);
+    return this.request<TraceBufferDataSample[]>('/trace-audit/error-samples-data', {
+      method: 'POST',
+      body: JSON.stringify({ station_op: stationOp, error_code: errorCode, data_filter_sql: dataFilterSql ?? null }),
+      signal,
+    });
   }
 
   static runTraceAuditSql(sql: string, signal?: AbortSignal): Promise<{ success: boolean; rows_affected: number }> {
@@ -699,16 +980,16 @@ export class ApiService {
     });
   }
 
-  static getTraceMappingForGroup(groupId: number): Promise<TraceMappingRow[]> {
-    return this.request<TraceMappingRow[]>(`/trace-audit/mapping/${groupId}`);
+  static getTraceMappingForGroup(groupId: number, targetDb: string, signal?: AbortSignal): Promise<TraceMappingRow[]> {
+    return this.request<TraceMappingRow[]>(`/trace-audit/mapping/${groupId}?target_db=${encodeURIComponent(targetDb)}`, { signal });
   }
 
   static getTraceAuditGroups(): Promise<TraceAuditGroup[]> {
     return this.request<TraceAuditGroup[]>('/trace-audit/groups');
   }
 
-  static getTraceNextPosition(groupId: number): Promise<{ next_position: number }> {
-    return this.request<{ next_position: number }>(`/trace-audit/next-position/${groupId}`);
+  static getTraceNextPosition(groupId: number, signal?: AbortSignal): Promise<{ next_position: number }> {
+    return this.request<{ next_position: number }>(`/trace-audit/next-position/${groupId}`, { signal });
   }
 
   static getTraceBufferRecords(top: number = 50000): Promise<TraceBufferRecord[]> {
@@ -732,10 +1013,11 @@ export class ApiService {
     error_code: number;
     data_filter_sql?: string | null;
     pattern_sql?: string | null;
-  }): Promise<{ total: number; matching_pattern: number | null; all_match: boolean }> {
+  }, signal?: AbortSignal): Promise<{ total: number; matching_pattern: number | null; all_match: boolean }> {
     return this.request('/trace-audit/validate-fix', {
       method: 'POST',
       body: JSON.stringify(params),
+      signal,
     });
   }
 

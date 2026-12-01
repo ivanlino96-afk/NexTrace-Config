@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X, Save, CheckCircle2, AlertTriangle, Plus, ChevronRight,
@@ -6,12 +6,14 @@ import {
 } from 'lucide-react';
 import { NHCProject, PhaseProgress, Finding, FindingCategory, FindingSeverity, FindingStatus } from './CreateProjectModal';
 import { NHCPlant } from '../../domain/entities';
+import { getMappingAuditStateUseCase, getStationsByErrorForDbUseCase } from '../../di';
 import ConfettiOverlay from './ConfettiOverlay';
 
 interface Props {
   project: NHCProject;
   plants: NHCPlant[];
   areaLabels: string[];
+  availableDatabases: string[];
   onClose: () => void;
   onUpdate: (updated: NHCProject) => void;
 }
@@ -25,11 +27,13 @@ const PHASES: {
   description: string;
   color: string;
   prefilled?: boolean;
+  prefilledLabel?: string;
 }[] = [
+  { key: 'phase0', number: 0, name: 'Plant Preparation',         shortName: 'Plant Prep',  description: 'The plant is ready to start the configuration: stations identified and roadmap scoped.', color: '#64748B' },
   { key: 'phase1', number: 1, name: 'Trace Input',               shortName: 'Trace Input', description: 'The traceability engineer is asked for the input parameters needed to configure the system.', color: '#818CF8' },
   { key: 'phase2', number: 2, name: 'Trace Input Validation',    shortName: 'Validation',  description: 'Verification that the input data is correct and complete before continuing with the configuration.', color: '#22C55E' },
-  { key: 'phase3', number: 3, name: 'Genealogy Configuration',   shortName: 'Genealogy',   description: 'The component hierarchy of the part is registered in the database according to the defined parameters. The initial value is calculated from the roadmap analysis but can be adjusted manually.', color: '#0090FF', prefilled: true },
-  { key: 'phase4', number: 4, name: 'Information Mapping',       shortName: 'Mapping',     description: 'Input data is mapped and NexTrace system transactions are validated.', color: '#F59E0B' },
+  { key: 'phase3', number: 3, name: 'Genealogy Configuration',   shortName: 'Genealogy',   description: 'The component hierarchy of the part is registered in the database according to the defined parameters. The initial value is calculated from the roadmap analysis but can be adjusted manually.', color: '#0090FF', prefilled: true, prefilledLabel: 'Pre-filled from roadmap analysis · editable' },
+  { key: 'phase4', number: 4, name: 'Information Mapping',       shortName: 'Mapping',     description: 'Input data is mapped and NexTrace system transactions are validated. The value is calculated from the stations checked in Mapping Audit but can be adjusted manually.', color: '#F59E0B', prefilled: true, prefilledLabel: 'Calculated from Mapping Audit · editable' },
   { key: 'phase5', number: 5, name: 'Data Pull Completed',       shortName: 'Data Pull',   description: 'All information is pulled from the traceability database into NexTrace with all errors resolved.', color: '#10B981' },
 ];
 
@@ -56,13 +60,22 @@ const STATUS_META: Record<FindingStatus, { label: string; color: string; next: F
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 function calcImpl(phases: PhaseProgress) {
-  return Math.round((phases.phase1 + phases.phase2 + phases.phase3 + phases.phase4 + (phases.phase5 ?? 0)) / 5);
+  // phase0 (Plant Preparation) missing means a stale/legacy phases object that predates it —
+  // treat it as already done (100), never as 0, to match "default 100 for existing lines".
+  return Math.round(((phases.phase0 ?? 100) + phases.phase1 + phases.phase2 + phases.phase3 + phases.phase4 + (phases.phase5 ?? 0)) / 6);
 }
 
 function initPhases(src: PhaseProgress): PhaseProgress {
-  const phases = { ...src, phase5: src.phase5 ?? 0 };
+  // Plant Preparation (phase0) added later — existing projects default to already done.
+  const phases = { ...src, phase0: src.phase0 ?? 100, phase5: src.phase5 ?? 0 };
   if (phases.phase3 >= 10) { phases.phase1 = 100; phases.phase2 = 100; }
   return phases;
+}
+
+// Progress bars read as one color story instead of a different hue per phase —
+// cyan while in progress, green only once a phase is actually done.
+function barColor(pct: number) {
+  return pct === 100 ? '#10B981' : '#06B6D4';
 }
 
 function uid() {
@@ -73,7 +86,7 @@ function uid() {
 const EMPTY_FORM = { title: '', description: '', category: 'trace_input' as FindingCategory, severity: 'medium' as FindingSeverity };
 
 // ── Component ──────────────────────────────────────────────────────────────────
-export default function ProjectDetailModal({ project, plants, areaLabels, onClose, onUpdate }: Props) {
+export default function ProjectDetailModal({ project, plants, areaLabels, availableDatabases, onClose, onUpdate }: Props) {
   const [activeTab, setActiveTab]   = useState<'impl' | 'meta' | 'findings'>('impl');
   const [tabDir, setTabDir]         = useState<1 | -1>(1);
   const TAB_ORDER = ['impl', 'meta', 'findings'] as const;
@@ -88,6 +101,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
   const initial = initPhases(project.phases);
   const [localPhases, setLocalPhases] = useState<PhaseProgress>(initial);
   const [inputStr, setInputStr] = useState({
+    phase0: String(initial.phase0),
     phase1: String(initial.phase1),
     phase2: String(initial.phase2),
     phase3: String(initial.phase3),
@@ -98,9 +112,42 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
   const [showConfetti, setShowConfetti] = useState(false);
   const [localPlant, setLocalPlant] = useState(project.plant ?? '');
   const [localArea, setLocalArea]   = useState(project.area ?? '');
+  // Editable independently of the project's label — a project created while a different
+  // db was globally active can end up pointing at the wrong sibling db (e.g. a "Ford"
+  // project whose targetDb was accidentally baked in as NexTrace_BMW at creation time).
+  const [localTargetDb, setLocalTargetDb] = useState(project.targetDb);
+  const [localPlanStart, setLocalPlanStart] = useState(project.planStartDate ?? project.createdAt.slice(0, 10));
+  const [localPlanWeeks, setLocalPlanWeeks] = useState(project.planWeeks ?? 3);
   const celebrated = useRef(new Set(
     PHASES.filter(p => initial[p.key] === 100).map(p => p.key)
   ));
+
+  // Information Mapping (phase4) is calculated from the "mapped" checkboxes set in
+  // Mapping Audit for this project's own db — can differ from the currently active db.
+  const [mappingAuditCounts, setMappingAuditCounts] = useState<{ mapped: number; total: number; withError: number } | null>(null);
+  const [mappingAuditError, setMappingAuditError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setMappingAuditError(null);
+    Promise.all([
+      getMappingAuditStateUseCase.execute(localTargetDb),
+      getStationsByErrorForDbUseCase.execute(localTargetDb),
+    ]).then(([state, stationsForDb]) => {
+      if (cancelled) return;
+      const mappedSet = new Set(state.mappedStationKeys);
+      const mapped = stationsForDb.filter(s => mappedSet.has(`${s.StationOP}_${s.StationID}`)).length;
+      const total = stationsForDb.length;
+      const withError = stationsForDb.filter(s => s.With_Error > 0).length;
+      const pct = total > 0 ? Math.round((mapped / total) * 100) : 0;
+      setMappingAuditCounts({ mapped, total, withError });
+      setLocalPhases(prev => ({ ...prev, phase4: pct }));
+      setInputStr(prev => ({ ...prev, phase4: String(pct) }));
+    }).catch((e: unknown) => {
+      if (cancelled) return;
+      setMappingAuditError(e instanceof Error ? e.message : 'Mapping Audit fetch failed');
+    });
+    return () => { cancelled = true; };
+  }, [localTargetDb]);
 
   const impl = calcImpl(localPhases);
 
@@ -129,14 +176,14 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
     if (num === 100 && !celebrated.current.has(key)) {
       celebrated.current.add(key);
       const newPhases: PhaseProgress = { ...localPhases, [key]: 100 };
-      onUpdate({ ...project, phases: newPhases, implementationPercent: calcImpl(newPhases), plant: localPlant, area: localArea });
+      onUpdate({ ...project, phases: newPhases, implementationPercent: calcImpl(newPhases), plant: localPlant, area: localArea, targetDb: localTargetDb, planStartDate: localPlanStart, planWeeks: localPlanWeeks });
       setSaved(true);
       setShowConfetti(true);
     }
   };
 
   const handleSave = () => {
-    onUpdate({ ...project, phases: localPhases, implementationPercent: impl, plant: localPlant, area: localArea });
+    onUpdate({ ...project, phases: localPhases, implementationPercent: impl, plant: localPlant, area: localArea, targetDb: localTargetDb, planStartDate: localPlanStart, planWeeks: localPlanWeeks });
     setSaved(true);
     setTimeout(() => setSaved(false), 2200);
   };
@@ -149,7 +196,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
 
   const saveFindings = (next: Finding[]) => {
     setFindings(next);
-    onUpdate({ ...project, phases: localPhases, implementationPercent: impl, findings: next, plant: localPlant, area: localArea });
+    onUpdate({ ...project, phases: localPhases, implementationPercent: impl, findings: next, plant: localPlant, area: localArea, targetDb: localTargetDb, planStartDate: localPlanStart, planWeeks: localPlanWeeks });
   };
 
   const handleAddFinding = () => {
@@ -229,7 +276,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                     {localArea}
                   </span>
                 )}
-                <span style={{ fontSize: 10, color: '#94A3B8', fontFamily: 'monospace' }}>{project.targetDb}</span>
+                <span style={{ fontSize: 10, color: '#94A3B8', fontFamily: 'monospace' }}>{localTargetDb}</span>
                 <span style={{ fontSize: 10, color: '#CBD5E1' }}>·</span>
                 <span style={{ fontSize: 10, color: '#94A3B8' }}>{date}</span>
               </div>
@@ -310,12 +357,28 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                         <p style={{ fontSize: 11, color: '#64748B', margin: '5px 0 8px', lineHeight: 1.55 }}>{phase.description}</p>
                         {phase.prefilled && (
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 6, padding: '2px 8px', marginBottom: 8 }}>
-                            <span style={{ fontSize: 9, fontWeight: 700, color: '#0090FF', letterSpacing: '0.04em' }}>Pre-filled from roadmap analysis · editable</span>
+                            <span style={{ fontSize: 9, fontWeight: 700, color: '#0090FF', letterSpacing: '0.04em' }}>{phase.prefilledLabel}</span>
                           </div>
                         )}
                         <div style={{ height: 4, backgroundColor: '#F1F5F9', borderRadius: 9999, overflow: 'hidden' }}>
-                          <div style={{ height: '100%', borderRadius: 9999, backgroundColor: active ? phase.color : '#E2E8F0', width: `${pct}%`, transition: 'width 0.5s ease-out' }} />
+                          <div style={{ height: '100%', borderRadius: 9999, backgroundColor: active ? barColor(pct) : '#E2E8F0', width: `${pct}%`, transition: 'width 0.5s ease-out, background-color 0.3s ease' }} />
                         </div>
+                        {phase.key === 'phase4' && mappingAuditCounts && (
+                          <>
+                            <p style={{ fontSize: 10, color: '#334155', fontWeight: 700, margin: '6px 0 0' }}>
+                              {mappingAuditCounts.total} {mappingAuditCounts.total === 1 ? 'station' : 'stations'} registered
+                              {mappingAuditCounts.withError > 0 ? ` · ${mappingAuditCounts.withError} with records in error` : ' · No active errors'}
+                            </p>
+                            <p style={{ fontSize: 10, color: '#94A3B8', margin: '2px 0 0' }}>
+                              {mappingAuditCounts.mapped} / {mappingAuditCounts.total} stations checked in Mapping Audit
+                            </p>
+                          </>
+                        )}
+                        {phase.key === 'phase4' && mappingAuditError && (
+                          <p style={{ fontSize: 10, color: '#DC2626', margin: '6px 0 0', fontWeight: 700 }}>
+                            ⚠ Mapping Audit unreachable for "{localTargetDb}": {mappingAuditError}
+                          </p>
+                        )}
                       </div>
                     </div>
                   );
@@ -341,7 +404,7 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                           <span style={{ fontSize: 11, fontWeight: 800, color: localPhases[phase.key] > 0 ? '#0F172A' : '#CBD5E1' }}>{localPhases[phase.key]}%</span>
                         </div>
                         <div style={{ height: 6, backgroundColor: '#E2E8F0', borderRadius: 9999, overflow: 'hidden' }}>
-                          <div style={{ height: '100%', borderRadius: 9999, backgroundColor: phase.color, width: `${localPhases[phase.key]}%`, transition: 'width 0.5s ease-out' }} />
+                          <div style={{ height: '100%', borderRadius: 9999, backgroundColor: barColor(localPhases[phase.key]), width: `${localPhases[phase.key]}%`, transition: 'width 0.5s ease-out, background-color 0.3s ease' }} />
                         </div>
                       </div>
                     ))}
@@ -450,6 +513,65 @@ export default function ProjectDetailModal({ project, plants, areaLabels, onClos
                   <p style={{ fontSize: 10, color: '#94A3B8', margin: '6px 0 0', lineHeight: 1.4 }}>
                     Area category to classify the project within the plant.
                   </p>
+                </div>
+
+                {/* Target database */}
+                <div>
+                  <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>
+                    Target Database
+                  </label>
+                  {availableDatabases.length > 0 ? (
+                    <select
+                      value={localTargetDb}
+                      onChange={e => { setLocalTargetDb(e.target.value); setSaved(false); }}
+                      style={{ width: '100%', fontSize: 13, fontWeight: 600, color: '#0F172A', backgroundColor: 'white', border: '1.5px solid #E2E8F0', borderRadius: 12, padding: '10px 14px', outline: 'none', cursor: 'pointer', transition: 'border-color 0.15s', fontFamily: 'monospace' }}
+                      onFocus={e => { e.currentTarget.style.borderColor = '#0090FF'; }}
+                      onBlur={e => { e.currentTarget.style.borderColor = '#E2E8F0'; }}
+                    >
+                      {!availableDatabases.includes(localTargetDb) && (
+                        <option value={localTargetDb}>{localTargetDb}</option>
+                      )}
+                      {availableDatabases.map(db => <option key={db} value={db}>{db}</option>)}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={localTargetDb}
+                      onChange={e => { setLocalTargetDb(e.target.value); setSaved(false); }}
+                      style={{ width: '100%', fontSize: 13, fontWeight: 600, color: '#0F172A', backgroundColor: 'white', border: '1.5px solid #E2E8F0', borderRadius: 12, padding: '10px 14px', outline: 'none', fontFamily: 'monospace' }}
+                    />
+                  )}
+                  <p style={{ fontSize: 10, color: '#94A3B8', margin: '6px 0 0', lineHeight: 1.4 }}>
+                    Sibling database this project's Mapping Audit / Information Mapping is sourced from. Fix this if it doesn't match the project's real line.
+                  </p>
+                </div>
+
+                {/* Plan start + duration — drives the Time Plan Gantt */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>
+                      Plan start date
+                    </label>
+                    <input
+                      type="date"
+                      value={localPlanStart}
+                      onChange={e => { setLocalPlanStart(e.target.value); setSaved(false); }}
+                      style={{ width: '100%', fontSize: 13, fontWeight: 600, color: '#0F172A', backgroundColor: 'white', border: '1.5px solid #E2E8F0', borderRadius: 12, padding: '10px 14px', outline: 'none' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 8 }}>
+                      Duration (weeks)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={52}
+                      value={localPlanWeeks}
+                      onChange={e => { setLocalPlanWeeks(Math.min(52, Math.max(1, parseInt(e.target.value, 10) || 1))); setSaved(false); }}
+                      style={{ width: '100%', fontSize: 13, fontWeight: 600, color: '#0F172A', backgroundColor: 'white', border: '1.5px solid #E2E8F0', borderRadius: 12, padding: '10px 14px', outline: 'none' }}
+                    />
+                  </div>
                 </div>
 
                 <button

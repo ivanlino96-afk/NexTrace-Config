@@ -2,8 +2,9 @@ import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Check, Database, LayoutGrid, Key, User, Lock, FileSpreadsheet, ClipboardCheck, FilePen, LogOut, ChevronDown, GitBranch, SlidersHorizontal, Eye, EyeOff, DatabaseZap, Search, Network } from 'lucide-react';
 
-import { DbConfig } from '../../domain/entities';
+import { DbConfig, IndexHealthAlertRecord } from '../../domain/entities';
 import { CustomDropdown } from './CustomDropdown';
+import NotificationCenter from './NotificationCenter';
 
 type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow' | 'area_flow' | 'trace_audit' | 'lookup_tool';
 
@@ -25,11 +26,14 @@ interface HeaderProps {
   setActiveView: (view: AppView) => void;
   userRole: 'admin' | 'engineer';
   userDisplayName: string;
+  avatarUrl?: string | null;
   dbConfig: DbConfig | null;
   onSwitchDatabase: (newDbName: string) => void;
   onLogout: () => void;
   visibleViews: AppView[];
   onToggleView: (view: AppView) => void;
+  indexHealthAlerts: IndexHealthAlertRecord[];
+  onRequestIndexHealthAction: (tabla: string, indice: string, action: 'REBUILD' | 'REORGANIZE') => void;
 }
 
 export default function Header({
@@ -40,11 +44,14 @@ export default function Header({
   setActiveView,
   userRole,
   userDisplayName,
+  avatarUrl,
   dbConfig,
   onSwitchDatabase,
   onLogout,
   visibleViews,
   onToggleView,
+  indexHealthAlerts,
+  onRequestIndexHealthAction,
 }: HeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [viewConfigOpen, setViewConfigOpen] = useState(false);
@@ -148,8 +155,9 @@ export default function Header({
             ))}
           </div>
         ) : (
-          <div className="flex-1 min-w-0 flex items-center justify-center gap-2 overflow-x-auto no-scrollbar">
-            <nav className="flex items-center justify-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 shrink-0">
+          <div className="flex-1 min-w-0 flex items-center justify-center gap-2">
+            <div className="min-w-0 overflow-x-auto no-scrollbar">
+              <nav className="flex items-center justify-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 shrink-0">
               <button
                 onClick={() => setActiveView('dashboard')}
                 className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
@@ -264,7 +272,8 @@ export default function Header({
                 <span className="hidden sm:inline">Settings</span>
                 {userRole === 'engineer' && <Lock className="w-3 h-3 ml-0.5 text-slate-400 shrink-0" />}
               </button>
-            </nav>
+              </nav>
+            </div>
 
             {/* View visibility configurator */}
             <div className="relative" ref={viewConfigRef}>
@@ -323,6 +332,12 @@ export default function Header({
 
         {/* System status details */}
         <div className="flex items-center gap-4 shrink-0">
+          <NotificationCenter
+            alerts={indexHealthAlerts}
+            isAdmin={userRole === 'admin'}
+            onRequestAction={onRequestIndexHealthAction}
+          />
+
           <div className="hidden lg:flex gap-2">
             <CustomDropdown
               options={(dbConfig?.availableDatabases || 'NexTrace_CD6')
@@ -362,12 +377,18 @@ export default function Header({
                 }`}
                 title="Account"
               >
-                <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-black text-white shadow-xs ${
+                <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-black text-white shadow-xs overflow-hidden ${
                   userRole === 'admin'
                     ? 'bg-slate-900 dark:bg-slate-800 border-2 border-amber-500'
                     : 'bg-sky-600 border-2 border-white dark:border-slate-800'
                 }`}>
-                  {userRole === 'admin' ? <Key className="w-3.5 h-3.5 text-amber-400" /> : <User className="w-3.5 h-3.5 text-white" />}
+                  {avatarUrl ? (
+                    <img src={avatarUrl} alt={userDisplayName} className="w-full h-full object-cover" />
+                  ) : userRole === 'admin' ? (
+                    <Key className="w-3.5 h-3.5 text-amber-400" />
+                  ) : (
+                    <User className="w-3.5 h-3.5 text-white" />
+                  )}
                 </div>
                 <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform duration-200 ${menuOpen ? 'rotate-180' : ''}`} />
               </button>
@@ -385,12 +406,18 @@ export default function Header({
                     {/* User info */}
                     <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800">
                       <div className="flex items-center gap-2.5">
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                        <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 overflow-hidden ${
                           userRole === 'admin'
                             ? 'bg-slate-900 border-2 border-amber-500'
                             : 'bg-sky-600'
                         }`}>
-                          {userRole === 'admin' ? <Key className="w-3.5 h-3.5 text-amber-400" /> : <User className="w-3.5 h-3.5 text-white" />}
+                          {avatarUrl ? (
+                            <img src={avatarUrl} alt={userDisplayName} className="w-full h-full object-cover" />
+                          ) : userRole === 'admin' ? (
+                            <Key className="w-3.5 h-3.5 text-amber-400" />
+                          ) : (
+                            <User className="w-3.5 h-3.5 text-white" />
+                          )}
                         </div>
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-slate-900 dark:text-slate-50 leading-none font-mono truncate">{userDisplayName}</p>

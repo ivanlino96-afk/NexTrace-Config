@@ -14,6 +14,7 @@ interface Props {
   onClose: () => void;
   onAddCell: (name: string) => Promise<number>;
   onAddAssembly: (def: Omit<AssemblyDef, 'id'>) => Promise<string>;
+  onUpdateAssembly: (id: number, def: Omit<AssemblyDef, 'id'>) => Promise<AssemblyDef>;
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
@@ -23,6 +24,7 @@ export default function QuickCreateModal({
   onClose,
   onAddCell,
   onAddAssembly,
+  onUpdateAssembly,
   onToast,
 }: Props) {
   const [mode, setMode] = useState<Mode>(initialMode);
@@ -88,7 +90,12 @@ export default function QuickCreateModal({
     }
   };
 
-  const isWideStep = mode === 'component' && (componentStep === 'table' || componentStep === 'genealogy');
+  const stepWidthClass =
+    mode === 'component' && componentStep === 'genealogy'
+      ? 'max-w-4xl'
+      : mode === 'component' && componentStep === 'table'
+      ? 'max-w-2xl'
+      : 'max-w-md';
 
   return (
     <AnimatePresence>
@@ -106,9 +113,7 @@ export default function QuickCreateModal({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 20, scale: 0.96 }}
           transition={{ type: 'spring', stiffness: 400, damping: 28 }}
-          className={`bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full border border-slate-200 dark:border-slate-700 transition-all duration-300 ${
-            isWideStep ? 'max-w-2xl' : 'max-w-md'
-          }`}
+          className={`bg-white dark:bg-slate-900 rounded-3xl shadow-2xl w-full border border-slate-200 dark:border-slate-700 transition-all duration-300 ${stepWidthClass}`}
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}
@@ -324,10 +329,12 @@ export default function QuickCreateModal({
                   transition={{ duration: 0.15 }}
                   className="space-y-4"
                 >
-                  <AssemblyGenealogyTree assemblies={assemblies} />
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest font-mono block">
-                    {assemblies.filter((a) => !a.Parent).length} root component{assemblies.filter((a) => !a.Parent).length !== 1 ? 's' : ''}
-                  </span>
+                  <AssemblyGenealogyTree
+                    assemblies={assemblies}
+                    onAddAssembly={onAddAssembly}
+                    onUpdateAssembly={onUpdateAssembly}
+                    onToast={onToast}
+                  />
                 </motion.div>
               ) : (
                 <motion.div

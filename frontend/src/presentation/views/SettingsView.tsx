@@ -6,7 +6,7 @@ import {
   Users, Mail, X, Upload, UserPlus, Building2,
   Flame, Coffee, FileText, Code2, Table2, CheckCircle2, Circle, AlertCircle, Sparkles,
 } from 'lucide-react';
-import { DbConfig, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullStation, RecordPullModel, SqlAgentJob, PlantUser } from '../../domain/entities';
+import { DbConfig, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SqlAgentJob, PlantUser } from '../../domain/entities';
 import { ApiService } from '../../data/datasources/api';
 import { useSettingsViewModel } from '../viewmodels/useSettingsViewModel';
 import { ToastType } from '../components/Toast';
@@ -22,6 +22,9 @@ import SpRecordPullTestModal from '../components/SpRecordPullTestModal';
 import ManualStationPullWizardModal from '../components/ManualStationPullWizardModal';
 import CreateAgentJobModal from '../components/CreateAgentJobModal';
 import RecordPullDetailModal, { type FieldDef } from '../components/RecordPullDetailModal';
+import RecordPullGroupEditModal from '../components/RecordPullGroupEditModal';
+import RecordPullGroupHistoryModal from '../components/RecordPullGroupHistoryModal';
+import DangerConfirmModal from '../components/DangerConfirmModal';
 
 type SectionId = 'generals' | 'database' | 'relations' | 'record-pulls' | 'sql-jobs' | 'users';
 
@@ -65,6 +68,7 @@ export default function DbConnectionSettings({
   const [loadingStations, setLoadingStations] = React.useState(false);
   const [showStationWizard, setShowStationWizard] = React.useState(false);
   const [showAllStations, setShowAllStations] = React.useState(false);
+  const [stationSearchQuery, setStationSearchQuery] = React.useState('');
   const [showSpTestModal, setShowSpTestModal] = React.useState(false);
   const [showManualPullWizard, setShowManualPullWizard] = React.useState(false);
   const [showAgentJobModal, setShowAgentJobModal] = React.useState(false);
@@ -78,10 +82,17 @@ export default function DbConnectionSettings({
     title: string;
     subtitle?: string;
     fields: FieldDef[];
+    group?: RecordPullGroup;
+    station?: RecordPullStation;
   } | null>(null);
+  const [editingGroup, setEditingGroup] = React.useState<RecordPullGroup | null>(null);
+  const [historyGroup, setHistoryGroup] = React.useState<RecordPullGroup | null>(null);
+  const [deletingPullGroup, setDeletingPullGroup] = React.useState<RecordPullGroup | null>(null);
+  const [deletingPullStation, setDeletingPullStation] = React.useState<RecordPullStation | null>(null);
 
   const [agentJobs, setAgentJobs] = React.useState<SqlAgentJob[]>([]);
   const [loadingJobs, setLoadingJobs] = React.useState(false);
+  const [groupJobStatus, setGroupJobStatus] = React.useState<Record<string, RecordPullGroupJobStatus>>({});
   const [jobSearch, setJobSearch] = React.useState('');
   const [togglingJobName, setTogglingJobName] = React.useState<string | null>(null);
   const [confirmJob, setConfirmJob] = React.useState<{ job: SqlAgentJob; nextEnabled: boolean } | null>(null);
@@ -163,6 +174,17 @@ export default function DbConnectionSettings({
 
   React.useEffect(() => { reloadGroups(); }, []);
 
+  const reloadGroupJobStatus = React.useCallback(async () => {
+    try {
+      const res = await ApiService.getRecordPullGroupsJobStatus();
+      setGroupJobStatus(res);
+    } catch (err: any) {
+      console.error('Error loading Record Pull Groups job status:', err);
+    }
+  }, []);
+
+  React.useEffect(() => { reloadGroupJobStatus(); }, []);
+
   const reloadStations = React.useCallback(async () => {
     try {
       setLoadingStations(true);
@@ -233,6 +255,13 @@ export default function DbConnectionSettings({
       setAgentJobs(prev =>
         prev.map(j => j.name === job.name ? { ...j, enabled: nextEnabled } : j)
       );
+      setGroupJobStatus((prev: Record<string, RecordPullGroupJobStatus>) => {
+        const next: Record<string, RecordPullGroupJobStatus> = { ...prev };
+        for (const gid of Object.keys(next)) {
+          if (next[gid].job_name === job.name) next[gid] = { ...next[gid], enabled: nextEnabled };
+        }
+        return next;
+      });
       onToast(`Job "${job.name}" ${nextEnabled ? 'enabled' : 'disabled'} successfully`, 'success');
     } catch (err: any) {
       onToast(err.message ?? 'Error changing job status', 'error');
@@ -291,13 +320,15 @@ export default function DbConnectionSettings({
   }
 
   function buildGroupFields(grp: RecordPullGroup): FieldDef[] {
+    const src = pullSources.find(s => s.ID === grp.SourceID);
+    const dst = pullDestinations.find(d => d.ID === grp.DestinationID);
     return [
       { label: 'ID',                  value: grp.ID,             type: 'id'        },
       { label: 'Description',         value: grp.Description,    type: 'text'      },
       { label: 'Data Functions',      value: grp.DataFunctions,  type: 'text'      },
       { label: 'Records to pull',     value: grp.NumRecsPull,    type: 'text'      },
-      { label: 'Source ID',           value: grp.SourceID,       type: 'badge'     },
-      { label: 'Destination ID',      value: grp.DestinationID,  type: 'badge'     },
+      { label: 'Source',              value: src ? `${src.Database} (${src.Schema}.${src.Table})` : `Source ${grp.SourceID}`,           type: 'badge'     },
+      { label: 'Destination',         value: dst ? `${dst.Database} (${dst.Schema}.${dst.Table})` : `Destination ${grp.DestinationID}`, type: 'badge'     },
       { label: 'Enabled',             value: grp.Enabled,        type: 'boolean'   },
       { label: 'Frequency (sec)',     value: grp.FreqSec,        type: 'text'      },
       { label: 'Use model',           value: grp.useModel,       type: 'boolean'   },
@@ -314,6 +345,19 @@ export default function DbConnectionSettings({
       { label: 'Enabled',         value: st.Enabled,              type: 'boolean' },
     ];
   }
+
+  const filteredPullStations = React.useMemo(() => {
+    const q = stationSearchQuery.trim().toLowerCase();
+    if (!q) return pullStations;
+    return pullStations.filter(st => {
+      const grp = pullGroups.find(g => g.ID === st.RecordPullGroupsID);
+      return (
+        st.StationID.toLowerCase().includes(q) ||
+        (grp?.Description ?? '').toLowerCase().includes(q) ||
+        String(st.RecordPullGroupsID).includes(q)
+      );
+    });
+  }, [pullStations, pullGroups, stationSearchQuery]);
 
   function buildModelFields(mdl: RecordPullModel): FieldDef[] {
     return [
@@ -1035,7 +1079,7 @@ export default function DbConnectionSettings({
                           {(showAllGroups ? pullGroups : pullGroups.slice(0, 3)).map(grp => (
                             <div
                               key={grp.ID}
-                              onClick={() => setSelectedPullDetail({ title: grp.Description, subtitle: 'Record Pull Group', fields: buildGroupFields(grp) })}
+                              onClick={() => setSelectedPullDetail({ title: grp.Description, subtitle: 'Record Pull Group', fields: buildGroupFields(grp), group: grp })}
                               className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all duration-200 gap-4 cursor-pointer"
                             >
                               <div className="flex items-start gap-3 min-w-0">
@@ -1056,6 +1100,20 @@ export default function DbConnectionSettings({
                               <div className="flex items-center gap-2 shrink-0">
                                 <span className="text-[10px] font-bold text-slate-500 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 rounded-full border border-slate-200 dark:border-slate-700">
                                   SRC {grp.SourceID}
+                                </span>
+                                <span
+                                  className="text-[10px] font-bold px-2.5 py-1 rounded-full border flex items-center gap-1"
+                                  style={groupJobStatus[String(grp.ID)]
+                                    ? (groupJobStatus[String(grp.ID)].enabled
+                                      ? { color: '#0369A1', backgroundColor: '#F0F9FF', borderColor: '#BAE6FD' }
+                                      : { color: '#B45309', backgroundColor: '#FFFBEB', borderColor: '#FDE68A' })
+                                    : { color: '#94A3B8', backgroundColor: '#F8FAFC', borderColor: '#E2E8F0' }}
+                                  title={groupJobStatus[String(grp.ID)]?.job_name ?? 'No SQL Agent job created for this group'}
+                                >
+                                  <BriefcaseBusiness className="w-3 h-3" />
+                                  {groupJobStatus[String(grp.ID)]
+                                    ? (groupJobStatus[String(grp.ID)].enabled ? 'Job Active' : 'Job Inactive')
+                                    : 'No Job'}
                                 </span>
                                 <span
                                   className="text-[10px] font-bold px-2.5 py-1 rounded-full border"
@@ -1128,20 +1186,33 @@ export default function DbConnectionSettings({
                       Stations linked to a Record Pull Group. They determine which StationIDs participate in the record extraction defined by the group.
                     </p>
 
+                    {pullStations.length > 0 && (
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={stationSearchQuery}
+                          onChange={(e) => setStationSearchQuery(e.target.value)}
+                          placeholder="Search by Station ID or group…"
+                          className="w-full pl-10 pr-4 py-2.5 text-xs font-semibold bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40 focus:border-sky-400 transition-all"
+                        />
+                      </div>
+                    )}
+
                     {loadingStations ? (
                       <div className="flex items-center gap-2 text-slate-400 text-xs font-semibold py-4">
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Loading configured stations…
                       </div>
-                    ) : pullStations.length > 0 ? (
+                    ) : filteredPullStations.length > 0 ? (
                       <>
                         <div className="space-y-2.5">
-                          {(showAllStations ? pullStations : pullStations.slice(0, 5)).map(st => {
+                          {(showAllStations ? filteredPullStations : filteredPullStations.slice(0, 5)).map(st => {
                             const grp = pullGroups.find(g => g.ID === st.RecordPullGroupsID);
                             return (
                               <div
                                 key={st.ID}
-                                onClick={() => setSelectedPullDetail({ title: st.StationID, subtitle: grp ? `Record Pull Station · ${grp.Description}` : 'Record Pull Station', fields: buildStationFields(st) })}
+                                onClick={() => setSelectedPullDetail({ title: st.StationID, subtitle: grp ? `Record Pull Station · ${grp.Description}` : 'Record Pull Station', fields: buildStationFields(st), station: st })}
                                 className="flex items-center justify-between p-4 bg-white dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/30 rounded-2xl shadow-[0_1px_3px_rgba(0,0,0,0.05),0_4px_12px_rgba(0,0,0,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.25),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_2px_8px_rgba(0,0,0,0.09),0_6px_16px_rgba(0,0,0,0.06)] hover:-translate-y-0.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all duration-200 gap-4 cursor-pointer"
                               >
                                 <div className="flex items-start gap-3 min-w-0">
@@ -1177,19 +1248,21 @@ export default function DbConnectionSettings({
                             );
                           })}
                         </div>
-                        {pullStations.length > 5 && (
+                        {filteredPullStations.length > 5 && (
                           <button
                             type="button"
                             onClick={() => setShowAllStations(v => !v)}
                             className="w-full text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 py-2 transition-colors cursor-pointer"
                           >
-                            {showAllStations ? 'Show less' : `Show all (${pullStations.length})`}
+                            {showAllStations ? 'Show less' : `Show all (${filteredPullStations.length})`}
                           </button>
                         )}
                       </>
                     ) : (
                       <div className="text-[10px] font-bold text-slate-400 italic p-6 bg-slate-50/40 dark:bg-slate-950/20 border border-slate-200 dark:border-slate-800 rounded-2xl border-dashed text-center">
-                        No stations registered. Use <strong>Add station</strong> to link the first one.
+                        {stationSearchQuery.trim()
+                          ? <>No stations match "<strong>{stationSearchQuery}</strong>".</>
+                          : <>No stations registered. Use <strong>Add station</strong> to link the first one.</>}
                       </div>
                     )}
                   </div>
@@ -1567,7 +1640,7 @@ export default function DbConnectionSettings({
         {showAgentJobModal && (
           <CreateAgentJobModal
             pullGroups={pullGroups}
-            onClose={() => setShowAgentJobModal(false)}
+            onClose={() => { setShowAgentJobModal(false); reloadGroupJobStatus(); }}
             onToast={onToast}
           />
         )}
@@ -1611,6 +1684,78 @@ export default function DbConnectionSettings({
             title={selectedPullDetail.title}
             subtitle={selectedPullDetail.subtitle}
             fields={selectedPullDetail.fields}
+            onEdit={selectedPullDetail.group ? () => {
+              const grp = selectedPullDetail.group!;
+              setSelectedPullDetail(null);
+              setEditingGroup(grp);
+            } : undefined}
+            onViewHistory={selectedPullDetail.group ? () => {
+              const grp = selectedPullDetail.group!;
+              setSelectedPullDetail(null);
+              setHistoryGroup(grp);
+            } : undefined}
+            onDelete={selectedPullDetail.group
+              ? () => { const grp = selectedPullDetail.group!; setSelectedPullDetail(null); setDeletingPullGroup(grp); }
+              : selectedPullDetail.station
+                ? () => { const st = selectedPullDetail.station!; setSelectedPullDetail(null); setDeletingPullStation(st); }
+                : undefined}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {deletingPullGroup && (
+          <DangerConfirmModal
+            isOpen={true}
+            title="Delete Record Pull Group"
+            itemLabel={deletingPullGroup.Description}
+            consequence="This will permanently remove the group configuration. Groups with linked stations cannot be deleted."
+            onClose={() => setDeletingPullGroup(null)}
+            onConfirm={async () => {
+              await ApiService.deleteRecordPullGroup(deletingPullGroup.ID);
+              setPullGroups(prev => prev.filter(g => g.ID !== deletingPullGroup.ID));
+              onToast('Group deleted', 'success');
+              setDeletingPullGroup(null);
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {deletingPullStation && (
+          <DangerConfirmModal
+            isOpen={true}
+            title="Delete Record Pull Station"
+            itemLabel={deletingPullStation.StationID}
+            consequence="This will permanently remove the station from record extraction."
+            onClose={() => setDeletingPullStation(null)}
+            onConfirm={async () => {
+              await ApiService.deleteRecordPullStation(deletingPullStation.ID);
+              setPullStations(prev => prev.filter(s => s.ID !== deletingPullStation.ID));
+              onToast('Station deleted', 'success');
+              setDeletingPullStation(null);
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {editingGroup && (
+          <RecordPullGroupEditModal
+            group={editingGroup}
+            onClose={() => setEditingGroup(null)}
+            onToast={onToast}
+            onSaved={reloadGroups}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {historyGroup && (
+          <RecordPullGroupHistoryModal
+            group={historyGroup}
+            onClose={() => setHistoryGroup(null)}
+            onToast={onToast}
           />
         )}
       </AnimatePresence>

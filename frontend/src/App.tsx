@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { ArrowLeft, Sparkles, Database, Loader2, PartyPopper, Layers, Cpu, Terminal, FileSpreadsheet, ClipboardCheck, FilePen, GitBranch, Network, SlidersHorizontal, HelpCircle, Eye, EyeOff, DatabaseZap, FileSearch, ShieldAlert, UserCheck } from 'lucide-react';
+import { ArrowLeft, Sparkles, Database, Loader2, PartyPopper, Layers, Cpu, Terminal, FileSpreadsheet, ClipboardCheck, FilePen, GitBranch, Network, SlidersHorizontal, HelpCircle, Eye, EyeOff, DatabaseZap, FileSearch, ShieldAlert, UserCheck, IdCard } from 'lucide-react';
 
 import Header from './presentation/components/Header';
 import CodePreview from './presentation/components/CodePreview';
@@ -16,22 +16,32 @@ import ConfettiOverlay from './presentation/components/ConfettiOverlay';
 import QuickCreateModal from './presentation/components/QuickCreateModal';
 import QuickQueryModal from './presentation/components/QuickQueryModal';
 import StringReadModal from './presentation/components/StringReadModal';
+import LookIdModal from './presentation/components/LookIdModal';
 import SqlBlockingAnalyzerModal from './presentation/components/SqlBlockingAnalyzerModal';
 import RunParseModal from './presentation/components/RunParseModal';
+import DrainProgressModal from './presentation/components/DrainProgressModal';
+import TaskTray from './presentation/components/TaskTray';
+import MappingEditModal from './presentation/components/MappingEditModal';
 
 import MappingWizardView from './presentation/views/MappingWizardView';
 import IntroLoginView from './presentation/views/IntroLoginView';
 import WorkflowView from './presentation/views/WorkflowView';
 import AreaFlowView from './presentation/views/AreaFlowView';
-import TraceAuditView from './presentation/views/TraceAuditView';
+import TraceAuditView, { FixErrorWizardModal } from './presentation/views/TraceAuditView';
+import LookupToolView from './presentation/views/LookupToolView';
 import { useAppViewModel } from './presentation/viewmodels/useAppViewModel';
 import { useWizardViewModel } from './presentation/viewmodels/useWizardViewModel';
 import { useMappingWizardViewModel, computeMappingRows, computeMappingRowsFromVariants, generateInsertSQL } from './presentation/viewmodels/useMappingWizardViewModel';
+import { useMappingEditViewModel } from './presentation/viewmodels/useMappingEditViewModel';
+import { useDrainManager } from './presentation/viewmodels/useDrainManager';
+import { useWizardSessions } from './presentation/viewmodels/useWizardSessions';
+import { useTaskTray } from './presentation/viewmodels/useTaskTray';
+import { useIndexHealthViewModel } from './presentation/viewmodels/useIndexHealthViewModel';
 import { ApiService } from './data/datasources/api';
 import { useDatabase } from './presentation/context/DatabaseContext';
 import { useAuth } from './presentation/context/AuthContext';
-import { AuditComparisonResult, LineOperation, RunParseResult } from './domain/entities';
-import { updateStationFieldsUseCase } from './di';
+import { AuditComparisonResult, LineOperation } from './domain/entities';
+import { updateStationFieldsUseCase, updateGroupAssemblyUseCase, updateGroupAsmFlagUseCase } from './di';
 
 function AppSidebarItem({ icon, label, active, onClick }: { icon: React.ReactNode; label: string; active: boolean; onClick?: () => void }) {
   return (
@@ -58,6 +68,22 @@ export default function App() {
   const dbContext = useDatabase();
   const activeDb = appVm.dbConfig?.database || dbContext.targetDb || 'NexTrace_CD6';
   const isGlobalLoading = appVm.loading || dbContext.loading;
+  const { alerts: indexHealthAlerts } = useIndexHealthViewModel();
+
+  const handleIndexHealthAction = (tabla: string, indice: string, action: 'REBUILD' | 'REORGANIZE') => {
+    const sql = `ALTER INDEX [${indice}] ON [${tabla}] ${action};`;
+    setConfirmModal({
+      isOpen: true,
+      query: sql,
+      onConfirm: async () => {
+        action === 'REBUILD'
+          ? await ApiService.rebuildIndex(tabla, indice)
+          : await ApiService.reorganizeIndex(tabla, indice);
+        appVm.showToast(`Index ${indice} ${action === 'REBUILD' ? 'rebuilt' : 'reorganized'}.`, 'success');
+      },
+      onCancel: () => {},
+    });
+  };
 
   const handleUnifiedSwitchDatabase = async (newDbName: string) => {
     try {
@@ -83,6 +109,7 @@ export default function App() {
     handleCloseWizard,
     handleAddCellInline,
     handleAddAssemblyInline,
+    handleUpdateAssemblyInline,
     handleAddGroupInline,
     handleAddOperationInline,
     resetWizard
@@ -109,6 +136,7 @@ export default function App() {
 
   const handleAddCellInlineRef = useRef(handleAddCellInline);
   const handleAddAssemblyInlineRef = useRef(handleAddAssemblyInline);
+  const handleUpdateAssemblyInlineRef = useRef(handleUpdateAssemblyInline);
   const handleAddGroupInlineRef = useRef(handleAddGroupInline);
   const handleAddOperationInlineRef = useRef(handleAddOperationInline);
   const handleCommitRef = useRef(handleCommit);
@@ -116,10 +144,11 @@ export default function App() {
   useEffect(() => {
     handleAddCellInlineRef.current = handleAddCellInline;
     handleAddAssemblyInlineRef.current = handleAddAssemblyInline;
+    handleUpdateAssemblyInlineRef.current = handleUpdateAssemblyInline;
     handleAddGroupInlineRef.current = handleAddGroupInline;
     handleAddOperationInlineRef.current = handleAddOperationInline;
     handleCommitRef.current = handleCommit;
-  }, [handleAddCellInline, handleAddAssemblyInline, handleAddGroupInline, handleAddOperationInline, handleCommit]);
+  }, [handleAddCellInline, handleAddAssemblyInline, handleUpdateAssemblyInline, handleAddGroupInline, handleAddOperationInline, handleCommit]);
 
   useEffect(() => {
     if (appVm.mappingStep !== null && appVm.dbConfig) {
@@ -134,7 +163,7 @@ export default function App() {
     onCancel?: () => void;
   } | null>(null);
 
-  const { account, isInitializing, justSignedIn, clearJustSignedIn, logout } = useAuth();
+  const { account, isInitializing, justSignedIn, avatarUrl, clearJustSignedIn, logout } = useAuth();
   const [isAuthenticated, setIsAuthenticated] = useState(false);
 
   useEffect(() => {
@@ -154,32 +183,38 @@ export default function App() {
   const [quickCreateMode, setQuickCreateMode] = useState<'cell' | 'component' | null>(null);
   const [quickQueryOpen, setQuickQueryOpen] = useState(false);
   const [stringReadOpen, setStringReadOpen] = useState(false);
+  const [lookIdOpen, setLookIdOpen] = useState(false);
   const [blockingAnalyzerOpen, setBlockingAnalyzerOpen] = useState(false);
-  const [runParseModalOp, setRunParseModalOp] = useState<LineOperation | null>(null);
+  const taskTray = useTaskTray();
+  const drainManager = useDrainManager(activeDb, taskTray, appVm.showToast);
+  const wizard = useWizardSessions(taskTray);
+  const loadStationsRef = useRef<(() => void) | null>(null);
   const [showCodePreview, setShowCodePreview] = useState(true);
 
-  const handleRunParse = async (top: number, statOp: number | null, debug: boolean): Promise<RunParseResult> => {
-    if (debug) {
-      return ApiService.runParseResults(top, statOp, true);
+  const [mappingEditGroupId, setMappingEditGroupId] = useState<number | null>(null);
+  const [mappingEditOp, setMappingEditOp] = useState<LineOperation | null>(null);
+  const mappingEditVm = useMappingEditViewModel({ showToast: appVm.showToast });
+
+  useEffect(() => {
+    if (mappingEditGroupId !== null) {
+      mappingEditVm.loadRows(mappingEditGroupId, activeDb);
     }
-    return new Promise<RunParseResult>((resolve, reject) => {
-      const sql = [
-        `EXEC [${activeDb}].[dbo].[_TA_PARSE_RESULTS_NHC]`,
-        `    @TOP    = ${top},`,
-        `    @StatOP = ${statOp ?? 'NULL'},`,
-        `    @Debug  = 0;`,
-      ].join('\n');
-      setConfirmModal({
-        isOpen: true,
-        query: sql,
-        onConfirm: async () => {
-          const result = await ApiService.runParseResults(top, statOp, false);
-          resolve(result);
-        },
-        onCancel: () => reject(new Error('Operation cancelled by the user')),
-      });
-    });
+  }, [mappingEditGroupId, activeDb]);
+
+  const onRecreateFromScratch = async (op: LineOperation) => {
+    mappingVm.resetMappingWizard();
+    appVm.setMappingOp(op);
+    appVm.setIsEditingMapping(true);
+    appVm.setMappingStep(1);
+    try {
+      const headers = await ApiService.getMappingHeadersForGroup(op.id_GROUP);
+      mappingVm.setCurrentHeaders(headers);
+    } catch {
+      // non-critical — comparison will show empty left column
+    }
+    appVm.showToast('Starting mapping edit...', 'info');
   };
+
 
   const fabActions: FABAction[] = [
     {
@@ -209,6 +244,13 @@ export default function App() {
       icon: <FileSearch className="w-5 h-5 text-white" />,
       onClick: () => setStringReadOpen(true),
       color: '#0F766E',
+    },
+    {
+      id: 'look-id',
+      label: 'Look ID',
+      icon: <IdCard className="w-5 h-5 text-white" />,
+      onClick: () => setLookIdOpen(true),
+      color: '#2563EB',
     },
     {
       id: 'blocking-analyzer',
@@ -343,12 +385,15 @@ export default function App() {
         dbConfig={appVm.dbConfig}
         onSwitchDatabase={handleUnifiedSwitchDatabase}
         userDisplayName={account?.name || account?.username || 'Usuario'}
+        avatarUrl={avatarUrl}
         onLogout={async () => {
           await logout();
           setIsAuthenticated(false);
         }}
         visibleViews={appVm.visibleViews}
         onToggleView={appVm.toggleViewVisibility}
+        indexHealthAlerts={indexHealthAlerts}
+        onRequestIndexHealthAction={handleIndexHealthAction}
       />
 
       {/* Frame Screen Routing based on state */}
@@ -688,28 +733,27 @@ export default function App() {
                     appVm.setMappingStep(1);
                     appVm.showToast('Starting Mapping Wizard...', 'info');
                   }}
-                  onEditMapping={async (op) => {
-                    mappingVm.resetMappingWizard();
-                    appVm.setMappingOp(op);
-                    appVm.setIsEditingMapping(true);
-                    appVm.setMappingStep(1);
-                    try {
-                      const headers = await ApiService.getMappingHeadersForGroup(op.id_GROUP);
-                      mappingVm.setCurrentHeaders(headers);
-                    } catch {
-                      // non-critical — comparison will show empty left column
-                    }
-                    appVm.showToast('Starting mapping edit...', 'info');
+                  onEditMapping={(op) => {
+                    setMappingEditOp(op);
+                    setMappingEditGroupId(op.id_GROUP);
                   }}
                   onToast={appVm.showToast}
                   userRole={appVm.userRole}
                   dbName={activeDb}
                   mappedGroupIds={appVm.mappedGroupIds}
-                  onRunParse={(op) => setRunParseModalOp(op)}
+                  onRunParse={(op) => drainManager.requestStart(op.StationOP, op.StationName)}
                   onViewBufferRecords={() => appVm.setActiveView('trace_audit')}
                   onUpdateStationFields={async (op, data) => {
                     await updateStationFieldsUseCase.execute(op.ID, data);
                     await appVm.refreshData();
+                  }}
+                  onUpdateGroupAssembly={async (groupId, assemblyName) => {
+                    await updateGroupAssemblyUseCase.execute(groupId, assemblyName);
+                    await combinedRefreshData();
+                  }}
+                  onUpdateGroupAsmFlag={async (groupId, value) => {
+                    await updateGroupAsmFlagUseCase.execute(groupId, value);
+                    await combinedRefreshData();
                   }}
                 />
               </motion.div>
@@ -782,6 +826,10 @@ export default function App() {
                 <TraceAuditView
                   onToast={appVm.showToast}
                   dbName={activeDb}
+                  onRunParse={(op, stationId, dateRange) => drainManager.requestStart(op, stationId || `OP ${op}`, dateRange)}
+                  taskTray={taskTray}
+                  openWizard={wizard.openWizard}
+                  registerLoadStations={(fn) => { loadStationsRef.current = fn; }}
                 />
               </motion.div>
             ) : appVm.activeView === 'workflow' ? (
@@ -820,6 +868,17 @@ export default function App() {
                   }}
                   onToast={appVm.showToast}
                 />
+              </motion.div>
+            ) : appVm.activeView === 'lookup_tool' ? (
+              /* ---- LOOKUP TOOL VIEW ---- */
+              <motion.div
+                key="lookup_tool"
+                initial={{ opacity: 0, y: 15 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -15 }}
+                className="flex-1 flex flex-col w-full overflow-hidden"
+              >
+                <LookupToolView dbName={activeDb} onToast={appVm.showToast} />
               </motion.div>
             ) : (
               /* ---- CONNECTION SETTINGS VIEW (Pantalla 3) ---- */
@@ -1074,12 +1133,144 @@ export default function App() {
       />
 
       <RunParseModal
-        isOpen={runParseModalOp !== null}
-        stationOP={runParseModalOp?.StationOP ?? 0}
-        stationName={runParseModalOp?.StationName ?? ''}
-        dbName={activeDb}
-        onClose={() => setRunParseModalOp(null)}
-        onRun={handleRunParse}
+        isOpen={drainManager.gateStation !== null}
+        stationOP={drainManager.gateStation?.op ?? 0}
+        stationName={drainManager.gateStation?.name ?? ''}
+        jobName={drainManager.jobName}
+        togglingJob={drainManager.togglingJob}
+        onConfirm={drainManager.confirmDisableAndStart}
+        onCancel={drainManager.cancelGate}
+      />
+
+      <DrainProgressModal
+        session={drainManager.drains.find(d => d.runId === taskTray.expandedId) ?? null}
+        jobName={drainManager.jobName}
+        togglingJob={drainManager.togglingJob}
+        onMinimize={() => taskTray.expandedId && taskTray.minimize(taskTray.expandedId)}
+        onStop={() => taskTray.expandedId && drainManager.stop(taskTray.expandedId)}
+        onForceKill={() => taskTray.expandedId && drainManager.forceKill(taskTray.expandedId)}
+        onDismiss={() => taskTray.expandedId && drainManager.dismiss(taskTray.expandedId)}
+        onReenableJob={drainManager.reenableJob}
+        onFixError={(stationOp, errorCode) => {
+          if (taskTray.expandedId) taskTray.minimize(taskTray.expandedId);
+          wizard.openWizard(String(stationOp), errorCode);
+        }}
+        onRefreshLiveStats={drainManager.refreshLiveStats}
+      />
+
+      {wizard.wizardSessions.map(s => (
+        <FixErrorWizardModal
+          key={s.id}
+          open={true}
+          minimized={s.minimized}
+          onMinimizeChange={(m) => wizard.setWizardMinimizedById(s.id, m)}
+          onClose={() => wizard.closeWizardSession(s.id)}
+          onDone={() => { wizard.closeWizardSession(s.id); loadStationsRef.current?.(); }}
+          onToast={appVm.showToast}
+          initialOp={s.initialOp}
+          initialErrorCode={s.initialErrorCode}
+          dbName={activeDb}
+          taskTray={taskTray}
+          taskId={`wizard-${s.id}`}
+        />
+      ))}
+
+      <TaskTray
+        tasks={taskTray.tasks.filter(t => t.id !== taskTray.expandedId)}
+        onExpand={taskTray.expand}
+      />
+
+      <MappingEditModal
+        isOpen={mappingEditGroupId !== null}
+        groupId={mappingEditGroupId}
+        stationLabel={mappingEditOp ? `${mappingEditOp.StationID} — ${mappingEditOp.StationName}` : ''}
+        rows={mappingEditVm.rows}
+        loading={mappingEditVm.loading}
+        editingAll={mappingEditVm.editingAll}
+        editingRowId={mappingEditVm.editingRowId}
+        drafts={mappingEditVm.drafts}
+        onClose={() => {
+          setMappingEditGroupId(null);
+          setMappingEditOp(null);
+          mappingEditVm.cancelEdit();
+        }}
+        onStartEditRow={mappingEditVm.startEditRow}
+        onStartEditAll={mappingEditVm.startEditAll}
+        onCancelEdit={mappingEditVm.cancelEdit}
+        onSetDraft={mappingEditVm.setDraft}
+        onSaveRow={(id) => new Promise<void>((resolve, reject) => {
+          const newName = mappingEditVm.drafts[id] ?? '';
+          const sql = mappingEditVm.buildSaveRowSql(id, activeDb, newName);
+          setConfirmModal({
+            isOpen: true,
+            query: sql,
+            onConfirm: async () => {
+              try {
+                await mappingEditVm.commitSaveRow(id, activeDb, newName);
+                await mappingEditVm.loadRows(mappingEditGroupId!, activeDb);
+                mappingEditVm.cancelEdit();
+                resolve();
+              } catch (e) {
+                reject(e);
+                throw e;
+              }
+            },
+            onCancel: () => reject(new Error('Transaction aborted by user.')),
+          });
+        })}
+        onSaveAll={() => new Promise<void>((resolve, reject) => {
+          const changed = mappingEditVm.rows
+            .filter(r => (mappingEditVm.drafts[r.ID] ?? '') !== (r.DISPLAY_NAME ?? ''))
+            .map(r => ({ id: r.ID, newName: mappingEditVm.drafts[r.ID] ?? '' }));
+          if (changed.length === 0) {
+            mappingEditVm.cancelEdit();
+            resolve();
+            return;
+          }
+          const sql = mappingEditVm.buildSaveAllSql(activeDb, changed);
+          setConfirmModal({
+            isOpen: true,
+            query: sql,
+            onConfirm: async () => {
+              try {
+                await mappingEditVm.commitSaveAll(activeDb, changed);
+                await mappingEditVm.loadRows(mappingEditGroupId!, activeDb);
+                mappingEditVm.cancelEdit();
+                resolve();
+              } catch (e) {
+                reject(e);
+                throw e;
+              }
+            },
+            onCancel: () => reject(new Error('Transaction aborted by user.')),
+          });
+        })}
+        onDeleteRow={(id) => new Promise<void>((resolve, reject) => {
+          const sql = mappingEditVm.buildDeleteRowSql(id, activeDb);
+          setConfirmModal({
+            isOpen: true,
+            query: sql,
+            onConfirm: async () => {
+              try {
+                await mappingEditVm.commitDeleteRow(id, activeDb);
+                await mappingEditVm.loadRows(mappingEditGroupId!, activeDb);
+                await combinedRefreshData();
+                resolve();
+              } catch (e) {
+                reject(e);
+                throw e;
+              }
+            },
+            onCancel: () => reject(new Error('Transaction aborted by user.')),
+          });
+        })}
+        onRecreateFromScratch={() => {
+          const op = mappingEditOp;
+          setMappingEditGroupId(null);
+          setMappingEditOp(null);
+          mappingEditVm.cancelEdit();
+          if (op) onRecreateFromScratch(op);
+        }}
       />
 
       {confirmModal && confirmModal.isOpen && (
@@ -1210,6 +1401,27 @@ export default function App() {
               });
             });
           }}
+          onUpdateAssembly={async (id, def) => {
+            return new Promise((resolve, reject) => {
+              const parentStr = def.Parent ? `'${def.Parent.replace(/'/g, "''")}'` : 'NULL';
+              const sql = `UPDATE [${activeDb}].[dbo].[TA_ASSEMBLY_DEF]\nSET\n       [Name] = '${def.Name.replace(/'/g, "''")}'\n      ,[Description] = '${def.Description.replace(/'/g, "''")}'\n      ,[Parent] = ${parentStr}\n      ,[MainSerial] = ${def.MainSerial}\n      ,[SerialLength] = ${def.SerialLength !== null ? def.SerialLength : 'NULL'}\nWHERE [id] = ${id};`;
+              setConfirmModal({
+                isOpen: true,
+                query: sql,
+                onConfirm: async () => {
+                  try {
+                    const res = await handleUpdateAssemblyInlineRef.current(id, def);
+                    await mappingVm.fetchAssemblies();
+                    resolve(res);
+                  } catch (e) {
+                    reject(e);
+                    throw e;
+                  }
+                },
+                onCancel: () => reject(new Error('Transaction aborted by user.')),
+              });
+            });
+          }}
           onToast={appVm.showToast}
         />
       )}
@@ -1229,6 +1441,11 @@ export default function App() {
       {/* String Read Modal — DATA string token parser */}
       {stringReadOpen && (
         <StringReadModal onClose={() => setStringReadOpen(false)} />
+      )}
+
+      {/* Look ID Modal — full TA_BUFFER_TABLE record by ID, DATA token-parsed */}
+      {lookIdOpen && (
+        <LookIdModal onClose={() => setLookIdOpen(false)} />
       )}
 
       {/* SQL Blocking Analyzer Modal */}

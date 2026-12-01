@@ -21,7 +21,6 @@ import {
   List,
   Loader2,
   Hash,
-  Edit3,
   Terminal,
   ChevronDown,
   ChevronRight,
@@ -52,10 +51,11 @@ import {
 import * as XLSX from 'xlsx';
 import { LineCell, LineGroup, AssemblyDef, LineOperation, PlantUser, TraceBufferTotals, TraceBufferByStation, JobStepHistoryRecord } from '../../domain/entities';
 import EditStationModal from '../components/EditStationModal';
+import AssemblyReassignModal from '../components/AssemblyReassignModal';
 import KpiCard from '../components/KpiCard';
 import { useDatabase } from '../context/DatabaseContext';
 import { ApiService } from '../../data/datasources/api';
-import { getStationsByErrorUseCase } from '../../di';
+import { getStationsByErrorUseCase, getStationReadyStateUseCase, setStationReadyUseCase } from '../../di';
 import { useGroupComponentsViewModel } from '../viewmodels/useGroupComponentsViewModel';
 import { useDashboardKpiViewModel } from '../viewmodels/useDashboardKpiViewModel';
 
@@ -75,6 +75,8 @@ interface DashboardProps {
   onRunParse: (op: LineOperation) => void;
   onViewBufferRecords: () => void;
   onUpdateStationFields: (op: LineOperation, data: { station_name: string; station_id: string; op: number; id_group: number; current_op: number }) => Promise<void>;
+  onUpdateGroupAssembly: (groupId: number, assemblyName: string) => Promise<void>;
+  onUpdateGroupAsmFlag: (groupId: number, value: number) => Promise<void>;
 }
 
 const HERO_PARTICLES = Array.from({ length: 30 }, (_, i) => ({
@@ -126,6 +128,8 @@ export default function Dashboard({
   onRunParse,
   onViewBufferRecords,
   onUpdateStationFields,
+  onUpdateGroupAssembly,
+  onUpdateGroupAsmFlag,
 }: DashboardProps) {
   const context = useDatabase();
   const cells = context?.cells || propsCells;
@@ -150,6 +154,7 @@ export default function Dashboard({
   const [collapsedCells, setCollapsedCells] = useState<Set<number>>(new Set());
   const [isTableModalOpen, setIsTableModalOpen] = useState(false);
   const [editStationModalOpen, setEditStationModalOpen] = useState(false);
+  const [assemblyModalOpen, setAssemblyModalOpen] = useState(false);
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const toggleCell = (cellId: number) =>
     setCollapsedCells(prev => {
@@ -280,6 +285,33 @@ export default function Dashboard({
     loadStations();
   }, [loadStations]);
 
+  // Stations manually flagged "up to date" in X-Trace (feeds the Report area calculation)
+  const [readyOperationIds, setReadyOperationIds] = useState<Set<number>>(new Set());
+  useEffect(() => {
+    getStationReadyStateUseCase.execute(targetDb)
+      .then(state => setReadyOperationIds(new Set(state.readyOperationIds)))
+      .catch(() => {});
+  }, [targetDb]);
+
+  const handleToggleStationReady = useCallback(async (op: LineOperation, ready: boolean) => {
+    setReadyOperationIds(prev => {
+      const next = new Set(prev);
+      if (ready) next.add(op.ID); else next.delete(op.ID);
+      return next;
+    });
+    try {
+      const state = await setStationReadyUseCase.execute(targetDb, op.ID, ready);
+      setReadyOperationIds(new Set(state.readyOperationIds));
+    } catch (err: any) {
+      setReadyOperationIds(prev => {
+        const next = new Set(prev);
+        if (ready) next.delete(op.ID); else next.add(op.ID);
+        return next;
+      });
+      onToast(err.message || 'Error updating X-Trace ready status', 'error');
+    }
+  }, [targetDb, onToast]);
+
   useEffect(() => {
     setLoadingJobSteps(true);
     ApiService.getJobStepHistory(200, targetDb)
@@ -340,6 +372,9 @@ export default function Dashboard({
 
   const mappedMachinesCountAll = operations.filter(op => mappedGroupIds.has(op.id_GROUP)).length;
   const mappedMachinesPctAll = operations.length > 0 ? Math.round((mappedMachinesCountAll / operations.length) * 100) : 0;
+
+  const readyMachinesCountAll = operations.filter(op => readyOperationIds.has(op.ID)).length;
+  const readyMachinesPctAll = operations.length > 0 ? Math.round((readyMachinesCountAll / operations.length) * 100) : 0;
 
   const dashboardReady = !(context?.loading ?? false);
   const { trends } = useDashboardKpiViewModel(
@@ -477,6 +512,13 @@ export default function Dashboard({
             trend={trends.mapped}
             progress={{ pct: mappedMachinesPctAll, caption: `${mappedMachinesCountAll} / ${operations.length} stations`, barColorClass: 'bg-sky-600' }}
           />
+          <KpiCard
+            label="X-Trace Up to Date"
+            value={`${readyMachinesPctAll}%`}
+            icon={<CheckCircle2 className="w-5 h-5" />}
+            accent="emerald"
+            progress={{ pct: readyMachinesPctAll, caption: `${readyMachinesCountAll} / ${operations.length} stations`, barColorClass: 'bg-emerald-600' }}
+          />
         </div>
 
         {/* Search Input */}
@@ -581,6 +623,8 @@ export default function Dashboard({
                   cells={cells}
                   groups={groups}
                   mappedGroupIds={mappedGroupIds}
+                  readyOperationIds={readyOperationIds}
+                  onToggleReady={handleToggleStationReady}
                   selectedOp={selectedOp}
                   onSelectOp={(op, fromTree) => { setSelectedOp(op); setSelectedFromTree(fromTree); }}
                   collapsedCells={collapsedCells}
@@ -1166,6 +1210,8 @@ export default function Dashboard({
                     cells={cells}
                     groups={groups}
                     mappedGroupIds={mappedGroupIds}
+                    readyOperationIds={readyOperationIds}
+                    onToggleReady={handleToggleStationReady}
                     selectedOp={selectedOp}
                     onSelectOp={(op, fromTree) => { setSelectedOp(op); setSelectedFromTree(fromTree); }}
                     collapsedCells={collapsedCells}
@@ -1282,8 +1328,20 @@ export default function Dashboard({
                   </div>
                   <div className="flex justify-between items-center py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
                     <span className="text-[11px] text-neutral-500 font-medium">Assembly def</span>
-                    <span className="font-mono text-[10px] text-neutral-700 dark:text-neutral-300">
-                      {groups.find(g => g.id === selectedOp.id_GROUP)?.AssemblyName || 'T_BUSH'}
+                    <span className="flex items-center gap-1.5">
+                      <span className="font-mono text-[10px] text-neutral-700 dark:text-neutral-300">
+                        {groups.find(g => g.id === selectedOp.id_GROUP)?.AssemblyName || 'T_BUSH'}
+                      </span>
+                      {userRole === 'admin' && (
+                        <button
+                          type="button"
+                          onClick={() => setAssemblyModalOpen(true)}
+                          aria-label="Edit assembly"
+                          className="text-neutral-400 hover:text-sky-500 dark:hover:text-sky-400 transition-colors"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      )}
                     </span>
                   </div>
                   <div className="flex justify-between items-center py-2.5 px-4 bg-neutral-50 dark:bg-neutral-900 rounded-xl border border-neutral-100 dark:border-neutral-800">
@@ -1305,7 +1363,7 @@ export default function Dashboard({
                 </div>
               </div>
 
-              <AssemblyComponentSection selectedOp={selectedOp} groups={groups} assemblies={assemblies} />
+              <AssemblyComponentSection selectedOp={selectedOp} groups={groups} assemblies={assemblies} userRole={userRole} onUpdateGroupAsmFlag={onUpdateGroupAsmFlag} onToast={onToast} />
 
               {/* Mapping Headers */}
               <div>
@@ -1374,23 +1432,13 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
                 >
                   <Terminal className="w-4 h-4" /> Run Parse SP
                 </button>
-                {mappedGroupIds.has(selectedOp.id_GROUP) ? (
-                  <button
-                    type="button"
-                    onClick={() => onEditMapping(selectedOp)}
-                    className="flex-1 bg-[#0B192C] hover:bg-neutral-800 text-white rounded-xl px-5 py-2.5 text-xs font-semibold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Edit3 className="w-4 h-4" /> Edit Mapping
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onStartMapping(selectedOp)}
-                    className="flex-1 bg-[#0B192C] hover:bg-neutral-800 text-white rounded-xl px-5 py-2.5 text-xs font-semibold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Map className="w-4 h-4" /> Start Mapping
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => onEditMapping(selectedOp)}
+                  className="flex-1 bg-[#0B192C] hover:bg-neutral-800 text-white rounded-xl px-5 py-2.5 text-xs font-semibold transition-all active:scale-95 shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Eye className="w-4 h-4" /> View Mapping
+                </button>
               </div>
               {userRole === 'admin' && (
                 <button
@@ -1422,6 +1470,18 @@ WHERE [StationID] = '${selectedOp.StationID}';`}
           setEditStationModalOpen(false);
           setSelectedFromTree(false);
           setSelectedOp(null);
+        }}
+      />
+
+      <AssemblyReassignModal
+        isOpen={assemblyModalOpen}
+        groupId={selectedOp?.id_GROUP ?? null}
+        currentAssemblyName={groups.find(g => g.id === selectedOp?.id_GROUP)?.AssemblyName || ''}
+        assemblies={assemblies}
+        onClose={() => setAssemblyModalOpen(false)}
+        onSave={async (name) => {
+          if (!selectedOp) return;
+          await onUpdateGroupAssembly(selectedOp.id_GROUP, name);
         }}
       />
 
@@ -1726,12 +1786,29 @@ interface AssemblyComponentSectionProps {
   selectedOp: LineOperation;
   groups: LineGroup[];
   assemblies: AssemblyDef[];
+  userRole: 'admin' | 'engineer';
+  onUpdateGroupAsmFlag: (groupId: number, value: number) => Promise<void>;
+  onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
-function AssemblyComponentSection({ selectedOp, groups, assemblies }: AssemblyComponentSectionProps) {
+function AssemblyComponentSection({ selectedOp, groups, assemblies, userRole, onUpdateGroupAsmFlag, onToast }: AssemblyComponentSectionProps) {
   const parentGroup = groups.find(g => g.id === selectedOp.id_GROUP);
   const activeAssembly = assemblies.find(asm => asm.Name === parentGroup?.AssemblyName);
   const { lotComponents, assembledComponents } = useGroupComponentsViewModel(parentGroup?.id ?? null);
+  const [isToggling, setIsToggling] = useState(false);
+
+  const handleToggleAsmFlag = async () => {
+    if (!parentGroup || isToggling) return;
+    const next = parentGroup.isAsmOP_or_FTC === 1 ? 0 : 1;
+    setIsToggling(true);
+    try {
+      await onUpdateGroupAsmFlag(parentGroup.id, next);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error al actualizar el flag', 'error');
+    } finally {
+      setIsToggling(false);
+    }
+  };
 
   return (
     <div>
@@ -1751,6 +1828,25 @@ function AssemblyComponentSection({ selectedOp, groups, assemblies }: AssemblyCo
         }`}>
           {parentGroup?.isAsmOP_or_FTC === 1 ? 'Assembles component' : 'No component assembly'}
         </span>
+        {userRole === 'admin' && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={parentGroup?.isAsmOP_or_FTC === 1}
+            onClick={handleToggleAsmFlag}
+            disabled={isToggling || !parentGroup}
+            className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ml-auto"
+            style={{ backgroundColor: parentGroup?.isAsmOP_or_FTC === 1 ? '#34d399' : '#a3a3a3' }}
+          >
+            {isToggling ? (
+              <span className="absolute inset-0 flex items-center justify-center">
+                <Loader2 className="w-3 h-3 animate-spin text-white" />
+              </span>
+            ) : (
+              <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform duration-200 ${parentGroup?.isAsmOP_or_FTC === 1 ? 'translate-x-5' : 'translate-x-1'}`} />
+            )}
+          </button>
+        )}
       </div>
       {activeAssembly ? (
         <div className="space-y-2">
@@ -1814,6 +1910,8 @@ interface StationsTableProps {
   cells: LineCell[];
   groups: LineGroup[];
   mappedGroupIds: Set<number>;
+  readyOperationIds: Set<number>;
+  onToggleReady: (op: LineOperation, ready: boolean) => void;
   selectedOp: LineOperation | null;
   onSelectOp: (op: LineOperation, fromTree: boolean) => void;
   collapsedCells: Set<number>;
@@ -1831,6 +1929,8 @@ function StationsTable({
   cells,
   groups,
   mappedGroupIds,
+  readyOperationIds,
+  onToggleReady,
   selectedOp,
   onSelectOp,
   collapsedCells,
@@ -1851,6 +1951,7 @@ function StationsTable({
           <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">OP</th>
           <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Assembly</th>
           <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Mapped</th>
+          <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider text-center">X-Trace Up to Date</th>
           <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Status</th>
           {showActions && <th className="px-4 py-3 w-24"></th>}
         </tr>
@@ -1875,7 +1976,7 @@ function StationsTable({
                   onClick={() => onToggleCell(cell.ID)}
                   className="bg-neutral-50 dark:bg-neutral-800/60 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
                 >
-                  <td colSpan={showActions ? 7 : 6} className="px-4 py-2.5">
+                  <td colSpan={showActions ? 8 : 7} className="px-4 py-2.5">
                     <div className="flex items-center gap-2">
                       {isCollapsed
                         ? <ChevronRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
@@ -1930,6 +2031,15 @@ function StationsTable({
                           <span className="text-neutral-300 dark:text-neutral-600">—</span>
                         )}
                       </td>
+                      <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={readyOperationIds.has(op.ID)}
+                          onChange={(e) => onToggleReady(op, e.target.checked)}
+                          className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+                          title="Mark station as up to date in X-Trace"
+                        />
+                      </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap gap-1">
                           {op.Deleted === 0 ? (
@@ -1975,11 +2085,11 @@ function StationsTable({
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={(e) => { e.stopPropagation(); onSetDropdownOpId(null); mappedGroupIds.has(parentGroup?.id ?? -1) ? onEditMapping(op) : onStartMapping(op); }}
+                                      onClick={(e) => { e.stopPropagation(); onSetDropdownOpId(null); onEditMapping(op); }}
                                       className="w-full flex items-center gap-2 px-3 py-2 text-[10px] font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors text-left cursor-pointer"
                                     >
                                       <GitMerge className="w-3.5 h-3.5 text-neutral-900 dark:text-[#1a73e8]" />
-                                      {mappedGroupIds.has(parentGroup?.id ?? -1) ? 'Edit Mapping' : 'Map Group'}
+                                      View Mapping
                                     </button>
                                   </div>
                                 </>
@@ -1996,7 +2106,7 @@ function StationsTable({
           });
         })() : (
           <tr>
-            <td colSpan={showActions ? 7 : 6} className="py-20 text-center">
+            <td colSpan={showActions ? 8 : 7} className="py-20 text-center">
               <div className="flex flex-col items-center gap-3 opacity-60">
                 <svg width="64" height="64" viewBox="0 0 64 64" fill="none" className="text-neutral-300 dark:text-neutral-700">
                   <rect x="8" y="16" width="48" height="36" rx="6" stroke="currentColor" strokeWidth="2" fill="none"/>
