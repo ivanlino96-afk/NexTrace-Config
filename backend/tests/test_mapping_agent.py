@@ -122,6 +122,99 @@ class TestUnmappedHeaders(unittest.TestCase):
         self.assertEqual(by_header.get('ANGLE'), ['45.2'])
         self.assertEqual(by_header.get('NEXT'), ['99'])
 
+class TestCandidateComponents(unittest.TestCase):
+    def test_returns_deduplicated_sorted_names(self):
+        conn = mock.MagicMock()
+        cur = conn.cursor.return_value
+        cur.fetchall.return_value = [('SHFLB',), ('CAMLB',), ('SHFLB',)]
+        result = mau.get_assembly_candidates(conn)
+        self.assertEqual(result, ['CAMLB', 'SHFLB'])
+
+    def test_returns_empty_list_when_no_rows(self):
+        conn = mock.MagicMock()
+        cur = conn.cursor.return_value
+        cur.fetchall.return_value = []
+        self.assertEqual(mau.get_assembly_candidates(conn), [])
+
+
+class TestRunMappingScan(unittest.TestCase):
+    def test_skips_entirely_in_simulation_mode(self):
+        with mock.patch.object(mau.db_manager, 'is_simulation', True):
+            result = mau.run_mapping_scan()
+        self.assertEqual(result['skipped'], 'simulation_mode')
+
+    def test_empty_scan_targets_produces_empty_result(self):
+        with mock.patch.object(mau.db_manager, 'is_simulation', False), \
+             mock.patch.object(mau, 'load_scan_targets', return_value=[]):
+            result = mau.run_mapping_scan()
+        self.assertEqual(result['databases'], {})
+
+    def test_one_db_failure_does_not_block_the_next_db(self):
+        def fake_conn(db_name=None, autocommit=True):
+            if db_name == 'DB_BROKEN':
+                raise RuntimeError("connection refused")
+            return mock.MagicMock()
+        with mock.patch.object(mau.db_manager, 'is_simulation', False), \
+             mock.patch.object(mau, 'load_scan_targets', return_value=['DB_BROKEN', 'DB_OK']), \
+             mock.patch.object(mau, '_get_pyodbc_conn', side_effect=fake_conn), \
+             mock.patch.object(mau, 'get_candidate_operations', return_value=[]), \
+             mock.patch.object(mau, '_write_mapping_proposals'):
+            result = mau.run_mapping_scan()
+        self.assertIn('error', result['databases']['DB_BROKEN'])
+        self.assertEqual(result['databases']['DB_OK']['operations_scanned'], 0)
+
+    def test_db_with_zero_candidate_operations_produces_empty_cache(self):
+        with mock.patch.object(mau.db_manager, 'is_simulation', False), \
+             mock.patch.object(mau, 'load_scan_targets', return_value=['DB_EMPTY']), \
+             mock.patch.object(mau, '_get_pyodbc_conn', return_value=mock.MagicMock()), \
+             mock.patch.object(mau, 'get_candidate_operations', return_value=[]), \
+             mock.patch.object(mau, '_write_mapping_proposals') as write_mock:
+            result = mau.run_mapping_scan()
+        self.assertEqual(result['databases']['DB_EMPTY']['operations_scanned'], 0)
+        written_cache = write_mock.call_args[0][1]
+        self.assertEqual(written_cache['operations'], [])
+
+    def test_dismissed_header_excluded_from_new_proposals(self):
+        with mock.patch.object(mau.db_manager, 'is_simulation', False), \
+             mock.patch.object(mau, 'load_scan_targets', return_value=['DB_OK']), \
+             mock.patch.object(mau, '_get_pyodbc_conn', return_value=mock.MagicMock()), \
+             mock.patch.object(mau, 'get_candidate_operations', return_value=[{"station_op": 1835, "station_name": "Rundown Angle", "id_group": 134, "assembly_name": "SHFLB"}]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=[{"name_in_header": "CAM_LABEL", "sample_values": ["X9T"], "record_count": 10}]), \
+             mock.patch.object(mau, 'get_assembly_candidates', return_value=["SHFLB", "CAMLB"]), \
+             mock.patch.object(mau, 'read_mapping_proposals', return_value={"db": "DB_OK", "generated_at": None, "operations": [{"station_op": 1835, "dismissed_headers": ["CAM_LABEL"], "proposals": []}]}), \
+             mock.patch('app.data.llm.anthropic_client.classify_mapping_header') as classify_mock, \
+             mock.patch.object(mau, '_write_mapping_proposals') as write_mock:
+            mau.run_mapping_scan()
+        written_cache = write_mock.call_args[0][1]
+        self.assertEqual(written_cache['operations'][0]['proposals'], [])
+        # Dismissed headers are filtered out BEFORE classification, not after —
+        # no need to pay for an LLM call on a header Ivan already said no to.
+        classify_mock.assert_not_called()
+
+    def test_non_dismissed_header_is_classified_and_merged_into_proposal(self):
+        with mock.patch.object(mau.db_manager, 'is_simulation', False), \
+             mock.patch.object(mau, 'load_scan_targets', return_value=['DB_OK']), \
+             mock.patch.object(mau, '_get_pyodbc_conn', return_value=mock.MagicMock()), \
+             mock.patch.object(mau, 'get_candidate_operations', return_value=[{"station_op": 1835, "station_name": "Rundown Angle", "id_group": 134, "assembly_name": "SHFLB"}]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=[{"name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 50}]), \
+             mock.patch.object(mau, 'get_assembly_candidates', return_value=["SHFLB", "CAMLB"]), \
+             mock.patch.object(mau, 'read_mapping_proposals', return_value={"db": "DB_OK", "generated_at": None, "operations": []}), \
+             mock.patch('app.data.llm.anthropic_client.classify_mapping_header', return_value={
+                 "suggested_numeric": True, "suggested_x_axis": True, "suggested_y_axis": True,
+                 "suggested_role": "process_value", "candidate_components": [], "confidence": "high",
+                 "rationale": "Numeric torque reading",
+             }) as classify_mock, \
+             mock.patch.object(mau, '_write_mapping_proposals') as write_mock:
+            mau.run_mapping_scan()
+        classify_mock.assert_called_once_with('TORQUE_FINAL', ['12.4'], ["SHFLB", "CAMLB"])
+        written_cache = write_mock.call_args[0][1]
+        proposal = written_cache['operations'][0]['proposals'][0]
+        self.assertEqual(proposal['name_in_header'], 'TORQUE_FINAL')
+        self.assertEqual(proposal['record_count'], 50)
+        self.assertTrue(proposal['suggested_numeric'])
+        self.assertEqual(proposal['confidence'], 'high')
+
+
 class TestClassifyMappingHeader(unittest.TestCase):
     def test_parses_valid_json_response(self):
         fake_response = mock.MagicMock()

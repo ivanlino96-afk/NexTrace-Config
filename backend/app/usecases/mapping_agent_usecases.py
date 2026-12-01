@@ -3,8 +3,11 @@ import logging
 import os
 import re
 import tempfile
+from datetime import datetime, timezone
 
-from app.presentation.api.v1.trace_audit_router import _rows_to_dicts, _extract_signature, _repair_glued_tokens
+from app.data.database import db_manager
+from app.data.llm import anthropic_client
+from app.presentation.api.v1.trace_audit_router import _rows_to_dicts, _extract_signature, _repair_glued_tokens, _get_pyodbc_conn
 
 logger = logging.getLogger(__name__)
 
@@ -180,3 +183,93 @@ def get_unmapped_headers_with_samples(conn, station_op: int) -> list[dict]:
     except Exception as e:
         print(f"Error scanning station_op {station_op}: {e}")
         return []
+
+
+_ASSEMBLY_CANDIDATES_SQL = """
+SELECT DISTINCT Parent FROM dbo.TA_ASSEMBLY_DEF WITH (NOLOCK)
+UNION
+SELECT DISTINCT Child FROM dbo.TA_ASSEMBLY_DEF WITH (NOLOCK)
+"""
+
+
+def get_assembly_candidates(conn) -> list[str]:
+    cur = conn.cursor()
+    cur.execute(_ASSEMBLY_CANDIDATES_SQL)
+    names = {row[0] for row in cur.fetchall() if row[0]}
+    return sorted(names)
+
+
+def run_mapping_scan() -> dict:
+    """
+    Composition root: for each configured DB, open a connection, find candidate
+    operations, classify their unmapped headers via the LLM (skipping anything
+    already dismissed), and persist the merged proposals cache. One DB's failure
+    is recorded and never stops the scan of the others.
+    """
+    result: dict = {
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
+        "databases": {},
+    }
+
+    if db_manager.is_simulation:
+        result["skipped"] = "simulation_mode"
+        return result
+
+    for db_name in load_scan_targets():
+        try:
+            conn = _get_pyodbc_conn(db_name=db_name)
+            candidate_ops = get_candidate_operations(conn)
+            prior_cache = read_mapping_proposals(db_name)
+            prior_ops_by_id = {
+                o.get("station_op"): o for o in prior_cache.get("operations", [])
+            }
+
+            # Only touch TA_ASSEMBLY_DEF when there's actually something to classify.
+            candidate_components = get_assembly_candidates(conn) if candidate_ops else []
+
+            new_operations = []
+            proposals_written = 0
+            for op in candidate_ops:
+                station_op = op["station_op"]
+                prior_op = prior_ops_by_id.get(station_op)
+                dismissed_headers = list(prior_op.get("dismissed_headers", [])) if prior_op else []
+
+                headers = get_unmapped_headers_with_samples(conn, station_op)
+                proposals = []
+                for header in headers:
+                    name_in_header = header["name_in_header"]
+                    if name_in_header in dismissed_headers:
+                        # Never pay for an LLM call on a header already dismissed.
+                        continue
+                    classification = anthropic_client.classify_mapping_header(
+                        name_in_header, header["sample_values"], candidate_components,
+                    )
+                    proposals.append({
+                        **classification,
+                        "name_in_header": name_in_header,
+                        "sample_values": header["sample_values"],
+                        "record_count": header["record_count"],
+                    })
+                    proposals_written += 1
+
+                new_operations.append({
+                    "station_op": station_op,
+                    "dismissed_headers": dismissed_headers,
+                    "proposals": proposals,
+                })
+
+            cache = {
+                "db": db_name,
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "operations": new_operations,
+            }
+            _write_mapping_proposals(db_name, cache)
+            result["databases"][db_name] = {
+                "operations_scanned": len(candidate_ops),
+                "proposals_written": proposals_written,
+            }
+        except Exception as e:
+            logger.error("Mapping scan failed for %s: %s", db_name, e)
+            result["databases"][db_name] = {"error": str(e)}
+
+    return result
