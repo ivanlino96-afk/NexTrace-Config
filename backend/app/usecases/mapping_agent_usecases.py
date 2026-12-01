@@ -4,7 +4,7 @@ import os
 import re
 import tempfile
 
-from app.presentation.api.v1.trace_audit_router import _rows_to_dicts, _extract_signature
+from app.presentation.api.v1.trace_audit_router import _rows_to_dicts, _extract_signature, _repair_glued_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -160,10 +160,11 @@ def get_unmapped_headers_with_samples(conn, station_op: int) -> list[dict]:
         if not unmapped:
             return []
 
-        # Same even/odd positional pairing _extract_signature uses internally,
-        # re-split here to also recover each header's sample value (which
-        # _extract_signature itself doesn't return).
-        tokens = [t.strip() for t in (raw or "").split(",")]
+        # Reuse the exact repaired token sequence _extract_signature itself builds
+        # `headers` from (glued header+value tokens split first) — pairing against a
+        # naive raw.split(',') would desync whenever a glued token shifts positions,
+        # silently handing later headers the wrong (or an empty) sample value.
+        tokens, _ = _repair_glued_tokens(raw or "")
         values_by_header: dict[str, str] = {}
         for i in range(0, len(tokens) - 1, 2):
             values_by_header.setdefault(tokens[i], tokens[i + 1])

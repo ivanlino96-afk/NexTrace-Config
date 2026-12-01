@@ -99,3 +99,24 @@ class TestUnmappedHeaders(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]['name_in_header'], 'TORQUE_FINAL')
         self.assertEqual(result[0]['sample_values'], ['12.4'])
+
+    def test_glued_token_does_not_desync_header_value_pairing(self):
+        # 'TORQUE_FINAL12.4' is a header+value glued together (missing comma) —
+        # _repair_glued_tokens splits it into 'TORQUE_FINAL1' / '2.4', shifting every
+        # token after it by one position relative to a naive raw.split(','). Headers
+        # after the glue point must still get their own correct value, not an empty
+        # string or the wrong header's value.
+        conn = mock.MagicMock()
+        cur = conn.cursor.return_value
+        cur.description = [('yr',), ('mo',), ('cc',), ('cnt',), ('sample_id',)]
+        cur.fetchall.side_effect = [
+            [(2026, 11, 5, 7, 777)],
+            [(777, 'CAM_LABEL,X9T,TORQUE_FINAL12.4,ANGLE,45.2,NEXT,99')],
+            [('CAM_LABEL',)],  # already-mapped headers
+        ]
+        cur.fetchone.return_value = (134,)  # id_GROUP
+        result = mau.get_unmapped_headers_with_samples(conn, 1835)
+        by_header = {r['name_in_header']: r['sample_values'] for r in result}
+        self.assertEqual(by_header.get('TORQUE_FINAL1'), ['2.4'])
+        self.assertEqual(by_header.get('ANGLE'), ['45.2'])
+        self.assertEqual(by_header.get('NEXT'), ['99'])
