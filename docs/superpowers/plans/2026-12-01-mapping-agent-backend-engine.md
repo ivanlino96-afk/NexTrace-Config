@@ -367,7 +367,8 @@ git commit -m "feat(mapping-agent): add LLM header classification with graceful 
 - Test: `backend/tests/test_mapping_agent.py`
 
 **Interfaces:**
-- Consumes: `load_scan_targets()` (Task 1), `read_mapping_proposals()`/`_write_mapping_proposals()`/`_proposals_cache_filename()` (Task 2), `get_candidate_operations(conn)` (Task 3), `get_unmapped_headers_with_samples(conn, station_op)` (Task 4), `anthropic_client.classify_mapping_header(...)` (Task 5), `db_manager` from `app.data.database` (consumed the same way `index_health_usecases.py` consumes it, for `is_simulation` and a new `get_assembly_candidates(db_name)` — see below), `_get_pyodbc_conn` from `trace_audit_router`.
+- Consumes: `load_scan_targets()` (Task 1), `read_mapping_proposals()`/`_write_mapping_proposals()`/`_proposals_cache_filename()` (Task 2), `get_candidate_operations(conn)` (Task 3), `get_unmapped_headers_with_samples(conn, station_op)` (Task 4), `db_manager` from `app.data.database` (consumed the same way `index_health_usecases.py` consumes it, for `is_simulation`), `_get_pyodbc_conn` from `trace_audit_router`.
+- **Import style matters for testability:** `mapping_agent_usecases.py` must import the module, not the function — `from app.data.llm import anthropic_client` — and call `anthropic_client.classify_mapping_header(...)` at the call site. Do **not** `from app.data.llm.anthropic_client import classify_mapping_header`: that binds a local copy at import time that `mock.patch('app.data.llm.anthropic_client.classify_mapping_header', ...)` (used by this task's own tests) cannot intercept, since patching the source module's attribute only affects callers that look it up through the module each time.
 - Produces:
   - `get_assembly_candidates(conn) -> list[str]` — `SELECT DISTINCT Parent FROM dbo.TA_ASSEMBLY_DEF WITH (NOLOCK)` unioned with `SELECT DISTINCT Child FROM dbo.TA_ASSEMBLY_DEF WITH (NOLOCK)`, deduplicated, sorted.
   - `run_mapping_scan() -> dict` → `{"scanned_at": iso str, "databases": {db_name: {"operations_scanned": int, "proposals_written": int}}}`. For each `db_name` in `load_scan_targets()`: open a connection via `_get_pyodbc_conn(db_name=db_name)`; on any exception for that DB, log it, record `{"error": str(e)}` for that DB in the result, and continue to the next DB (Review Focus item 2) — never let one DB's failure stop the loop. For each candidate operation, build each unmapped header's proposal via `classify_mapping_header`, skip any header present in that operation's existing `dismissed_headers` (loaded from the prior cache), and write the merged cache via `_write_mapping_proposals`. If `db_manager.is_simulation` is true, skip all DB work entirely and return `{"scanned_at": ..., "databases": {}, "skipped": "simulation_mode"}` (same convention as `run_index_health_check`).
@@ -419,10 +420,37 @@ class TestRunMappingScan(unittest.TestCase):
              mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=[{"name_in_header": "CAM_LABEL", "sample_values": ["X9T"], "record_count": 10}]), \
              mock.patch.object(mau, 'get_assembly_candidates', return_value=["SHFLB", "CAMLB"]), \
              mock.patch.object(mau, 'read_mapping_proposals', return_value={"db": "DB_OK", "generated_at": None, "operations": [{"station_op": 1835, "dismissed_headers": ["CAM_LABEL"], "proposals": []}]}), \
+             mock.patch('app.data.llm.anthropic_client.classify_mapping_header') as classify_mock, \
              mock.patch.object(mau, '_write_mapping_proposals') as write_mock:
             mau.run_mapping_scan()
         written_cache = write_mock.call_args[0][1]
         self.assertEqual(written_cache['operations'][0]['proposals'], [])
+        # Dismissed headers are filtered out BEFORE classification, not after —
+        # no need to pay for an LLM call on a header Ivan already said no to.
+        classify_mock.assert_not_called()
+
+    def test_non_dismissed_header_is_classified_and_merged_into_proposal(self):
+        with mock.patch.object(mau.db_manager, 'is_simulation', False), \
+             mock.patch.object(mau, 'load_scan_targets', return_value=['DB_OK']), \
+             mock.patch.object(mau, '_get_pyodbc_conn', return_value=mock.MagicMock()), \
+             mock.patch.object(mau, 'get_candidate_operations', return_value=[{"station_op": 1835, "station_name": "Rundown Angle", "id_group": 134, "assembly_name": "SHFLB"}]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=[{"name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 50}]), \
+             mock.patch.object(mau, 'get_assembly_candidates', return_value=["SHFLB", "CAMLB"]), \
+             mock.patch.object(mau, 'read_mapping_proposals', return_value={"db": "DB_OK", "generated_at": None, "operations": []}), \
+             mock.patch('app.data.llm.anthropic_client.classify_mapping_header', return_value={
+                 "suggested_numeric": True, "suggested_x_axis": True, "suggested_y_axis": True,
+                 "suggested_role": "process_value", "candidate_components": [], "confidence": "high",
+                 "rationale": "Numeric torque reading",
+             }) as classify_mock, \
+             mock.patch.object(mau, '_write_mapping_proposals') as write_mock:
+            mau.run_mapping_scan()
+        classify_mock.assert_called_once_with('TORQUE_FINAL', ['12.4'], ["SHFLB", "CAMLB"])
+        written_cache = write_mock.call_args[0][1]
+        proposal = written_cache['operations'][0]['proposals'][0]
+        self.assertEqual(proposal['name_in_header'], 'TORQUE_FINAL')
+        self.assertEqual(proposal['record_count'], 50)
+        self.assertTrue(proposal['suggested_numeric'])
+        self.assertEqual(proposal['confidence'], 'high')
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -432,7 +460,7 @@ Expected: FAIL — `run_mapping_scan`/`get_assembly_candidates` don't exist yet.
 
 - [ ] **Step 3: Implement `get_assembly_candidates(conn)` and `run_mapping_scan()` in `mapping_agent_usecases.py`**
 
-`run_mapping_scan` is the composition root: loop DBs → loop candidate operations → loop unmapped headers (skipping ones in `dismissed_headers`) → call `classify_mapping_header` → assemble each header's full proposal dict (merging the classifier's output with `name_in_header`, `sample_values`, `record_count` from Task 4) → write the cache, preserving `dismissed_headers` unchanged from whatever was already on disk for that operation.
+`run_mapping_scan` is the composition root: loop DBs → loop candidate operations → **filter out any header already in that operation's `dismissed_headers` (from the prior cache) before doing anything else with it** → for each header that survives the filter, call `anthropic_client.classify_mapping_header(name_in_header, sample_values, candidate_components)` → assemble each header's full proposal dict (merging the classifier's output with `name_in_header`, `sample_values`, `record_count` from Task 4) → write the cache, preserving `dismissed_headers` unchanged from whatever was already on disk for that operation. A dismissed header must never reach `classify_mapping_header` — there's no reason to pay for a classification call on something Ivan already said no to.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -508,12 +536,17 @@ git commit -m "feat(mapping-agent): register nightly scan loop on app startup/sh
 
 - [ ] **Step 1: Write the failing tests**
 
+There is no existing precedent for FastAPI `TestClient` in this repo's test suite — `test_hierarchy.py` only tests Pydantic schemas directly. Set this up from scratch, at module level in `test_mapping_agent.py`:
+
 ```python
-# backend/tests/test_mapping_agent.py, using FastAPI TestClient against the existing app,
-# auth dependency overridden the same way other router tests in this repo do (reuse the
-# existing `get_current_user` override fixture if `test_hierarchy.py`'s sibling tests define
-# one; otherwise add `app.dependency_overrides[get_current_user] = lambda: {"sub": "test"}`
-# locally in this test module).
+from fastapi.testclient import TestClient
+from app.main import app
+from app.core.security import get_current_user, AuthenticatedUser
+
+app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
+    oid="test-oid", name="Test User", email="test@example.com", is_admin=True,
+)
+client = TestClient(app)
 
 class TestMappingProposalsEndpoints(unittest.TestCase):
     def test_get_mapping_proposals_returns_cache_shape(self):
