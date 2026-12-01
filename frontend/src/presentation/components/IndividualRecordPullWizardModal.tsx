@@ -46,6 +46,10 @@ const DEFAULT_FORM: FormState = {
 };
 
 function deriveAreaGuess(description: string): string {
+  // Already-dedicated group used as a template (e.g. "Nxt_Shaft_SD802468X01") — strip the
+  // trailing StationID too, not just the "Nxt_" prefix, or the guess doubles up the old StationID.
+  const dedicatedMatch = description.match(/^Nxt_(.+)_SD\w+$/);
+  if (dedicatedMatch) return dedicatedMatch[1];
   const prefixes = ['Nxt_', 'Nextrace_CD6_', 'Nextrace_'];
   for (const p of prefixes) {
     if (description.startsWith(p)) return description.slice(p.length);
