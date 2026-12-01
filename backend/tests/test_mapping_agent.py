@@ -214,6 +214,26 @@ class TestRunMappingScan(unittest.TestCase):
         self.assertTrue(proposal['suggested_numeric'])
         self.assertEqual(proposal['confidence'], 'high')
 
+    def test_connection_is_closed_after_successful_scan(self):
+        conn = mock.MagicMock()
+        with mock.patch.object(mau.db_manager, 'is_simulation', False), \
+             mock.patch.object(mau, 'load_scan_targets', return_value=['DB_OK']), \
+             mock.patch.object(mau, '_get_pyodbc_conn', return_value=conn), \
+             mock.patch.object(mau, 'get_candidate_operations', return_value=[]), \
+             mock.patch.object(mau, '_write_mapping_proposals'):
+            mau.run_mapping_scan()
+        conn.close.assert_called_once()
+
+    def test_connection_is_closed_even_when_scan_body_raises(self):
+        conn = mock.MagicMock()
+        with mock.patch.object(mau.db_manager, 'is_simulation', False), \
+             mock.patch.object(mau, 'load_scan_targets', return_value=['DB_OK']), \
+             mock.patch.object(mau, '_get_pyodbc_conn', return_value=conn), \
+             mock.patch.object(mau, 'get_candidate_operations', side_effect=RuntimeError("boom")):
+            result = mau.run_mapping_scan()
+        conn.close.assert_called_once()
+        self.assertIn('error', result['databases']['DB_OK'])
+
 
 class TestClassifyMappingHeader(unittest.TestCase):
     def test_parses_valid_json_response(self):

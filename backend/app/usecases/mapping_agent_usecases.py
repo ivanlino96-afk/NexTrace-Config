@@ -216,6 +216,7 @@ def run_mapping_scan() -> dict:
         return result
 
     for db_name in load_scan_targets():
+        conn = None
         try:
             conn = _get_pyodbc_conn(db_name=db_name)
             candidate_ops = get_candidate_operations(conn)
@@ -271,5 +272,11 @@ def run_mapping_scan() -> dict:
         except Exception as e:
             logger.error("Mapping scan failed for %s: %s", db_name, e)
             result["databases"][db_name] = {"error": str(e)}
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception as close_err:
+                    logger.error("Failed to close connection for %s: %s", db_name, close_err)
 
     return result
