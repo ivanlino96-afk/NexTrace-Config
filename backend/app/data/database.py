@@ -1,4 +1,5 @@
 import os
+import re
 import urllib.parse
 from typing import Optional, Dict, Any
 from sqlalchemy import create_engine, select, text
@@ -6,6 +7,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker, Session
 from .models import metadata, ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, station_blacklist
 from .nhc_models import nhc_metadata
+from ..domain.exceptions import EntityInUseError
 
 class DatabaseManager:
     def __init__(self):
@@ -298,8 +300,8 @@ class DatabaseManager:
                 (server, database, schema, table, num_name_cols, name_data_cols_string)
             )
             row = cursor.fetchone()
-            if cursor.rowcount != 1 or row is None or row[0] is None:
-                raise ValueError(f"El INSERT en RecordPullSources no afectó ninguna fila (rowcount={cursor.rowcount})")
+            if row is None or row[0] is None:
+                raise ValueError("El INSERT en RecordPullSources no afectó ninguna fila")
             new_id = int(row[0])
             cursor.close()
             raw_conn.commit()
@@ -336,16 +338,18 @@ class DatabaseManager:
             cursor = raw_conn.cursor()
             cursor.execute("SET NOCOUNT ON")
             cursor.execute(
+                "DECLARE @Inserted TABLE (ID INT); "
                 "INSERT INTO [NexTrace].[dbo].[RecordPullGroups] "
                 "([Description], [DataFunctions], [NumRecsPull], [SourceID], [DestinationID], "
                 "[Enabled], [FreqSec], [useModel]) "
-                "OUTPUT INSERTED.ID "
-                "VALUES (?, ?, ?, ?, ?, 0, ?, 0)",
+                "OUTPUT INSERTED.ID INTO @Inserted "
+                "VALUES (?, ?, ?, ?, ?, 0, ?, 0); "
+                "SELECT ID FROM @Inserted;",
                 (description, data_functions, num_recs_pull, source_id, destination_id, freq_sec)
             )
             row = cursor.fetchone()
-            if cursor.rowcount != 1 or row is None or row[0] is None:
-                raise ValueError(f"El INSERT en RecordPullGroups no afectó ninguna fila (rowcount={cursor.rowcount})")
+            if row is None or row[0] is None:
+                raise ValueError("El INSERT en RecordPullGroups no afectó ninguna fila")
             new_id = int(row[0])
             cursor.close()
             raw_conn.commit()
@@ -386,8 +390,8 @@ class DatabaseManager:
                 (group_id, station_id, enabled)
             )
             row = cursor.fetchone()
-            if cursor.rowcount != 1 or row is None or row[0] is None:
-                raise ValueError(f"El INSERT en RecordPullStations no afectó ninguna fila (rowcount={cursor.rowcount})")
+            if row is None or row[0] is None:
+                raise ValueError("El INSERT en RecordPullStations no afectó ninguna fila")
             new_id = int(row[0])
             cursor.close()
             raw_conn.commit()
@@ -397,6 +401,35 @@ class DatabaseManager:
             raise
         finally:
             raw_conn.close()
+            engine.dispose()
+
+    def delete_record_pull_group(self, group_id: int) -> dict:
+        engine = self._nexttrace_engine()
+        try:
+            with engine.connect() as conn:
+                count = conn.execute(text(
+                    "SELECT COUNT(*) FROM [dbo].[RecordPullStations] WITH (NOLOCK) WHERE [RecordPullGroupsID] = :gid"
+                ), {"gid": group_id}).scalar()
+                if count:
+                    raise EntityInUseError(f"No se puede eliminar el grupo: tiene {count} estación(es) asociada(s).")
+                result = conn.execute(text(
+                    "DELETE FROM [dbo].[RecordPullGroups] WHERE [ID] = :gid"
+                ), {"gid": group_id})
+                conn.commit()
+                return {"success": True, "deleted": result.rowcount}
+        finally:
+            engine.dispose()
+
+    def delete_record_pull_station(self, station_id: int) -> dict:
+        engine = self._nexttrace_engine()
+        try:
+            with engine.connect() as conn:
+                result = conn.execute(text(
+                    "DELETE FROM [dbo].[RecordPullStations] WHERE [ID] = :sid"
+                ), {"sid": station_id})
+                conn.commit()
+                return {"success": True, "deleted": result.rowcount}
+        finally:
             engine.dispose()
 
     def _check_sp_result_error(self, result_sets: list) -> None:
@@ -588,8 +621,8 @@ class DatabaseManager:
                 (model, destination_id)
             )
             row = cursor.fetchone()
-            if cursor.rowcount != 1 or row is None or row[0] is None:
-                raise ValueError(f"El INSERT en RecordPullModels no afectó ninguna fila (rowcount={cursor.rowcount})")
+            if row is None or row[0] is None:
+                raise ValueError("El INSERT en RecordPullModels no afectó ninguna fila")
             new_id = int(row[0])
             cursor.close()
             raw_conn.commit()
@@ -638,8 +671,8 @@ class DatabaseManager:
                 (server, database, schema_name, table)
             )
             row = cursor.fetchone()
-            if cursor.rowcount != 1 or row is None or row[0] is None:
-                raise ValueError(f"El INSERT en RecordPullDestinations no afectó ninguna fila (rowcount={cursor.rowcount})")
+            if row is None or row[0] is None:
+                raise ValueError("El INSERT en RecordPullDestinations no afectó ninguna fila")
             new_id = int(row[0])
             cursor.close()
             raw_conn.commit()
@@ -783,6 +816,144 @@ class DatabaseManager:
             raise e
         finally:
             raw_conn.close()
+            engine.dispose()
+
+    def update_record_pull_group(self, group_id: int, enabled: Optional[bool] = None,
+                                   freq_sec: Optional[int] = None, use_model: Optional[bool] = None,
+                                   num_recs_pull: Optional[str] = None) -> dict:
+        updates: Dict[str, Any] = {}
+        if enabled is not None:
+            updates["Enabled"] = 1 if enabled else 0
+        if freq_sec is not None:
+            updates["FreqSec"] = freq_sec
+        if use_model is not None:
+            updates["useModel"] = 1 if use_model else 0
+        if num_recs_pull is not None:
+            updates["NumRecsPull"] = num_recs_pull
+        if not updates:
+            raise ValueError("No hay campos para actualizar")
+
+        engine = self._nexttrace_engine()
+        raw_conn = engine.raw_connection()
+        try:
+            cursor = raw_conn.cursor()
+            cursor.execute(
+                "SELECT ID FROM [NexTrace].[dbo].[RecordPullGroups] WHERE ID = ?",
+                (group_id,)
+            )
+            if cursor.fetchone() is None:
+                raise ValueError(f"RecordPullGroups ID {group_id} no existe")
+
+            set_clause = ", ".join(f"[{col}] = ?" for col in updates)
+            params = list(updates.values()) + [group_id]
+            cursor.execute(
+                f"UPDATE [NexTrace].[dbo].[RecordPullGroups] SET {set_clause} WHERE ID = ?",
+                params
+            )
+            cursor.close()
+            raw_conn.commit()
+            return {"group_id": group_id, **updates}
+        except Exception:
+            raw_conn.rollback()
+            raise
+        finally:
+            raw_conn.close()
+            engine.dispose()
+
+    def get_record_pull_group_job_history(self, group_id: int, top: int = 5) -> dict:
+        if self.is_simulation:
+            return {
+                "job_name": f"RecPull_CD6_Group{group_id}",
+                "history": [
+                    {"run_datetime": "2025-11-19 03:00:00", "run_status": 1, "duration_seconds": 4, "message": "The job succeeded."},
+                    {"run_datetime": "2025-11-18 03:00:00", "run_status": 1, "duration_seconds": 5, "message": "The job succeeded."},
+                ],
+            }
+        cfg = self.current_config
+        engine = self._build_remote_engine(
+            server=cfg.get("host", ""), db="msdb",
+            user=cfg.get("user", ""), password=cfg.get("pass", ""),
+            driver=cfg.get("driver", "ODBC Driver 17 for SQL Server"),
+            port=cfg.get("port", ""),
+        )
+        try:
+            with engine.connect() as conn:
+                like_pattern = f"%Input_RecordPullGroupsID = {group_id};%"
+                job_row = conn.execute(text("""
+                    SELECT TOP 1 j.job_id, j.name
+                    FROM msdb.dbo.sysjobsteps s WITH (NOLOCK)
+                    JOIN msdb.dbo.sysjobs j WITH (NOLOCK) ON j.job_id = s.job_id
+                    WHERE s.command LIKE :pattern
+                    ORDER BY (
+                        SELECT MAX(h.run_date * 1000000 + h.run_time)
+                        FROM msdb.dbo.sysjobhistory h WITH (NOLOCK)
+                        WHERE h.job_id = j.job_id AND h.step_id = 0
+                    ) DESC
+                """), {"pattern": like_pattern}).fetchone()
+
+                if job_row is None:
+                    return {"job_name": None, "history": []}
+
+                job_id, job_name = job_row[0], job_row[1]
+                res = conn.execute(text("""
+                    SELECT TOP (:top)
+                        DATEADD(s,
+                            (h.run_time / 10000) * 3600 +
+                            ((h.run_time % 10000) / 100) * 60 +
+                            (h.run_time % 100),
+                            CAST(CAST(h.run_date AS varchar(8)) AS datetime)
+                        ) AS run_datetime,
+                        h.run_status,
+                        (h.run_duration / 10000) * 3600 +
+                        ((h.run_duration % 10000) / 100) * 60 +
+                        (h.run_duration % 100) AS duration_seconds,
+                        h.message
+                    FROM msdb.dbo.sysjobhistory h WITH (NOLOCK)
+                    WHERE h.job_id = :job_id
+                      AND h.step_id = 0
+                    ORDER BY h.run_date DESC, h.run_time DESC
+                """), {"top": top, "job_id": job_id}).fetchall()
+
+                history = [dict(row._mapping) for row in res]
+                for r in history:
+                    if r.get("run_datetime"):
+                        r["run_datetime"] = str(r["run_datetime"])
+                return {"job_name": job_name, "history": history}
+        finally:
+            engine.dispose()
+
+    def get_record_pull_groups_job_status(self) -> dict:
+        """Mapea cada RecordPullGroups.ID -> {job_name, enabled} del SQL Agent Job que lo ejecuta (si existe)."""
+        if self.is_simulation:
+            return {"groups": {}}
+        cfg = self.current_config
+        engine = self._build_remote_engine(
+            server=cfg.get("host", ""), db="msdb",
+            user=cfg.get("user", ""), password=cfg.get("pass", ""),
+            driver=cfg.get("driver", "ODBC Driver 17 for SQL Server"),
+            port=cfg.get("port", ""),
+        )
+        try:
+            with engine.connect() as conn:
+                res = conn.execute(text("""
+                    SELECT j.name AS job_name, CAST(j.enabled AS BIT) AS enabled, s.command
+                    FROM msdb.dbo.sysjobsteps s WITH (NOLOCK)
+                    JOIN msdb.dbo.sysjobs j WITH (NOLOCK) ON j.job_id = s.job_id
+                    WHERE s.command LIKE '%Input_RecordPullGroupsID%'
+                    ORDER BY j.date_modified DESC
+                """)).fetchall()
+
+                groups: Dict[str, Any] = {}
+                for row in res:
+                    m = re.search(r"Input_RecordPullGroupsID\s*=\s*(\d+)", row.command or "")
+                    if not m:
+                        continue
+                    group_id = m.group(1)
+                    if group_id in groups:
+                        continue
+                    groups[group_id] = {"job_name": row.job_name, "enabled": bool(row.enabled)}
+                return {"groups": groups}
+        finally:
             engine.dispose()
 
     def execute_quick_query(self, station_ids: list, database: str) -> dict:
@@ -1269,6 +1440,34 @@ class DatabaseManager:
             "blacklist_count": len(blacklist_stations)
         }
 
+    def get_index_fragmentation(self) -> list[dict]:
+        """
+        Fragmentación de índices vía sys.dm_db_index_physical_stats.
+        Compartida entre el endpoint manual (/index-fragmentation) y el loop
+        periódico de index health (usecases/index_health_usecases.py).
+        """
+        if self.is_simulation:
+            return []
+        with self.engine.connect() as conn:
+            conn.execute(text("SET LOCK_TIMEOUT 60000"))
+            result = conn.execute(text("""
+                SELECT
+                    t.name                                               AS tabla,
+                    ISNULL(i.name, '(HEAP)')                             AS indice,
+                    i.type_desc                                          AS tipo,
+                    CAST(s.avg_fragmentation_in_percent AS decimal(5,1)) AS frag_pct,
+                    s.page_count                                         AS page_count
+                FROM sys.indexes i
+                JOIN sys.tables t ON i.object_id = t.object_id
+                JOIN sys.dm_db_index_physical_stats(DB_ID(), NULL, NULL, NULL, 'LIMITED') s
+                    ON i.object_id = s.object_id AND i.index_id = s.index_id
+                WHERE s.page_count > 0
+                ORDER BY s.avg_fragmentation_in_percent DESC, s.page_count DESC
+            """))
+            cols = list(result.keys())
+            rows = [dict(zip(cols, row)) for row in result.fetchall()]
+        return rows
+
     def get_dashboard_kpi_snapshot(
         self,
         db_name: str,
@@ -1313,6 +1512,84 @@ class DatabaseManager:
             print(f"Error writing dashboard KPI cache file: {ce}")
 
         return {"previous": previous, "current": current}
+
+    def _station_ready_cache_path(self, db_name: str) -> str:
+        import re
+        safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', db_name.strip())
+        return f"station_ready_cache_{safe_name}.json"
+
+    def get_station_ready_ids(self, db_name: str) -> list[int]:
+        """
+        Lee el set de OP IDs marcados manualmente como 'up to date' en X-Trace
+        para esta db (cache JSON, mismo patrón que dashboard_kpi_cache). No toca
+        TA_LINE_OPERATION: es un flag de reporte, no un dato de la tabla real.
+        """
+        import json
+        cache_filename = self._station_ready_cache_path(db_name)
+        if not os.path.exists(cache_filename):
+            return []
+        try:
+            with open(cache_filename, "r") as cf:
+                data = json.load(cf)
+            return [int(i) for i in data.get("readyOperationIds", [])]
+        except Exception as ce:
+            print(f"Error reading station ready cache file: {ce}")
+            return []
+
+    def set_station_ready(self, db_name: str, operation_id: int, ready: bool) -> list[int]:
+        cache_filename = self._station_ready_cache_path(db_name)
+        ids = set(self.get_station_ready_ids(db_name))
+        if ready:
+            ids.add(operation_id)
+        else:
+            ids.discard(operation_id)
+
+        import json
+        try:
+            with open(cache_filename, "w") as cf:
+                json.dump({"readyOperationIds": sorted(ids)}, cf, indent=4)
+        except Exception as ce:
+            print(f"Error writing station ready cache file: {ce}")
+        return sorted(ids)
+
+    def _mapping_audit_cache_path(self, db_name: str) -> str:
+        import re
+        safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', db_name.strip())
+        return f"mapping_audit_cache_{safe_name}.json"
+
+    def get_mapping_audit_keys(self, db_name: str) -> list[str]:
+        """
+        Lee el set de estaciones (StationOP_StationID) marcadas manualmente como
+        'mapeadas' en Mapping Audit para esta db (cache JSON, mismo patrón que
+        station_ready_cache). No toca ninguna tabla real: es un flag de auditoría.
+        """
+        import json
+        cache_filename = self._mapping_audit_cache_path(db_name)
+        if not os.path.exists(cache_filename):
+            return []
+        try:
+            with open(cache_filename, "r") as cf:
+                data = json.load(cf)
+            return [str(k) for k in data.get("mappedStationKeys", [])]
+        except Exception as ce:
+            print(f"Error reading mapping audit cache file: {ce}")
+            return []
+
+    def set_mapping_audit_key(self, db_name: str, station_key: str, mapped: bool) -> list[str]:
+        cache_filename = self._mapping_audit_cache_path(db_name)
+        keys = set(self.get_mapping_audit_keys(db_name))
+        if mapped:
+            keys.add(station_key)
+        else:
+            keys.discard(station_key)
+
+        import json
+        try:
+            with open(cache_filename, "w") as cf:
+                json.dump({"mappedStationKeys": sorted(keys)}, cf, indent=4)
+        except Exception as ce:
+            print(f"Error writing mapping audit cache file: {ce}")
+        return sorted(keys)
 
     def add_to_blacklist(self, station_ids: list[str], db_context: str, reason: str) -> bool:
         """
@@ -1614,6 +1891,32 @@ class DatabaseManager:
             return {"success": True, "deleted": result.rowcount}
         except Exception as e:
             print(f"Error in delete_mapping_for_group: {e}")
+            raise e
+
+    def update_mapping_row_name(self, row_id: int, display_name: str, target_db: str) -> dict:
+        if self.is_simulation:
+            return {"success": True, "updated": 0}
+        sql = f"UPDATE [{target_db}].[dbo].[TA_LINE_OPERATION_MAP] SET [DISPLAY_NAME] = :display_name WHERE [ID] = :row_id;"
+        try:
+            with self.engine.connect() as conn:
+                result = conn.execute(text(sql), {"display_name": display_name, "row_id": row_id})
+                conn.commit()
+            return {"success": True, "updated": result.rowcount}
+        except Exception as e:
+            print(f"Error in update_mapping_row_name: {e}")
+            raise e
+
+    def delete_mapping_row(self, row_id: int, target_db: str) -> dict:
+        if self.is_simulation:
+            return {"success": True, "deleted": 0}
+        sql = f"DELETE FROM [{target_db}].[dbo].[TA_LINE_OPERATION_MAP] WHERE [ID] = {int(row_id)};"
+        try:
+            with self.engine.connect() as conn:
+                result = conn.execute(text(sql))
+                conn.commit()
+            return {"success": True, "deleted": result.rowcount}
+        except Exception as e:
+            print(f"Error in delete_mapping_row: {e}")
             raise e
 
 

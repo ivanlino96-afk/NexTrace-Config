@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from typing import List, Optional
 from .entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponentsResult, WorkflowProject, Plant, Client, Area, AreaFlowNode, AreaFlowEdge
+from .fix_advisor_entities import FixCatalogEntry
 
 class ICellRepository(ABC):
     @abstractmethod
@@ -33,6 +34,14 @@ class IAssemblyRepository(ABC):
     def update_main_serial(self, name: str, main_serial: int) -> None:
         pass
 
+    @abstractmethod
+    def get_by_id(self, id: int) -> Optional[AssemblyDef]:
+        pass
+
+    @abstractmethod
+    def update(self, id: int, assembly: AssemblyDef) -> AssemblyDef:
+        pass
+
 
 class IGroupRepository(ABC):
     @abstractmethod
@@ -49,6 +58,14 @@ class IGroupRepository(ABC):
 
     @abstractmethod
     def update_op(self, group_id: int, new_op: int) -> None:
+        pass
+
+    @abstractmethod
+    def update_assembly_name(self, group_id: int, assembly_name: str) -> None:
+        pass
+
+    @abstractmethod
+    def update_asm_flag(self, group_id: int, value: int) -> None:
         pass
 
 
@@ -115,6 +132,26 @@ class IDashboardKpiRepository(ABC):
         active_pct: float,
         mapped_pct: float,
     ) -> dict:
+        pass
+
+
+class IStationReadyRepository(ABC):
+    @abstractmethod
+    def get_ready_ids(self, db_name: str) -> List[int]:
+        pass
+
+    @abstractmethod
+    def set_ready(self, db_name: str, operation_id: int, ready: bool) -> List[int]:
+        pass
+
+
+class IMappingAuditRepository(ABC):
+    @abstractmethod
+    def get_mapped_keys(self, db_name: str) -> List[str]:
+        pass
+
+    @abstractmethod
+    def set_mapped_key(self, db_name: str, station_key: str, mapped: bool) -> List[str]:
         pass
 
 
@@ -213,4 +250,18 @@ class IAreaFlowRepository(ABC):
 
     @abstractmethod
     def update(self, client_id: int, nodes: list, edges: list) -> tuple[List[AreaFlowNode], List[AreaFlowEdge]]:
+        pass
+
+
+class IFixCatalogRepository(ABC):
+    @abstractmethod
+    def get_entry(self, code: int) -> Optional[FixCatalogEntry]:
+        pass
+
+    @abstractmethod
+    def create_learned_entry(self, code: int, raw_context: str, suggested_body: str) -> FixCatalogEntry:
+        pass
+
+    @abstractmethod
+    def record_success(self, code: int, variant: Optional[str]) -> None:
         pass

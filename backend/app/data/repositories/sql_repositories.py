@@ -13,6 +13,8 @@ from ...domain.repositories import (
     ITraceRepository,
     IGroupComponentsRepository,
     IDashboardKpiRepository,
+    IStationReadyRepository,
+    IMappingAuditRepository,
 )
 from ..models import ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, ta_buffer_table, ta_line_operation_map
 from ..database import db_manager
@@ -92,6 +94,32 @@ class AssemblyRepositoryImpl(IAssemblyRepository):
         self.session.execute(stmt)
         self.session.commit()
 
+    def get_by_id(self, id: int) -> Optional[AssemblyDef]:
+        row = self.session.execute(select(ta_assembly_def).where(ta_assembly_def.c.id == id).with_hint(ta_assembly_def, 'WITH (NOLOCK)', 'mssql')).first()
+        if row:
+            return AssemblyDef(
+                id=row.id,
+                Name=row.Name,
+                Description=row.Description,
+                Parent=row.Parent,
+                MainSerial=row.MainSerial,
+                SerialLength=row.SerialLength
+            )
+        return None
+
+    def update(self, id: int, assembly: AssemblyDef) -> AssemblyDef:
+        stmt = ta_assembly_def.update().where(ta_assembly_def.c.id == id).values(
+            Name=assembly.Name,
+            Description=assembly.Description,
+            Parent=assembly.Parent,
+            MainSerial=assembly.MainSerial,
+            SerialLength=assembly.SerialLength
+        )
+        self.session.execute(stmt)
+        self.session.commit()
+        assembly.id = id
+        return assembly
+
 
 class GroupRepositoryImpl(IGroupRepository):
     def __init__(self, session: Session):
@@ -153,6 +181,18 @@ class GroupRepositoryImpl(IGroupRepository):
         )
         self.session.execute(
             update(ta_line_operation).where(ta_line_operation.c.id_GROUP == group_id).values(StationOP=new_op)
+        )
+        self.session.commit()
+
+    def update_assembly_name(self, group_id: int, assembly_name: str) -> None:
+        self.session.execute(
+            update(ta_line_group).where(ta_line_group.c.id == group_id).values(AssemblyName=assembly_name)
+        )
+        self.session.commit()
+
+    def update_asm_flag(self, group_id: int, value: int) -> None:
+        self.session.execute(
+            update(ta_line_group).where(ta_line_group.c.id == group_id).values(isAsmOP_or_FTC=value)
         )
         self.session.commit()
 
@@ -416,5 +456,21 @@ class DashboardKpiRepositoryImpl(IDashboardKpiRepository):
         return db_manager.get_dashboard_kpi_snapshot(
             db_name, cells_count, groups_count, machines_count, active_pct, mapped_pct
         )
+
+
+class StationReadyRepositoryImpl(IStationReadyRepository):
+    def get_ready_ids(self, db_name: str) -> List[int]:
+        return db_manager.get_station_ready_ids(db_name)
+
+    def set_ready(self, db_name: str, operation_id: int, ready: bool) -> List[int]:
+        return db_manager.set_station_ready(db_name, operation_id, ready)
+
+
+class MappingAuditRepositoryImpl(IMappingAuditRepository):
+    def get_mapped_keys(self, db_name: str) -> List[str]:
+        return db_manager.get_mapping_audit_keys(db_name)
+
+    def set_mapped_key(self, db_name: str, station_key: str, mapped: bool) -> List[str]:
+        return db_manager.set_mapping_audit_key(db_name, station_key, mapped)
 
 

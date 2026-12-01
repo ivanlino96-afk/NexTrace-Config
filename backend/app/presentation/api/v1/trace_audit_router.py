@@ -1,18 +1,28 @@
 from fastapi import APIRouter, HTTPException, Query, status, Depends
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Optional, List
 import re as _re
 import bisect
+from collections import Counter
+import asyncio
+import json
+import os
+import time as _time
+import queue as _queue_mod
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import Manager
 
 from ....data.database import db_manager, get_db_session
-from ....data.repositories.sql_repositories import TraceRepositoryImpl
-from ....usecases.hierarchy_usecases import TraceAuditUseCase
+from ....data.repositories.sql_repositories import TraceRepositoryImpl, MappingAuditRepositoryImpl
+from ....usecases.hierarchy_usecases import TraceAuditUseCase, MappingAuditUseCase
 from ....presentation.schemas.hierarchy_schemas import (
     TraceBufferRecord, SerialFlowNode, SerialFlowEdge, SerialFlowResponse,
+    MappingAuditUpdateRequest, MappingAuditStateResponse,
 )
 from sqlalchemy.orm import Session
 from sqlalchemy import text
-from .endpoints import handle_exception
+from .endpoints import handle_exception, _ACTIVE_DRAINS
 from ....core.security import require_admin
 
 router = APIRouter()
@@ -39,8 +49,10 @@ def get_buffer_records(
         handle_exception(e)
 
 
-def _get_pyodbc_conn(autocommit: bool = True):
-    """Fresh pyodbc connection built from the engine URL. Retries once on timeout."""
+def _get_pyodbc_conn(autocommit: bool = True, db_name: str | None = None):
+    """Fresh pyodbc connection built from the engine URL. Retries once on timeout.
+    Pass db_name to reach a sibling database on the same server without touching
+    the globally active connection (used to read another project's own db)."""
     import pyodbc
     engine = db_manager.engine
     url = engine.url
@@ -50,7 +62,7 @@ def _get_pyodbc_conn(autocommit: bool = True):
     cs = (
         f"DRIVER={{{drv}}};"
         f"SERVER={srv};"
-        f"DATABASE={url.database};"
+        f"DATABASE={db_name or url.database};"
         f"UID={url.username};"
         f"PWD={url.password or ''};"
     )
@@ -94,6 +106,30 @@ def _fetch_all_rs(cursor) -> list[list[dict]]:
     return results
 
 
+# ── Short-TTL in-memory cache for aggregate buffer reads ───────────────────────
+# /totals, /by-station y /error-codes son full scans de TA_BUFFER_TABLE que el
+# frontend repite en cada carga del dashboard; /active-errors lo repiten varios
+# operadores mirando la misma estación. Cache por proceso, sin persistencia.
+_agg_cache: dict[str, tuple[float, object]] = {}
+
+def _cache_key(*parts) -> str:
+    return "|".join(str(p) for p in parts) + f"|{db_manager.current_config.get('database')}"
+
+def _cache_get(key: str, ttl: float):
+    # Bypass cache while una estación de la DB actual se está drenando: el conteo
+    # cambia por lote y el usuario espera que "Refresh" lo refleje de inmediato.
+    current_db = db_manager.current_config.get('database')
+    if any(d.get('db_name') == current_db for d in _ACTIVE_DRAINS.values()):
+        return None
+    entry = _agg_cache.get(key)
+    if entry and (_time.time() - entry[0]) < ttl:
+        return entry[1]
+    return None
+
+def _cache_set(key: str, value):
+    _agg_cache[key] = (_time.time(), value)
+
+
 # ── GET /traceability-count ────────────────────────────────────────────────────
 
 @router.get("/traceability-count")
@@ -112,9 +148,15 @@ def get_traceability_count():
 
 # ── GET /totals ────────────────────────────────────────────────────────────────
 
+_TOTALS_TTL = 30
+
 @router.get("/totals")
 def get_buffer_totals():
     _sim_check()
+    cache_key = _cache_key("totals")
+    cached = _cache_get(cache_key, _TOTALS_TTL)
+    if cached is not None:
+        return cached
     try:
         conn = _get_pyodbc_conn()
         cur = conn.cursor()
@@ -129,30 +171,41 @@ def get_buffer_totals():
         row = cur.fetchone()
         conn.close()
         if not row:
-            return {"total": 0, "no_error": 0, "with_error": 0, "oldest_error": None}
-        return {
-            "total": row[0] or 0,
-            "no_error": row[1] or 0,
-            "with_error": row[2] or 0,
-            "oldest_error": str(row[3]) if row[3] else None,
-        }
+            result = {"total": 0, "no_error": 0, "with_error": 0, "oldest_error": None}
+        else:
+            result = {
+                "total": row[0] or 0,
+                "no_error": row[1] or 0,
+                "with_error": row[2] or 0,
+                "oldest_error": str(row[3]) if row[3] else None,
+            }
+        _cache_set(cache_key, result)
+        return result
     except Exception as e:
         handle_exception(e)
 
 
 # ── GET /by-station ────────────────────────────────────────────────────────────
 
+_BY_STATION_TTL = 30
+
 @router.get("/by-station")
-def get_buffer_by_station():
+def get_buffer_by_station(dbName: Optional[str] = Query(None, description="Sibling database on the same server; defaults to the active connection")):
     _sim_check()
+    target_db = dbName or db_manager.current_config.get('database')
+    cache_key = f"by_station|{target_db}"
+    cached = _cache_get(cache_key, _BY_STATION_TTL)
+    if cached is not None:
+        return cached
     try:
-        conn = _get_pyodbc_conn()
+        conn = _get_pyodbc_conn(db_name=dbName)
         cur = conn.cursor()
         cur.execute("""
             WITH ConfiguredStations AS (
                 SELECT DISTINCT
                     CAST(COALESCE(o.StationOP, g.OP) AS varchar(50)) AS StationOP,
-                    COALESCE(NULLIF(LTRIM(RTRIM(o.StationID)), ''), '—') AS StationID
+                    COALESCE(NULLIF(LTRIM(RTRIM(o.StationID)), ''), '—') AS StationID,
+                    g.id_CELL AS CellID
                 FROM dbo.TA_LINE_GROUP g WITH (NOLOCK)
                 FULL OUTER JOIN dbo.TA_LINE_OPERATION o WITH (NOLOCK)
                     ON g.id = o.id_GROUP AND ISNULL(o.Deleted, 0) = 0
@@ -165,7 +218,7 @@ def get_buffer_by_station():
                     SUM(CASE WHEN PROCESSING_ERROR > 0 THEN 1 ELSE 0 END) AS With_Error,
                     SUM(CASE WHEN PROCESSING_ERROR = 0 THEN 1 ELSE 0 END) AS No_Error,
                     CAST(MIN(CASE WHEN PROCESSING_ERROR > 0 THEN Timestamp END) AS varchar(23)) AS Oldest,
-                    CAST(MAX(CASE WHEN PROCESSING_ERROR > 0 THEN Timestamp END) AS varchar(23)) AS Most_Recent
+                    CAST(MAX(Timestamp) AS varchar(23)) AS Most_Recent
                 FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK)
                 GROUP BY StationOP, StationID
             )
@@ -175,10 +228,14 @@ def get_buffer_by_station():
                 ISNULL(b.With_Error, 0)                   AS With_Error,
                 ISNULL(b.No_Error, 0)                     AS No_Error,
                 b.Oldest,
-                b.Most_Recent
+                b.Most_Recent,
+                c.CellID,
+                cl.NAME AS CellName
             FROM ConfiguredStations c
             FULL OUTER JOIN BufferStats b
                 ON c.StationOP = b.StationOP AND c.StationID = b.StationID
+            LEFT JOIN dbo.TA_LINE_CELL cl WITH (NOLOCK)
+                ON cl.ID = c.CellID
             ORDER BY
                 CASE WHEN ISNULL(b.With_Error, 0) > 0 THEN 0 ELSE 1 END,
                 ISNULL(b.With_Error, 0) DESC,
@@ -188,7 +245,31 @@ def get_buffer_by_station():
         """)
         rows = _rows_to_dicts(cur)
         conn.close()
+        _cache_set(cache_key, rows)
         return rows
+    except Exception as e:
+        handle_exception(e)
+
+
+# ── GET/POST /mapping-audit-ready ───────────────────────────────────────────────
+# Checkbox manual "estación ya mapeada" por fila de la tabla Mapping Audit.
+# Cache JSON por db (mismo patrón que station_ready_cache): no toca TA_LINE_OPERATION
+# ni ninguna tabla real, y se puede leer para cualquier db sin cambiar la conexión activa.
+
+def get_mapping_audit_usecase() -> MappingAuditUseCase:
+    return MappingAuditUseCase(MappingAuditRepositoryImpl())
+
+@router.get("/mapping-audit-ready", response_model=MappingAuditStateResponse)
+def get_mapping_audit_ready(dbName: str, uc: MappingAuditUseCase = Depends(get_mapping_audit_usecase)):
+    try:
+        return {"mappedStationKeys": uc.get_mapped_keys(dbName)}
+    except Exception as e:
+        handle_exception(e)
+
+@router.post("/mapping-audit-ready", response_model=MappingAuditStateResponse, dependencies=[Depends(require_admin)])
+def set_mapping_audit_ready(req: MappingAuditUpdateRequest, uc: MappingAuditUseCase = Depends(get_mapping_audit_usecase)):
+    try:
+        return {"mappedStationKeys": uc.set_mapped_key(req.dbName, req.stationKey, req.mapped)}
     except Exception as e:
         handle_exception(e)
 
@@ -299,9 +380,15 @@ def get_serial_flow(
 
 # ── GET /error-codes ──────────────────────────────────────────────────────────
 
+_ERROR_CODES_TTL = 30
+
 @router.get("/error-codes")
 def get_error_codes():
     _sim_check()
+    cache_key = _cache_key("error_codes")
+    cached = _cache_get(cache_key, _ERROR_CODES_TTL)
+    if cached is not None:
+        return cached
     try:
         conn = _get_pyodbc_conn()
         cur = conn.cursor()
@@ -317,12 +404,134 @@ def get_error_codes():
         """)
         rows = _rows_to_dicts(cur)
         conn.close()
+        _cache_set(cache_key, rows)
         return rows
     except Exception as e:
         handle_exception(e)
 
 
-_GLUED_TOKEN_RE = _re.compile(r'^([A-Za-z_][A-Za-z0-9_\- ]*?)(-?\d+(?:\.\d+)?)$')
+# ── GET /structure-timeline/{station_op} ───────────────────────────────────────
+# Pre-scan de TA_BUFFER_TABLE completo (no solo registros en error) para detectar
+# cuántas estructuras de DATA distintas existieron a lo largo del tiempo en una OP
+# (ej. "Torque 3"/"Angle 3" agregados a partir de cierta fecha) — para mapear todo
+# de antemano antes de drenar, en vez de descubrir el schema drift vía errores.
+
+@router.get("/structure-timeline/{station_op}")
+def get_structure_timeline(station_op: int, dbName: Optional[str] = Query(None)):
+    _sim_check()
+    try:
+        conn = _get_pyodbc_conn(db_name=dbName)
+        cur = conn.cursor()
+
+        # 1) Bucket barato: por mes + cantidad de comas (proxy de forma de DATA), sin
+        # parsear headers todavía — evita traer/parsear DATA de cada fila histórica.
+        cur.execute("""
+            SELECT YEAR([Timestamp]) AS yr, MONTH([Timestamp]) AS mo, cc,
+                   COUNT(*) AS cnt, MIN(ID) AS sample_id
+            FROM (
+                SELECT ID, [Timestamp],
+                       LEN(CAST(DATA AS NVARCHAR(MAX))) - LEN(REPLACE(CAST(DATA AS NVARCHAR(MAX)), ',', '')) AS cc
+                FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK)
+                WHERE StationOP = ?
+            ) x
+            GROUP BY YEAR([Timestamp]), MONTH([Timestamp]), cc
+            OPTION (MAXDOP 4)
+        """, station_op)
+        buckets = _rows_to_dicts(cur)
+
+        if not buckets:
+            conn.close()
+            return {"station_op": station_op, "group_id": None, "mapped_headers": [],
+                    "total_records": 0, "segments": []}
+
+        # Estructura dominante (mayor conteo) de cada mes — ignora ruido/anomalías
+        # puntuales, que ya se resuelven vía Fix Error Wizard por separado.
+        by_month: dict = {}
+        total_records = 0
+        for b in buckets:
+            total_records += b['cnt']
+            key = (b['yr'], b['mo'])
+            if key not in by_month or b['cnt'] > by_month[key]['cnt']:
+                by_month[key] = b
+        months_sorted = sorted(by_month.keys())
+
+        # 2) Un solo registro real por mes dominante, para extraer la firma de headers.
+        sample_ids = [by_month[k]['sample_id'] for k in months_sorted]
+        samples: dict[int, str] = {}
+        if sample_ids:
+            placeholders = ','.join('?' for _ in sample_ids)
+            cur.execute(
+                f"SELECT ID, CAST(DATA AS NVARCHAR(MAX)) FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) "
+                f"WHERE ID IN ({placeholders})",
+                *sample_ids
+            )
+            for row in cur.fetchall():
+                samples[row[0]] = row[1] or ''
+
+        # 3) Headers ya mapeados hoy para esta OP (TA_LINE_OPERATION_MAP vía id_GROUP).
+        cur.execute("SELECT TOP 1 id_GROUP FROM dbo.TA_LINE_OPERATION WITH (NOLOCK) WHERE StationOP = ?", station_op)
+        row = cur.fetchone()
+        group_id = row[0] if row else None
+        mapped_headers: set[str] = set()
+        if group_id is not None:
+            cur.execute(
+                "SELECT NAME_IN_HEADER FROM dbo.TA_LINE_OPERATION_MAP WITH (NOLOCK) WHERE id_GROUP = ?",
+                group_id,
+            )
+            mapped_headers = {r[0] for r in cur.fetchall() if r[0]}
+
+        conn.close()
+
+        # 4) Firma de headers por mes, colapsando meses consecutivos con firma idéntica
+        # en segmentos (rangos de fecha con la misma estructura de DATA).
+        month_sigs = []
+        for key in months_sorted:
+            b = by_month[key]
+            raw = samples.get(b['sample_id'], '')
+            sig, headers, _, _ = _extract_signature(raw)
+            month_sigs.append({'year': key[0], 'month': key[1], 'sig': sig, 'headers': headers, 'cnt': b['cnt']})
+
+        segments: list[dict] = []
+        for m in month_sigs:
+            if segments and segments[-1]['_sig'] == m['sig']:
+                seg = segments[-1]
+                seg['last_year'], seg['last_month'] = m['year'], m['month']
+                seg['record_count'] += m['cnt']
+            else:
+                segments.append({
+                    '_sig': m['sig'],
+                    'headers': m['headers'],
+                    'first_year': m['year'], 'first_month': m['month'],
+                    'last_year': m['year'], 'last_month': m['month'],
+                    'record_count': m['cnt'],
+                    'sample_id': by_month[(m['year'], m['month'])]['sample_id'],
+                })
+
+        prev_headers: set = set()
+        for seg in segments:
+            cur_set = set(seg['headers'])
+            seg['unmapped_headers'] = sorted(h for h in cur_set if h and h not in mapped_headers)
+            seg['new_headers_vs_previous'] = sorted(cur_set - prev_headers) if prev_headers else []
+            prev_headers = cur_set
+            del seg['_sig']
+
+        return {
+            "station_op": station_op,
+            "group_id": group_id,
+            "mapped_headers": sorted(mapped_headers),
+            "total_records": total_records,
+            "segments": segments,
+        }
+    except Exception as e:
+        handle_exception(e)
+
+
+# El header nunca termina en un espacio justo antes de los dígitos finales: un
+# header real de varias palabras que legítimamente termina en número
+# (p. ej. "SPARE 1", "HEAT SP 2" — columnas reales de TA_LINE_OPERATION_MAP)
+# siempre tiene ese espacio, mientras que un token realmente pegado (sin coma,
+# por lo tanto sin ningún separador, espacio incluido) nunca lo tiene.
+_GLUED_TOKEN_RE = _re.compile(r'^([A-Za-z_](?:[A-Za-z0-9_\- ]*[A-Za-z0-9_\-])?)(-?\d+(?:\.\d+)?)$')
 
 
 def _repair_glued_tokens(raw: str) -> tuple[list[str], set[int]]:
@@ -337,7 +546,12 @@ def _repair_glued_tokens(raw: str) -> tuple[list[str], set[int]]:
     repaired_idx: set[int] = set()
     for raw_token in original:
         token = raw_token.strip()
-        m = _GLUED_TOKEN_RE.match(token)
+        # Only a header can be glued to its value (missing comma) — a VALUE that
+        # ends in "-digits" (e.g. "ESTACION DE HMP 30A-08") must never be tested,
+        # or it misreads as itself a glued header+value and splits in two,
+        # shifting every pair after it.
+        is_header_pos = len(parts) % 2 == 0
+        m = _GLUED_TOKEN_RE.match(token) if is_header_pos else None
         if m:
             repaired_idx.add(len(parts))
             parts.append(m.group(1).strip())
@@ -396,14 +610,15 @@ def _build_variant_discriminator(sig_groups: dict, current_sig: str) -> tuple[st
 
 # ── Per-record classification helpers ─────────────────────────────────────────
 
-def _parse_data_string(raw: str) -> list[dict]:
+def _parse_data_string(raw: str) -> list[tuple]:
     """
     Python port of the frontend parseDataString().
     Splits a comma-separated DATA string into header/value pairs
     and detects issues: Empty header, Numeric header, Duplicate.
+    Tupla (pos, header, value, issue) en vez de dict — evita overhead de hash table por fila (612k+ filas en casos grandes).
     """
     parts, repaired_idx = _repair_glued_tokens(raw)
-    rows: list[dict] = []
+    rows: list[tuple] = []
     seen_headers: dict[str, int] = {}  # header -> count of occurrences so far
     i = 0
     pos = 1
@@ -421,43 +636,44 @@ def _parse_data_string(raw: str) -> list[dict]:
         else:
             issue = None
         seen_headers[header] = seen_headers.get(header, 0) + 1
-        rows.append({'pos': pos, 'header': header, 'value': value, 'issue': issue})
+        rows.append((pos, header, value, issue))
         i += 2
         pos += 1
     # Detect trailing comma (odd token count with empty last element — missed by the loop)
     if len(parts) % 2 == 1 and parts and not parts[-1]:
-        rows.append({'pos': pos, 'header': '', 'value': '', 'issue': 'Empty header'})
+        rows.append((pos, '', '', 'Empty header'))
     return rows
 
 
-def _detect_variant_from_rows(data_rows: list[dict]) -> str:
+def _detect_variant_from_rows(data_rows: list[tuple]) -> str:
     """
     Python port of the frontend detectError12Variant().
     Returns one of: trailing_empty_tokens | empty_headers | no_headers |
                     duplicate_columns | no_mapping (fallback)
     NOTE: 'missing_columns' requires mapping comparison — callers handle that separately.
+    Fila = (pos, header, value, issue).
     """
-    real_indices = [i for i, r in enumerate(data_rows) if r['header'].strip()]
+    real_indices = [i for i, r in enumerate(data_rows) if r[1].strip()]
     last_real = real_indices[-1] if real_indices else -1
 
     # Empty headers embebidos tienen prioridad sobre trailing tokens
-    has_empty_with_value = any(r['issue'] == 'Empty header' and r['value'].strip() for r in data_rows)
-    has_embedded_empty   = any(r['issue'] == 'Empty header' and i <= last_real for i, r in enumerate(data_rows))
+    has_empty_with_value = any(r[3] == 'Empty header' and r[2].strip() for r in data_rows)
+    has_embedded_empty   = any(r[3] == 'Empty header' and i <= last_real for i, r in enumerate(data_rows))
     if has_empty_with_value or has_embedded_empty:
         return 'empty_headers'
 
     # Solo trailing puro (sin empty headers embebidos)
     if last_real >= 0:
         trailing = data_rows[last_real + 1:]
-        if trailing and all(not r['header'].strip() and not r['value'].strip() for r in trailing):
+        if trailing and all(not r[1].strip() and not r[2].strip() for r in trailing):
             return 'trailing_empty_tokens'
 
     # All headers are empty or numeric → no_headers (data_rows vacío también cae aquí: all() en [] es vacuously true)
-    if all(r['issue'] in ('Empty header', 'Numeric header') for r in data_rows):
+    if all(r[3] in ('Empty header', 'Numeric header') for r in data_rows):
         return 'no_headers'
 
     # Any duplicate header
-    if any(r['issue'] == 'Duplicate' for r in data_rows):
+    if any(r[3] == 'Duplicate' for r in data_rows):
         return 'duplicate_columns'
 
     # Fallback — caller decides between missing_columns / no_mapping
@@ -559,6 +775,31 @@ _MAX_HYBRID_CLAUSES = 40
 # limit), no la cantidad cruda de IDs — por eso se mide sobre el SQL YA
 # comprimido, no sobre len(foreign_ids).
 
+_FOREIGN_SCAN_CAP = 500
+# Los IDs ajenos son IDENTITY global disperso (ver docstring abajo) — casi
+# nunca contiguos, así que > _FOREIGN_SCAN_CAP ids ajenos ya implica, con
+# margen de sobra, más de _MAX_HYBRID_CLAUSES rangos comprimidos. Cortar el
+# escaneo ahí evita recorrer toda la ventana [lo:hi) (potencialmente miles de
+# registros) en casos con ventanas de tiempo muy solapadas entre variantes.
+
+_MAX_RESET_ID_CLAUSES = 300
+# Tope final para la Estrategia 3 (rangos de ID, el fallback de último recurso).
+# Un grupo grande con IDs dispersos (IDENTITY global intercalado con otras
+# estaciones/variantes) puede no comprimir en absoluto — cientos de miles de
+# cláusulas `ID = n OR ID = n OR ...` que SQL Server no puede ni compilar
+# (mismo límite de query governor que motivó _MAX_HYBRID_CLAUSES). Devolver
+# None en ese caso en vez de ese WHERE gigante; el caller (Reset) simplemente
+# deja de acotar por grupo y alcanza a todo StationOP+PROCESSING_ERROR — igual
+# de seguro que el botón "Reset all" ya existente (los registros de otras
+# variantes no arregladas vuelven a fallar en el reproceso, sin corrupción).
+
+
+def _capped_id_filter(ids: list[int]) -> str | None:
+    filter_sql = _compress_id_ranges(ids)
+    if filter_sql.count(' OR ') + 1 > _MAX_RESET_ID_CLAUSES:
+        return None
+    return filter_sql
+
 
 def _build_group_time_or_id_filter(
     own_ids: list[int],
@@ -567,7 +808,7 @@ def _build_group_time_or_id_filter(
     all_ts: list[str],
     all_ids: list[int],
     all_keys: list[tuple],
-) -> str:
+) -> str | None:
     """
     Preferir un filtro por rango de Timestamp sobre un filtro por rango de ID
     cuando se mantiene compacto.
@@ -599,17 +840,24 @@ def _build_group_time_or_id_filter(
     Siempre parentizado — mismo contrato que `_compress_id_ranges`.
     """
     if any(ts is None for ts in own_timestamps):
-        return _compress_id_ranges(own_ids)
+        return _capped_id_filter(own_ids)
 
     min_ts = min(own_timestamps)
     max_ts = max(own_timestamps)
     lo = bisect.bisect_left(all_ts, min_ts)
     hi = bisect.bisect_right(all_ts, max_ts)
 
-    foreign_ids = [
-        rid for rid, key in zip(all_ids[lo:hi], all_keys[lo:hi])
-        if key != group_key
-    ]
+    foreign_ids: list[int] = []
+    capped = False
+    for i in range(lo, hi):
+        if all_keys[i] != group_key:
+            foreign_ids.append(all_ids[i])
+            if len(foreign_ids) > _FOREIGN_SCAN_CAP:
+                capped = True
+                break
+
+    if capped:
+        return _capped_id_filter(own_ids)
 
     # CONVERT explícito (no comparación implícita string-datetime) evita
     # ambigüedad de locale; la columna queda sin envolver para que el índice
@@ -627,7 +875,140 @@ def _build_group_time_or_id_filter(
     if foreign_filter.count(' OR ') + 1 <= _MAX_HYBRID_CLAUSES:
         return f"({time_clause} AND NOT {foreign_filter})"
 
-    return _compress_id_ranges(own_ids)
+    return _capped_id_filter(own_ids)
+
+
+def _accumulate_row(row, groups: dict) -> None:
+    record_id, raw_data, message, timestamp = row
+    data_rows = _parse_data_string(raw_data)
+    variant = _detect_variant_from_rows(data_rows)
+    empty_pairs = tuple(
+        r[0] for r in data_rows if r[3] == 'Empty header'
+    )
+    duplicate_headers = tuple(dict.fromkeys(
+        r[1] for r in data_rows if r[3] == 'Duplicate'
+    ))
+    headers = tuple(r[1] for r in data_rows if r[1])
+    signature = (
+        empty_pairs if variant == 'empty_headers' else
+        duplicate_headers if variant == 'duplicate_columns' else
+        headers
+    )
+    key = (variant, signature)
+    group = groups.setdefault(key, {
+        'variant': variant,
+        'ids': [],
+        'timestamps': [],
+        'message_counts': Counter(),
+        'dup_headers': list(duplicate_headers),
+        'headers': list(headers),
+        'empty_pairs': empty_pairs,
+    })
+    group['ids'].append(record_id)
+    group['timestamps'].append(timestamp)
+    group['message_counts'][message] += 1
+
+
+def _fetch_and_group(session, station_op: int, error_code: int, *,
+                      id_lo: int = 0, id_hi: int | None = None,
+                      chunk_size: int | None = None, on_progress=None) -> dict:
+    groups: dict[tuple, dict] = {}
+    hi_clause = "AND b.ID <= :id_hi" if id_hi is not None else ""
+
+    if chunk_size is None:
+        params = {'op': station_op, 'ec': error_code, 'id_lo': id_lo}
+        if id_hi is not None:
+            params['id_hi'] = id_hi
+        res = session.execute(text(f"""
+            SELECT b.ID,
+                   ISNULL(CAST(b.DATA AS NVARCHAR(MAX)), '') AS DATA,
+                   ISNULL(b.ERROR_MESSAGE, '')               AS ERROR_MESSAGE,
+                   CAST(b.Timestamp AS varchar(23))           AS Timestamp
+            FROM dbo.TA_BUFFER_TABLE b WITH (NOLOCK)
+            WHERE b.StationOP = :op AND b.PROCESSING_ERROR = :ec AND b.ID > :id_lo {hi_clause}
+            ORDER BY b.ID ASC
+            OPTION (MAXDOP 4)
+        """), params)
+        for row in res.fetchall():
+            _accumulate_row(row, groups)
+        return groups
+
+    last_id = id_lo
+    while True:
+        params = {'op': station_op, 'ec': error_code, 'last_id': last_id}
+        if id_hi is not None:
+            params['id_hi'] = id_hi
+        res = session.execute(text(f"""
+            SELECT TOP {chunk_size} b.ID,
+                   ISNULL(CAST(b.DATA AS NVARCHAR(MAX)), '') AS DATA,
+                   ISNULL(b.ERROR_MESSAGE, '')               AS ERROR_MESSAGE,
+                   CAST(b.Timestamp AS varchar(23))           AS Timestamp
+            FROM dbo.TA_BUFFER_TABLE b WITH (NOLOCK)
+            WHERE b.StationOP = :op AND b.PROCESSING_ERROR = :ec AND b.ID > :last_id {hi_clause}
+            ORDER BY b.ID ASC
+            OPTION (MAXDOP 4)
+        """), params)
+        batch = res.fetchall()
+        if not batch:
+            break
+        for row in batch:
+            _accumulate_row(row, groups)
+        last_id = batch[-1][0]
+        if on_progress is not None:
+            on_progress(len(batch))
+        if len(batch) < chunk_size:
+            break
+
+    return groups
+
+
+def _finalize_groups(groups: dict, on_progress=None) -> list[dict]:
+    # Vista global, ordenada por timestamp, de todo registro con Timestamp
+    # no-NULL de esta combinación station_op+error_code — así cada grupo
+    # puede responder "¿algún registro de OTRA variante cae en mi propia
+    # ventana [min, max]?" en memoria, sin ida y vuelta extra a SQL.
+    _flat = [
+        (ts, gkey, gid)
+        for gkey, g in groups.items()
+        for gid, ts in zip(g['ids'], g['timestamps'])
+        if ts is not None
+    ]
+    _flat.sort(key=lambda item: item[0])
+    all_ts = [item[0] for item in _flat]
+    all_keys = [item[1] for item in _flat]
+    all_ids = [item[2] for item in _flat]
+
+    total_groups = len(groups)
+    # Reportar cada N grupos (no cada uno) para no saturar la cola SSE cuando
+    # hay miles de variantes distintas.
+    report_every = max(1, total_groups // 100)
+
+    result = []
+    for idx, (group_key, group) in enumerate(groups.items()):
+        ids = sorted(group['ids'])
+        empty_pairs = group['empty_pairs']
+        dominant_message = group['message_counts'].most_common(1)[0][0]
+        label = dominant_message
+        if group['variant'] == 'empty_headers' and empty_pairs:
+            label = ' · '.join(f'Header vacío en par {pos + 1}' for pos in empty_pairs)
+        ts_present = [t for t in group['timestamps'] if t is not None]
+        result.append({
+            'variant': group['variant'],
+            'message': label,
+            'Records': len(ids),
+            'dup_headers': group['dup_headers'],
+            'pattern_sql': _build_group_time_or_id_filter(
+                ids, group['timestamps'], group_key, all_ts, all_ids, all_keys
+            ),
+            'sample_id': ids[0],
+            'sample_message': dominant_message,
+            'headers': group['headers'],
+            'date_from': min(ts_present) if ts_present else None,
+            'date_to': max(ts_present) if ts_present else None,
+        })
+        if on_progress is not None and ((idx + 1) % report_every == 0 or idx + 1 == total_groups):
+            on_progress(idx + 1, total_groups)
+    return sorted(result, key=lambda item: (item['date_from'] or '', item['sample_id']))
 
 
 def _classify_error_variants(station_op: int, error_code: int, session) -> list[dict]:
@@ -637,94 +1018,23 @@ def _classify_error_variants(station_op: int, error_code: int, session) -> list[
     being confused with empty headers and preventing fixes from crossing variants.
     """
     try:
-        res = session.execute(text("""
-            SELECT b.ID,
-                   ISNULL(CAST(b.DATA AS NVARCHAR(MAX)), '') AS DATA,
-                   ISNULL(b.ERROR_MESSAGE, '')               AS ERROR_MESSAGE,
-                   CAST(b.Timestamp AS varchar(23))           AS Timestamp
-            FROM dbo.TA_BUFFER_TABLE b WITH (NOLOCK)
-            WHERE b.StationOP = :op AND b.PROCESSING_ERROR = :ec
-            ORDER BY b.ID ASC
-            OPTION (MAXDOP 4)
-        """), {'op': station_op, 'ec': error_code})
-        groups: dict[tuple, dict] = {}
-        for row in res.fetchall():
-            record_id, raw_data, message, timestamp = row
-            data_rows = _parse_data_string(raw_data)
-            variant = _detect_variant_from_rows(data_rows)
-            empty_pairs = tuple(
-                r['pos'] for r in data_rows if r['issue'] == 'Empty header'
-            )
-            duplicate_headers = tuple(dict.fromkeys(
-                r['header'] for r in data_rows if r['issue'] == 'Duplicate'
-            ))
-            headers = tuple(r['header'] for r in data_rows if r['header'])
-            signature = (
-                empty_pairs if variant == 'empty_headers' else
-                duplicate_headers if variant == 'duplicate_columns' else
-                headers
-            )
-            key = (variant, signature)
-            group = groups.setdefault(key, {
-                'variant': variant,
-                'ids': [],
-                'timestamps': [],
-                'message': message,
-                'dup_headers': list(duplicate_headers),
-                'headers': list(headers),
-                'empty_pairs': empty_pairs,
-            })
-            group['ids'].append(record_id)
-            group['timestamps'].append(timestamp)
-
-        # Vista global, ordenada por timestamp, de todo registro con Timestamp
-        # no-NULL de esta combinación station_op+error_code — así cada grupo
-        # puede responder "¿algún registro de OTRA variante cae en mi propia
-        # ventana [min, max]?" en memoria, sin ida y vuelta extra a SQL.
-        _flat = [
-            (ts, gkey, gid)
-            for gkey, g in groups.items()
-            for gid, ts in zip(g['ids'], g['timestamps'])
-            if ts is not None
-        ]
-        _flat.sort(key=lambda item: item[0])
-        all_ts = [item[0] for item in _flat]
-        all_keys = [item[1] for item in _flat]
-        all_ids = [item[2] for item in _flat]
-
-        result = []
-        for group_key, group in groups.items():
-            ids = sorted(group['ids'])
-            empty_pairs = group['empty_pairs']
-            label = group['message']
-            if group['variant'] == 'empty_headers' and empty_pairs:
-                label = ' · '.join(f'Header vacío en par {pos + 1}' for pos in empty_pairs)
-            ts_present = [t for t in group['timestamps'] if t is not None]
-            result.append({
-                'variant': group['variant'],
-                'message': label,
-                'Records': len(ids),
-                'dup_headers': group['dup_headers'],
-                'pattern_sql': _build_group_time_or_id_filter(
-                    ids, group['timestamps'], group_key, all_ts, all_ids, all_keys
-                ),
-                'sample_id': ids[0],
-                'sample_message': group['message'],
-                'headers': group['headers'],
-                'date_from': min(ts_present) if ts_present else None,
-                'date_to': max(ts_present) if ts_present else None,
-            })
-        return sorted(result, key=lambda item: (item['date_from'] or '', item['sample_id']))
-
+        groups = _fetch_and_group(session, station_op, error_code)
+        return _finalize_groups(groups)
     except Exception:
         return []  # non-critical — caller still returns base error info
 
 
 # ── GET /active-errors/{station_op} ───────────────────────────────────────────
 
+_ACTIVE_ERRORS_TTL = 15
+
 @router.get("/active-errors/{station_op}")
 def get_active_errors(station_op: int, session: Session = Depends(get_db_session)):
     _sim_check()
+    cache_key = _cache_key("active_errors", station_op)
+    cached = _cache_get(cache_key, _ACTIVE_ERRORS_TTL)
+    if cached is not None:
+        return cached
     try:
         res = session.execute(text("""
             SELECT
@@ -742,6 +1052,7 @@ def get_active_errors(station_op: int, session: Session = Depends(get_db_session
             OPTION (MAXDOP 4)
         """), {'op': station_op})
         rows = [dict(r._mapping) for r in res.fetchall()]
+        _cache_set(cache_key, rows)
         return rows
     except Exception as e:
         handle_exception(e)
@@ -753,6 +1064,283 @@ def get_active_errors(station_op: int, session: Session = Depends(get_db_session
 def get_error_variants(station_op: int, error_code: int, session: Session = Depends(get_db_session)):
     _sim_check()
     return _classify_error_variants(station_op, error_code, session)
+
+
+# ── GET /error-variants-stream/{station_op}/{error_code} ─────────────────────
+
+_STREAM_CHUNK_SIZE = 20000
+_PARALLEL_THRESHOLD = 50000
+
+
+def _build_conn_str() -> str:
+    url = db_manager.engine.url
+    drv_raw = url.query.get("driver") or "ODBC Driver 17 for SQL Server"
+    drv = (drv_raw[0] if isinstance(drv_raw, (list, tuple)) else drv_raw).replace("+", " ")
+    srv = f"{url.host},{url.port}" if url.port else url.host
+    return (
+        f"DRIVER={{{drv}}};"
+        f"SERVER={srv};"
+        f"DATABASE={url.database};"
+        f"UID={url.username};"
+        f"PWD={url.password or ''};"
+    )
+
+
+def _merge_groups(target: dict, source: dict) -> None:
+    for key, g in source.items():
+        existing = target.get(key)
+        if existing is None:
+            target[key] = g
+        else:
+            existing['ids'].extend(g['ids'])
+            existing['timestamps'].extend(g['timestamps'])
+            existing['message_counts'].update(g['message_counts'])
+
+
+def _variant_cache_path(station_op: int, error_code: int) -> str:
+    return f"variant_cache_{station_op}_{error_code}.json"
+
+
+def _load_variant_cache(station_op: int, error_code: int) -> dict | None:
+    path = _variant_cache_path(station_op, error_code)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r") as cf:
+            return json.load(cf)
+    except Exception:
+        return None
+
+
+def _save_variant_cache(station_op: int, error_code: int, max_id: int,
+                         count_at_max_id: int, groups: dict) -> None:
+    serialized = [
+        {
+            'variant': variant,
+            'signature': list(signature),
+            'ids': g['ids'],
+            'timestamps': g['timestamps'],
+            'message_counts': dict(g['message_counts']),
+            'dup_headers': g['dup_headers'],
+            'headers': g['headers'],
+            'empty_pairs': list(g['empty_pairs']),
+        }
+        for (variant, signature), g in groups.items()
+    ]
+    payload = {
+        'max_id_classified': max_id,
+        'count_at_max_id': count_at_max_id,
+        'groups': serialized,
+    }
+    path = _variant_cache_path(station_op, error_code)
+    tmp_path = path + '.tmp'
+    with open(tmp_path, 'w') as cf:
+        json.dump(payload, cf)
+    os.replace(tmp_path, path)
+
+
+def _deserialize_groups(cached: dict) -> dict:
+    groups: dict[tuple, dict] = {}
+    for g in cached.get('groups', []):
+        variant = g['variant']
+        signature = tuple(g['signature'])
+        groups[(variant, signature)] = {
+            'variant': variant,
+            'ids': list(g['ids']),
+            'timestamps': list(g['timestamps']),
+            'message_counts': Counter(g['message_counts']),
+            'dup_headers': list(g['dup_headers']),
+            'headers': list(g['headers']),
+            'empty_pairs': tuple(g['empty_pairs']),
+        }
+    return groups
+
+
+def _fetch_and_group_incremental(session, station_op: int, error_code: int,
+                                   total: int, min_id, max_id,
+                                   n_workers: int, on_progress, on_before_save=None, on_merge_start=None) -> dict:
+    """
+    Clasifica solo las filas nuevas (ID > max_id_classified del cache) y las
+    funde con los grupos ya calculados. El cache se autovalida comparando el
+    COUNT(*) hasta el high-water-mark contra el valor guardado: si no coincide
+    (filas corregidas/drenadas por debajo de ese punto), se descarta y se
+    reclasifica todo el backlog desde cero — sin necesidad de un hook explícito
+    en el flujo de fix/drain.
+    """
+    cached = _load_variant_cache(station_op, error_code)
+    groups = None
+    needs_save = True
+
+    if cached is not None and max_id is not None:
+        cached_max_id = cached.get('max_id_classified', 0)
+        cached_count_at_max = cached.get('count_at_max_id', 0)
+        if cached_max_id <= max_id:
+            check = session.execute(text("""
+                SELECT COUNT(*)
+                FROM dbo.TA_BUFFER_TABLE b WITH (NOLOCK)
+                WHERE b.StationOP = :op AND b.PROCESSING_ERROR = :ec AND b.ID <= :cmax
+            """), {'op': station_op, 'ec': error_code, 'cmax': cached_max_id}).scalar()
+
+            if check == cached_count_at_max:
+                groups = _deserialize_groups(cached)
+                if cached_max_id < max_id:
+                    new_total = total - check
+                    if new_total > _PARALLEL_THRESHOLD and n_workers > 1:
+                        delta_groups = _fetch_and_group_parallel(
+                            station_op, error_code, cached_max_id + 1, max_id,
+                            n_workers, on_progress, on_merge_start=on_merge_start)
+                    else:
+                        delta_groups = _fetch_and_group(
+                            session, station_op, error_code,
+                            id_lo=cached_max_id, id_hi=max_id,
+                            chunk_size=_STREAM_CHUNK_SIZE, on_progress=on_progress)
+                    _merge_groups(groups, delta_groups)
+                else:
+                    # Cache ya cubre el high-water-mark actual y nada se corrigió por
+                    # debajo: los grupos no cambiaron, así que reescribir el cache
+                    # (potencialmente cientos de miles de IDs/timestamps serializados)
+                    # sería puro trabajo perdido — y es justo lo que se veía "colgado"
+                    # al 100% en el wizard.
+                    on_progress(total)
+                    needs_save = False
+
+    if groups is None:
+        if total > _PARALLEL_THRESHOLD and n_workers > 1 and min_id is not None:
+            groups = _fetch_and_group_parallel(station_op, error_code, min_id, max_id,
+                                                n_workers, on_progress, on_merge_start=on_merge_start)
+        else:
+            groups = _fetch_and_group(session, station_op, error_code,
+                                       chunk_size=_STREAM_CHUNK_SIZE, on_progress=on_progress)
+
+    if max_id is not None and needs_save:
+        if on_before_save is not None:
+            on_before_save()
+        try:
+            _save_variant_cache(station_op, error_code, max_id, total, groups)
+        except Exception:
+            pass  # el cache es solo una optimización; un fallo de escritura no debe tumbar el wizard
+
+    return groups
+
+
+def _fetch_and_group_parallel(station_op: int, error_code: int, min_id: int, max_id: int,
+                               n_workers: int, on_progress, on_merge_start=None) -> dict:
+    from ....core.variant_parse_worker import fetch_and_group_range
+
+    conn_str = _build_conn_str()
+    span = max_id - min_id + 1
+    step = max(1, -(-span // n_workers))  # ceil division
+    ranges = []
+    lo = min_id
+    while lo <= max_id:
+        hi = min(lo + step - 1, max_id)
+        ranges.append((lo, hi))
+        lo = hi + 1
+
+    groups: dict = {}
+    manager = Manager()
+    try:
+        progress_queue = manager.Queue()
+        with ProcessPoolExecutor(max_workers=len(ranges)) as executor:
+            futures = [
+                executor.submit(fetch_and_group_range, conn_str, station_op, error_code,
+                                 lo, hi, _STREAM_CHUNK_SIZE, progress_queue)
+                for lo, hi in ranges
+            ]
+            while True:
+                drained = False
+                while True:
+                    try:
+                        batch_len = progress_queue.get_nowait()
+                    except _queue_mod.Empty:
+                        break
+                    on_progress(batch_len)
+                    drained = True
+                if all(f.done() for f in futures):
+                    break
+                if not drained:
+                    _time.sleep(0.05)
+            # Cada worker ya terminó de leer+agrupar su rango, pero f.result() todavía
+            # tiene que traer de vuelta (pickle a través del IPC) un dict potencialmente
+            # grande con IDs/timestamps de todo su rango — con backlogs grandes esto puede
+            # tardar bastante y, sin este evento, se ve igual de "colgado" al 100% que el
+            # guardado del cache.
+            if on_merge_start is not None:
+                on_merge_start()
+            for f in futures:
+                _merge_groups(groups, f.result())
+    finally:
+        manager.shutdown()
+
+    return groups
+
+
+@router.get("/error-variants-stream/{station_op}/{error_code}")
+async def get_error_variants_stream(station_op: int, error_code: int):
+    _sim_check()
+    loop = asyncio.get_event_loop()
+    q: asyncio.Queue = asyncio.Queue()
+
+    def _put(event):
+        loop.call_soon_threadsafe(q.put_nowait, event)
+
+    def _execute():
+        session = None
+        try:
+            session = db_manager.get_session()
+            bounds = session.execute(text("""
+                SELECT COUNT(*), MIN(b.ID), MAX(b.ID)
+                FROM dbo.TA_BUFFER_TABLE b WITH (NOLOCK)
+                WHERE b.StationOP = :op AND b.PROCESSING_ERROR = :ec
+            """), {'op': station_op, 'ec': error_code}).fetchone()
+            total, min_id, max_id = (bounds[0] or 0), bounds[1], bounds[2]
+
+            processed = 0
+            _put({'progress': 0, 'processed': 0, 'total': total, 'phase': 'fetch'})
+
+            def _on_progress(batch_len):
+                nonlocal processed
+                processed += batch_len
+                pct = round(processed / total * 100, 1) if total else 100
+                _put({'progress': pct, 'processed': processed, 'total': total, 'phase': 'fetch'})
+
+            n_workers = min(4, os.cpu_count() or 1)
+            groups = _fetch_and_group_incremental(
+                session, station_op, error_code, total, min_id, max_id, n_workers, _on_progress,
+                on_before_save=lambda: _put({'progress': 100, 'processed': total, 'total': total, 'phase': 'cache'}),
+                on_merge_start=lambda: _put({'progress': 100, 'processed': total, 'total': total, 'phase': 'merge'})
+            )
+
+            total_groups = len(groups)
+            _put({'progress': 0, 'processed': 0, 'total': total_groups, 'phase': 'finalize'})
+
+            def _on_finalize_progress(done_groups, total_g):
+                pct = round(done_groups / total_g * 100, 1) if total_g else 100
+                _put({'progress': pct, 'processed': done_groups, 'total': total_g, 'phase': 'finalize'})
+
+            result = _finalize_groups(groups, on_progress=_on_finalize_progress)
+            _put({'progress': 100, 'processed': processed, 'total': total, 'done': True, 'result': result})
+        except Exception as e:
+            _put({'done': True, 'result': [], 'error': str(e)})
+        finally:
+            if session is not None:
+                session.close()
+            loop.call_soon_threadsafe(q.put_nowait, None)
+
+    async def _stream():
+        task = loop.run_in_executor(None, _execute)
+        while True:
+            try:
+                event = await asyncio.wait_for(q.get(), timeout=4.0)
+                if event is None:
+                    break
+                yield f"data: {json.dumps(event)}\n\n"
+            except asyncio.TimeoutError:
+                yield ': keepalive\n\n'
+        await task
+
+    return StreamingResponse(_stream(), media_type="text/event-stream",
+                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 # ── GET /error-signature/{station_op}/{error_code} ────────────────────────────
@@ -1017,19 +1605,53 @@ def get_data_raw(record_id: int):
         handle_exception(e)
 
 
-# ── GET /error-samples/{station_op}/{error_code} ───────────────────────────────
+# ── GET /buffer-record/{record_id} (full row — "Look ID" FAB action) ──────────
 
-@router.get("/error-samples/{station_op}/{error_code}")
-def get_error_samples(
-    station_op: int,
-    error_code: int,
-    data_filter_sql: Optional[str] = Query(None),
-):
+@router.get("/buffer-record/{record_id}")
+def get_buffer_record_full(record_id: int):
+    """Full TA_BUFFER_TABLE row by ID — every column, DATA included as raw string.
+    Backs the FAB's "Look ID" quick action: paste an ID, get the whole record."""
     _sim_check()
     try:
         conn = _get_pyodbc_conn()
         cur = conn.cursor()
-        extra = f"AND ({data_filter_sql})" if data_filter_sql else ""
+        cur.execute(
+            "SELECT TOP 1 * FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) WHERE ID = ?",
+            record_id,
+        )
+        rows = _rows_to_dicts(cur)
+        conn.close()
+        if not rows:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"No record found in TA_BUFFER_TABLE with ID {record_id}.",
+            )
+        row = rows[0]
+        if row.get("Timestamp") is not None:
+            row["Timestamp"] = str(row["Timestamp"])
+        if row.get("DATA") is not None:
+            row["DATA"] = str(row["DATA"])
+        return row
+    except HTTPException:
+        raise
+    except Exception as e:
+        handle_exception(e)
+
+
+# ── POST /error-samples (data_filter_sql puede ser muy largo — no cabe en query string) ──
+
+class ErrorSamplesRequest(BaseModel):
+    station_op: int
+    error_code: int
+    data_filter_sql: str | None = None
+
+@router.post("/error-samples")
+def get_error_samples(req: ErrorSamplesRequest):
+    _sim_check()
+    try:
+        conn = _get_pyodbc_conn()
+        cur = conn.cursor()
+        extra = f"AND ({req.data_filter_sql})" if req.data_filter_sql else ""
         cur.execute(f"""
             SELECT TOP 100
                 ID, Serial,
@@ -1040,7 +1662,7 @@ def get_error_samples(
             WHERE StationOP = ? AND PROCESSING_ERROR = ?
               {extra}
             OPTION (MAXDOP 4)
-        """, station_op, error_code)
+        """, req.station_op, req.error_code)
         rows = _rows_to_dicts(cur)
         conn.close()
         return rows
@@ -1048,17 +1670,13 @@ def get_error_samples(
         handle_exception(e)
 
 
-@router.get("/error-samples/{station_op}/{error_code}/data")
-def get_error_samples_data(
-    station_op: int,
-    error_code: int,
-    data_filter_sql: Optional[str] = Query(None),
-):
+@router.post("/error-samples-data")
+def get_error_samples_data(req: ErrorSamplesRequest):
     _sim_check()
     try:
         conn = _get_pyodbc_conn()
         cur = conn.cursor()
-        extra = f"AND ({data_filter_sql})" if data_filter_sql else ""
+        extra = f"AND ({req.data_filter_sql})" if req.data_filter_sql else ""
         cur.execute(f"""
             SELECT TOP 5
                 ID,
@@ -1068,7 +1686,7 @@ def get_error_samples_data(
               {extra}
             ORDER BY ID ASC
             OPTION (MAXDOP 4)
-        """, station_op, error_code)
+        """, req.station_op, req.error_code)
         rows = _rows_to_dicts(cur)
         conn.close()
         return rows
@@ -1131,7 +1749,7 @@ def run_sql(req: RunSqlRequest):
     try:
         conn = _get_pyodbc_conn(autocommit=False)
         cur = conn.cursor()
-        cur.execute("SET NOCOUNT ON; SET LOCK_TIMEOUT 30000; SET DEADLOCK_PRIORITY LOW;")
+        cur.execute("SET LOCK_TIMEOUT 30000; SET DEADLOCK_PRIORITY LOW;")
         cur.execute(sql)
         affected = cur.rowcount
         conn.commit()
@@ -1144,17 +1762,17 @@ def run_sql(req: RunSqlRequest):
 # ── GET /mapping/{group_id} ────────────────────────────────────────────────────
 
 @router.get("/mapping/{group_id}")
-def get_mapping_for_group(group_id: int):
+def get_mapping_for_group(group_id: int, target_db: str = Query(...)):
     _sim_check()
     try:
         conn = _get_pyodbc_conn()
         cur = conn.cursor()
-        cur.execute("""
+        cur.execute(f"""
             SELECT
                 ID, NAME_IN_HEADER, NAME_IN_TABLE, DISPLAY_NAME, POSITION,
                 FTC, TYPE, FTQ_Error, FTQ_ErrorGroup, FTQ_TestOrder,
                 Report, AssemblyName, Numeric, Multiplier, UOMCode, Y_Axis, X_Axis
-            FROM dbo.TA_LINE_OPERATION_MAP
+            FROM [{target_db}].[dbo].[TA_LINE_OPERATION_MAP] WITH (NOLOCK)
             WHERE id_GROUP = ?
             ORDER BY POSITION, NAME_IN_TABLE
         """, group_id)
@@ -1487,35 +2105,138 @@ def reorganize_index(req: ReorganizeIndexRequest):
         handle_exception(e)
 
 
+# ── POST /create-index-maintenance-job ────────────────────────────────────────
+
+class CreateIndexMaintenanceJobRequest(BaseModel):
+    tabla: str
+    indice: str
+    hour: int
+    minute: int
+    enabled: bool = True
+
+@router.post("/create-index-maintenance-job", dependencies=[Depends(require_admin)])
+def create_index_maintenance_job(req: CreateIndexMaintenanceJobRequest):
+    _sim_check()
+    if not (0 <= req.hour <= 23 and 0 <= req.minute <= 59):
+        raise HTTPException(status_code=400, detail="Hora inválida.")
+    try:
+        conn = _get_pyodbc_conn(autocommit=True)
+        cur = conn.cursor()
+        # Verify the table is a user table and the index exists on it
+        cur.execute("""
+            SELECT COUNT(*)
+            FROM sys.indexes i
+            JOIN sys.tables t ON i.object_id = t.object_id
+            WHERE t.name = ? AND i.name = ? AND t.is_ms_shipped = 0
+        """, req.tabla, req.indice)
+        row = cur.fetchone()
+        if not row or row[0] == 0:
+            conn.close()
+            raise HTTPException(status_code=404, detail=f"Índice '{req.indice}' no existe en la tabla '{req.tabla}'.")
+
+        db_name = db_manager.current_config.get("database") or ""
+        job_prefix = db_name.replace('_', ' ')
+        job_name = f"{job_prefix} - Index Maintenance - {req.tabla}.{req.indice}"
+        schedule_name = f"{job_name} - Schedule"
+        start_time_int = req.hour * 10000 + req.minute * 100
+        enabled_int = 1 if req.enabled else 0
+
+        # Index verified above — safe to build DDL text embedded in the job step
+        tabla_esc = req.tabla.replace(']', ']]')
+        indice_esc = req.indice.replace(']', ']]')
+        step_cmd = (
+            "SET NOCOUNT ON;\n"
+            "DECLARE @frag FLOAT, @obj INT, @idx INT, @sql NVARCHAR(500);\n"
+            f"SELECT @obj = OBJECT_ID(N'[dbo].[{tabla_esc}]');\n"
+            f"SELECT @idx = index_id FROM sys.indexes WHERE object_id = @obj AND name = N'{indice_esc}';\n"
+            "IF @obj IS NOT NULL AND @idx IS NOT NULL\n"
+            "BEGIN\n"
+            "    SELECT @frag = avg_fragmentation_in_percent\n"
+            "    FROM sys.dm_db_index_physical_stats(DB_ID(), @obj, @idx, NULL, 'LIMITED');\n"
+            "    IF @frag >= 50\n"
+            f"        SET @sql = N'ALTER INDEX [{indice_esc}] ON [dbo].[{tabla_esc}] REBUILD WITH (FILLFACTOR=90)';\n"
+            "    ELSE IF @frag >= 30\n"
+            f"        SET @sql = N'ALTER INDEX [{indice_esc}] ON [dbo].[{tabla_esc}] REORGANIZE';\n"
+            "    IF @sql IS NOT NULL\n"
+            "        EXEC sp_executesql @sql;\n"
+            "END\n"
+        )
+
+        cur.execute(f"""
+BEGIN TRANSACTION
+DECLARE @ReturnCode INT = 0
+DECLARE @jobId BINARY(16)
+
+IF NOT EXISTS (SELECT name FROM msdb.dbo.syscategories
+               WHERE name=N'Data Collector' AND category_class=1)
+BEGIN
+    EXEC @ReturnCode = msdb.dbo.sp_add_category
+         @class=N'JOB', @type=N'LOCAL', @name=N'Data Collector'
+    IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+END
+
+EXEC @ReturnCode = msdb.dbo.sp_add_job
+     @job_name=?, @enabled=?,
+     @category_name=N'Data Collector', @job_id=@jobId OUTPUT
+IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+
+EXEC @ReturnCode = msdb.dbo.sp_add_jobstep
+     @job_id=@jobId, @step_name=?, @step_id=1,
+     @on_success_action=1, @on_fail_action=2,
+     @subsystem=N'TSQL', @command=?, @database_name=N'{db_name}'
+IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+
+EXEC @ReturnCode = msdb.dbo.sp_add_jobschedule
+     @job_id=@jobId, @name=?, @enabled=1,
+     @freq_type=4, @freq_interval=1,
+     @freq_subday_type=1, @freq_subday_interval=0,
+     @active_start_time=?
+IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+
+EXEC @ReturnCode = msdb.dbo.sp_add_jobserver
+     @job_id=@jobId, @server_name=N'(local)'
+IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
+
+COMMIT TRANSACTION
+RETURN
+
+QuitWithRollback:
+    IF (@@TRANCOUNT > 0) ROLLBACK TRANSACTION
+    RAISERROR('create_index_maintenance_job failed: @ReturnCode=%d', 16, 1, @ReturnCode)
+        """, (
+            job_name, enabled_int,
+            f"{job_name} - Step 1",
+            step_cmd,
+            schedule_name,
+            start_time_int,
+        ))
+        conn.close()
+        return {"success": True, "job_name": job_name}
+    except HTTPException:
+        raise
+    except Exception as e:
+        handle_exception(e)
+
+
 # ── GET /index-fragmentation ──────────────────────────────────────────────────
 
 @router.get("/index-fragmentation")
 def get_index_fragmentation():
     _sim_check()
     try:
-        conn = _get_pyodbc_conn()
-        cur = conn.cursor()
-        # Set a 60-second timeout for the DMV scan (can be slow on large databases)
-        cur.execute("SET LOCK_TIMEOUT 60000")
-        cur.execute("""
-            SELECT
-                t.name                                               AS tabla,
-                ISNULL(i.name, '(HEAP)')                             AS indice,
-                i.type_desc                                          AS tipo,
-                CAST(s.avg_fragmentation_in_percent AS decimal(5,1)) AS frag_pct,
-                s.page_count
-            FROM sys.indexes i
-            JOIN sys.tables t ON i.object_id = t.object_id
-            JOIN sys.dm_db_index_physical_stats(DB_ID(), NULL, NULL, NULL, 'LIMITED') s
-                ON i.object_id = s.object_id AND i.index_id = s.index_id
-            WHERE s.page_count > 0
-            ORDER BY s.avg_fragmentation_in_percent DESC, s.page_count DESC
-        """)
-        rows = _rows_to_dicts(cur)
-        conn.close()
-        return rows
+        return db_manager.get_index_fragmentation()
     except Exception as e:
         handle_exception(e)
+
+
+# ── GET /index-health/alerts ──────────────────────────────────────────────────
+
+@router.get("/index-health/alerts")
+def get_index_health_alerts():
+    """Última corrida del loop periódico de salud de índices (solo lectura, sin admin)."""
+    from ....usecases.index_health_usecases import read_index_health_cache
+    db_name = db_manager.current_config.get("database") or ""
+    return read_index_health_cache(db_name)
 
 
 # ── GET /station-info/{station_op} ────────────────────────────────────────────

@@ -8,7 +8,9 @@ from ..domain.repositories import (
     IDbConfigRepository,
     ITraceRepository,
     IGroupComponentsRepository,
-    IDashboardKpiRepository
+    IDashboardKpiRepository,
+    IStationReadyRepository,
+    IMappingAuditRepository
 )
 
 class CellsUseCase:
@@ -40,6 +42,36 @@ class AssembliesUseCase:
             raise ValueError(f"El componente '{assembly.Name}' ya está registrado en el catálogo.")
         assembly.Name = assembly.Name.strip().upper().replace(" ", "_")
         return self.repo.create(assembly)
+
+    def update(self, id: int, assembly: AssemblyDef) -> AssemblyDef:
+        current = self.repo.get_by_id(id)
+        if not current:
+            raise ValueError(f"El componente con ID {id} no existe.")
+
+        if not assembly.Name.strip():
+            raise ValueError("El nombre del componente es obligatorio")
+        assembly.Name = assembly.Name.strip().upper().replace(" ", "_")
+
+        existing = self.repo.get_by_name(assembly.Name)
+        if existing and existing.id != id:
+            raise ValueError(f"El componente '{assembly.Name}' ya está registrado en el catálogo.")
+
+        if assembly.Parent:
+            if assembly.Parent == current.Name or assembly.Parent == assembly.Name:
+                raise ValueError("Un componente no puede ser su propio padre.")
+            by_name = {a.Name: a for a in self.repo.get_all()}
+            seen = set()
+            cursor = assembly.Parent
+            while cursor:
+                if cursor == current.Name:
+                    raise ValueError("Asignación de padre inválida: generaría un ciclo en la genealogía.")
+                if cursor in seen:
+                    break
+                seen.add(cursor)
+                parent_asm = by_name.get(cursor)
+                cursor = parent_asm.Parent if parent_asm else None
+
+        return self.repo.update(id, assembly)
 
 
 class GroupsUseCase:
@@ -84,6 +116,28 @@ class GroupsUseCase:
             raise ValueError("La descripción del grupo es requerida.")
 
         return self.group_repo.create(group)
+
+    def update_assembly(self, group_id: int, assembly_name: str) -> LineGroup:
+        group = self.group_repo.get_by_id(group_id)
+        if not group:
+            raise ValueError(f"El grupo con ID {group_id} no existe.")
+
+        asm_name = assembly_name.strip()
+        exists = self.assembly_repo.get_by_name(asm_name)
+        if not exists:
+            raise ValueError(f"El componente '{asm_name}' no existe en el catálogo [TA_ASSEMBLY_DEF].")
+        if exists.MainSerial == 0 or not exists.MainSerial:
+            self.assembly_repo.update_main_serial(exists.Name, 1)
+
+        self.group_repo.update_assembly_name(group_id, asm_name)
+        return self.group_repo.get_by_id(group_id)
+
+    def update_asm_flag(self, group_id: int, value: int) -> LineGroup:
+        group = self.group_repo.get_by_id(group_id)
+        if not group:
+            raise ValueError(f"El grupo con ID {group_id} no existe.")
+        self.group_repo.update_asm_flag(group_id, value)
+        return self.group_repo.get_by_id(group_id)
 
 
 class OperationsUseCase:
@@ -190,3 +244,25 @@ class DashboardKpiUseCase:
         return self.repo.get_and_store_snapshot(
             db_name, cells_count, groups_count, machines_count, active_pct, mapped_pct
         )
+
+
+class StationReadyUseCase:
+    def __init__(self, repo: IStationReadyRepository):
+        self.repo = repo
+
+    def get_ready_ids(self, db_name: str) -> List[int]:
+        return self.repo.get_ready_ids(db_name)
+
+    def set_ready(self, db_name: str, operation_id: int, ready: bool) -> List[int]:
+        return self.repo.set_ready(db_name, operation_id, ready)
+
+
+class MappingAuditUseCase:
+    def __init__(self, repo: IMappingAuditRepository):
+        self.repo = repo
+
+    def get_mapped_keys(self, db_name: str) -> List[str]:
+        return self.repo.get_mapped_keys(db_name)
+
+    def set_mapped_key(self, db_name: str, station_key: str, mapped: bool) -> List[str]:
+        return self.repo.set_mapped_key(db_name, station_key, mapped)

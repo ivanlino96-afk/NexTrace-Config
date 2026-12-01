@@ -1,0 +1,30 @@
+import pyodbc
+
+conn_str = (
+    "DRIVER={ODBC Driver 17 for SQL Server};"
+    "SERVER=10.221.19.106;"
+    "DATABASE=NexTrace_CD6;"
+    "UID=nexTrace_Config;"
+    "PWD=admin;"
+)
+conn = pyodbc.connect(conn_str, timeout=60)
+cur = conn.cursor()
+
+print("=== StationOP=1750 ===")
+rows = cur.execute(
+    "SELECT PROCESSING_ERROR, COUNT(*) FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) "
+    "WHERE StationOP = 1750 GROUP BY PROCESSING_ERROR ORDER BY PROCESSING_ERROR"
+).fetchall()
+for r in rows:
+    print(f"  error={r[0]}: {r[1]}")
+
+print("\nSample ERROR_MESSAGE distintos (errores != 0/NULL):")
+msgs = cur.execute(
+    "SELECT PROCESSING_ERROR, ERROR_MESSAGE, COUNT(*) FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) "
+    "WHERE StationOP = 1750 AND PROCESSING_ERROR NOT IN (0) AND PROCESSING_ERROR IS NOT NULL "
+    "GROUP BY PROCESSING_ERROR, ERROR_MESSAGE ORDER BY COUNT(*) DESC"
+).fetchall()
+for m in msgs[:20]:
+    print(f"  [{m[0]}] {m[1]}  (x{m[2]})")
+
+conn.close()

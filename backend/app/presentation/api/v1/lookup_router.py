@@ -188,8 +188,8 @@ def run_lookup_query(req: LookupQueryRequest):
     if where_clauses:
         sql += " WHERE " + " AND ".join(where_clauses)
 
-    if req.order_by and safe.match(req.order_by):
-        sql += f" ORDER BY [{req.order_by}] {req.order_dir.upper()}"
+    order_col = req.order_by if (req.order_by and safe.match(req.order_by)) else "ID"
+    sql += f" ORDER BY [{order_col}] {req.order_dir.upper()}"
 
     try:
         conn = _get_pyodbc_conn(db_name=req.db)

@@ -38,6 +38,7 @@ DECLARE @runtime INT
 DECLARE @destinationDB VARCHAR(100)
 DECLARE @ModelList VARCHAR(MAX) = ''
 DECLARE @SuccessfulRecords INT = 0
+DECLARE @SkippedNullSerial INT = 0
 
 DECLARE @Timestamp DATETIME2(3)
 DECLARE @PLCID VARCHAR(255)
@@ -254,6 +255,15 @@ BEGIN
 
 			WHILE @@FETCH_STATUS = 0
 			BEGIN
+				IF(@Serial IS NULL OR LEN(LTRIM(RTRIM(@Serial))) = 0)
+				BEGIN
+					SET @SkippedNullSerial = @SkippedNullSerial + 1
+					FETCH NEXT FROM NameData_cursor
+					INTO @Last_RecID_Processed, @Timestamp, @PLCID, @StationID, @DataFunction, @Serial, @PLC_Status,
+					@Model, @StationName, @Name, @Data, @NameData
+					CONTINUE
+				END
+
 				SET @sqlStm = N'SELECT @StationOP = StationOP FROM [' + @destinationDB + '].dbo.TA_LINE_OPERATION WHERE StationID = @StationID'
 
 				EXECUTE sp_executesql
@@ -420,7 +430,10 @@ END
 
 SET @Error_MSG_Char = ISNULL(@Error_MSG_Char, IIF(LEN(@Stations) < 0, 'No Stations Configured!', 'Successful Load!'))
 
-
+IF(@SkippedNullSerial > 0)
+BEGIN
+	SET @Error_MSG_Char = @Error_MSG_Char + ' (Skipped ' + CONVERT(VARCHAR, @SkippedNullSerial) + ' rows with NULL/empty Serial)'
+END
 
 IF(@Input_Debug = 0)
 BEGIN 

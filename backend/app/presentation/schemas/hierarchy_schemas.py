@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, field_validator
-from typing import Optional
+from typing import List, Optional
 
 class CellCreate(BaseModel):
     name: str = Field(..., max_length=100, description="Nombre de la celda de producción")
@@ -18,6 +18,21 @@ class CellResponse(BaseModel):
 
 
 class AssemblyCreate(BaseModel):
+    name: str = Field(..., max_length=5)
+    description: str = Field("", max_length=150)
+    parent: Optional[str] = Field(None, max_length=50)
+    main_serial: int = Field(1, ge=0, le=1)
+    serial_length: Optional[int] = Field(None, ge=1)
+
+    @field_validator('name')
+    @classmethod
+    def name_not_empty(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError('El nombre del componente es obligatorio')
+        return v.strip().upper().replace(" ", "_")
+
+
+class AssemblyUpdate(BaseModel):
     name: str = Field(..., max_length=5)
     description: str = Field("", max_length=150)
     parent: Optional[str] = Field(None, max_length=50)
@@ -59,6 +74,21 @@ class GroupCreate(BaseModel):
         if not v.strip():
             raise ValueError('La descripción del grupo es requerida')
         return v.strip()
+
+
+class GroupAssemblyUpdate(BaseModel):
+    assembly_name: str = Field(..., max_length=50)
+
+    @field_validator('assembly_name')
+    @classmethod
+    def not_empty(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError('El nombre del componente es obligatorio')
+        return v.strip()
+
+
+class GroupAsmFlagUpdate(BaseModel):
+    is_asm_op_or_ftc: int = Field(..., ge=0, le=1)
 
 
 class GroupResponse(BaseModel):
@@ -171,6 +201,40 @@ class DashboardKpiSnapshotData(BaseModel):
 class DashboardKpiSnapshotResponse(BaseModel):
     current: DashboardKpiSnapshotData
     previous: Optional[DashboardKpiSnapshotData] = None
+
+
+class StationReadyUpdateRequest(BaseModel):
+    dbName: str
+    operationId: int
+    ready: bool
+
+    @field_validator('dbName')
+    @classmethod
+    def db_name_not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError('dbName no puede estar vacío')
+        return v.strip()
+
+
+class StationReadyStateResponse(BaseModel):
+    readyOperationIds: List[int]
+
+
+class MappingAuditUpdateRequest(BaseModel):
+    dbName: str
+    stationKey: str
+    mapped: bool
+
+    @field_validator('dbName')
+    @classmethod
+    def db_name_not_blank(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError('dbName no puede estar vacío')
+        return v.strip()
+
+
+class MappingAuditStateResponse(BaseModel):
+    mappedStationKeys: List[str]
 
 
 class AssistantQueryRequest(BaseModel):
@@ -319,3 +383,7 @@ class SerialFlowResponse(BaseModel):
     days_back: int
     nodes: list[SerialFlowNode]
     edges: list[SerialFlowEdge]
+
+
+class MappingRowRename(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=150)
