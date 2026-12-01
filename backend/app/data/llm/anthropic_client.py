@@ -79,6 +79,15 @@ def classify_mapping_header(header: str, sample_values: list[str], candidate_com
             system=MAPPING_SYSTEM_PROMPT,
             messages=[{"role": "user", "content": user_msg}],
         )
-        return json.loads(message.content[0].text)
+        parsed = json.loads(message.content[0].text)
+        return {
+            "suggested_numeric": parsed["suggested_numeric"],
+            "suggested_x_axis": parsed["suggested_x_axis"],
+            "suggested_y_axis": parsed["suggested_y_axis"],
+            "suggested_role": parsed["suggested_role"],
+            "candidate_components": parsed["candidate_components"],
+            "confidence": parsed["confidence"],
+            "rationale": parsed["rationale"],
+        }
     except Exception as e:
         return _classification_fallback(str(e))

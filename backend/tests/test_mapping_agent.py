@@ -147,3 +147,13 @@ class TestClassifyMappingHeader(unittest.TestCase):
             MockClient.return_value.messages.create.side_effect = RuntimeError("timeout")
             result = mau_llm.classify_mapping_header('CAM_LABEL', ['X9T'], ['SHFLB'])
         self.assertEqual(result['confidence'], 'low')
+
+    def test_valid_json_missing_keys_degrades_to_low_confidence(self):
+        fake_response = mock.MagicMock()
+        fake_response.content = [mock.MagicMock(text='{"confidence": "high"}')]
+        with mock.patch('anthropic.Anthropic') as MockClient:
+            MockClient.return_value.messages.create.return_value = fake_response
+            result = mau_llm.classify_mapping_header('CAM_LABEL', ['X9T'], ['SHFLB'])
+        self.assertEqual(result['confidence'], 'low')
+        self.assertEqual(result['suggested_role'], 'process_value')
+        self.assertEqual(result['candidate_components'], [])
