@@ -13,3 +13,8 @@ CORS_ORIGINS = [
     for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
     if origin.strip()
 ]
+
+VAULT_PATH = os.getenv("VAULT_PATH", "")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+FIX_ADVISOR_MODEL = os.getenv("FIX_ADVISOR_MODEL", "claude-sonnet-4-6")
+INDEX_CHECK_INTERVAL_HOURS = float(os.getenv("INDEX_CHECK_INTERVAL_HOURS", "6"))
