@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -280,3 +281,13 @@ def run_mapping_scan() -> dict:
                     logger.error("Failed to close connection for %s: %s", db_name, close_err)
 
     return result
+
+
+async def mapping_scan_loop(interval_hours: float):
+    """Corre el scan cada interval_hours (primera corrida inmediata). Se cancela en shutdown."""
+    while True:
+        try:
+            await asyncio.to_thread(run_mapping_scan)
+        except Exception as e:
+            logger.error("Error en mapping_scan_loop: %s", e)
+        await asyncio.sleep(interval_hours * 3600)

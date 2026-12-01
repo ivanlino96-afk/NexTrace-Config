@@ -13,9 +13,10 @@ from .presentation.api.v1.area_flow_router import router as area_flow_router
 from .presentation.api.v1.fix_advisor_router import router as fix_advisor_router
 from .data.database import db_manager
 from .data.repositories.sql_repositories import DbConfigRepositoryImpl
-from .core.config import CORS_ORIGINS, INDEX_CHECK_INTERVAL_HOURS
+from .core.config import CORS_ORIGINS, INDEX_CHECK_INTERVAL_HOURS, MAPPING_SCAN_INTERVAL_HOURS
 from .core.security import get_current_user
 from .usecases.index_health_usecases import index_health_loop
+from .usecases.mapping_agent_usecases import mapping_scan_loop
 
 app = FastAPI(
     title="NexTrace Hierarchy Configurator (NHC) API",
@@ -79,6 +80,20 @@ async def start_index_health_loop():
 @app.on_event("shutdown")
 async def stop_index_health_loop():
     task = getattr(app.state, "index_health_task", None)
+    if task:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+@app.on_event("startup")
+async def start_mapping_scan_loop():
+    app.state.mapping_scan_task = asyncio.create_task(mapping_scan_loop(MAPPING_SCAN_INTERVAL_HOURS))
+
+@app.on_event("shutdown")
+async def stop_mapping_scan_loop():
+    task = getattr(app.state, "mapping_scan_task", None)
     if task:
         task.cancel()
         try:

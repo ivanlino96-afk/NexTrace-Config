@@ -1,4 +1,4 @@
-import json, os, tempfile, unittest
+import asyncio, json, os, tempfile, unittest
 from unittest import mock
 from app.usecases import mapping_agent_usecases as mau
 from app.data.llm import anthropic_client as mau_llm
@@ -270,3 +270,11 @@ class TestClassifyMappingHeader(unittest.TestCase):
         self.assertEqual(result['confidence'], 'low')
         self.assertEqual(result['suggested_role'], 'process_value')
         self.assertEqual(result['candidate_components'], [])
+
+class TestMappingScanLoop(unittest.IsolatedAsyncioTestCase):
+    async def test_loop_runs_scan_and_sleeps(self):
+        with mock.patch.object(mau, 'run_mapping_scan', return_value={}) as scan_mock, \
+             mock.patch('asyncio.sleep', side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await mau.mapping_scan_loop(24.0)
+        scan_mock.assert_called_once()
