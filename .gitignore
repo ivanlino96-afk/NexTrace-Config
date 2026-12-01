@@ -3,6 +3,10 @@ backend/db_config.json
 backend/*.db
 backend/audit_cache_*.json
 backend/dashboard_kpi_cache_*.json
+backend/index_health_cache_*.json
+backend/mapping_audit_cache_*.json
+backend/station_ready_cache_*.json
+backend/variant_cache_*.json
 backend/.env
 backend/script.sql
 
@@ -18,6 +22,8 @@ frontend/dist/
 # Logs y builds temporales
 *.log
 *.zip
+*.tar
+deploy/package/
 
 # Claude internal
 .agents/
