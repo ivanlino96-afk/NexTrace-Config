@@ -1,3 +1,4 @@
+import asyncio
 import traceback
 from fastapi import FastAPI, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,10 +10,12 @@ from .presentation.api.v1.lookup_router import router as lookup_router
 from .presentation.api.v1.workflow_router import router as workflow_router
 from .presentation.api.v1.nhc_hierarchy_router import router as nhc_hierarchy_router
 from .presentation.api.v1.area_flow_router import router as area_flow_router
+from .presentation.api.v1.fix_advisor_router import router as fix_advisor_router
 from .data.database import db_manager
 from .data.repositories.sql_repositories import DbConfigRepositoryImpl
-from .core.config import CORS_ORIGINS
+from .core.config import CORS_ORIGINS, INDEX_CHECK_INTERVAL_HOURS
 from .core.security import get_current_user
+from .usecases.index_health_usecases import index_health_loop
 
 app = FastAPI(
     title="NexTrace Hierarchy Configurator (NHC) API",
@@ -46,6 +49,7 @@ app.include_router(lookup_router, prefix="/api/v1/lookup", dependencies=[Depends
 app.include_router(workflow_router, prefix="/api/v1/workflow", dependencies=[Depends(get_current_user)])
 app.include_router(nhc_hierarchy_router, prefix="/api/v1/nhc", dependencies=[Depends(get_current_user)])
 app.include_router(area_flow_router, prefix="/api/v1/area-flow", dependencies=[Depends(get_current_user)])
+app.include_router(fix_advisor_router, prefix="/api/v1/fix-advisor", dependencies=[Depends(get_current_user)])
 
 @app.on_event("startup")
 def startup_event():
@@ -67,6 +71,20 @@ def startup_event():
     except Exception as e:
         print(f"Error loading saved connection config: {e}. Starting in simulation mode.")
         db_manager.initialize()
+
+@app.on_event("startup")
+async def start_index_health_loop():
+    app.state.index_health_task = asyncio.create_task(index_health_loop(INDEX_CHECK_INTERVAL_HOURS))
+
+@app.on_event("shutdown")
+async def stop_index_health_loop():
+    task = getattr(app.state, "index_health_task", None)
+    if task:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 @app.get("/")
 def read_root():
