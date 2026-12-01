@@ -13,9 +13,18 @@ app.dependency_overrides[get_current_user] = lambda: AuthenticatedUser(
 client = TestClient(app)
 
 class TestScanTargets(unittest.TestCase):
-    def test_load_scan_targets_missing_file_returns_empty(self):
-        with mock.patch.object(mau, '_SCAN_TARGETS_FILE', '/tmp/does-not-exist-xyz.json'):
-            self.assertEqual(mau.load_scan_targets(), [])
+    def test_load_scan_targets_missing_file_and_no_active_db_returns_empty(self):
+        with mock.patch.object(mau, '_SCAN_TARGETS_FILE', '/tmp/does-not-exist-xyz.json'), \
+             mock.patch.object(mau.db_manager, 'current_config', {}):
+            with self.assertLogs(mau.logger, level='WARNING'):
+                self.assertEqual(mau.load_scan_targets(), [])
+
+    def test_load_scan_targets_missing_file_falls_back_to_active_db_with_warning(self):
+        with mock.patch.object(mau, '_SCAN_TARGETS_FILE', '/tmp/does-not-exist-xyz.json'), \
+             mock.patch.object(mau.db_manager, 'current_config', {"database": "NexTrace_CD6"}):
+            with self.assertLogs(mau.logger, level='WARNING') as logs:
+                self.assertEqual(mau.load_scan_targets(), ['NexTrace_CD6'])
+        self.assertIn('does-not-exist-xyz.json', logs.output[0])
 
     def test_save_then_load_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
@@ -87,12 +96,69 @@ class TestCandidateOperations(unittest.TestCase):
         conn = self._mock_conn([])
         self.assertEqual(mau.get_candidate_operations(conn), [])
 
+    def test_deduplicates_parallel_stations_sharing_station_op(self):
+        # Real seed data: SD702524A01/A02 both StationOP=1610.
+        conn = self._mock_conn([
+            (1610, 'OP83A: Assemble Tele Bushing', 101, 'SHFLB'),
+            (1610, 'OP83B: Assemble Tele Bushing', 101, 'SHFLB'),
+            (1835, 'Rundown Angle', 134, 'SHFLB'),
+        ])
+        result = mau.get_candidate_operations(conn)
+        self.assertEqual([r['station_op'] for r in result], [1610, 1835])
+
+    def test_excluded_duplicate_row_does_not_drop_real_station(self):
+        conn = self._mock_conn([
+            (1610, 'OP83 TEST bench', 101, 'SHFLB'),
+            (1610, 'OP83B: Assemble Tele Bushing', 101, 'SHFLB'),
+        ])
+        result = mau.get_candidate_operations(conn)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['station_name'], 'OP83B: Assemble Tele Bushing')
+
+    def test_query_filters_deleted_operations(self):
+        conn = self._mock_conn([])
+        mau.get_candidate_operations(conn)
+        sql = conn.cursor.return_value.execute.call_args[0][0]
+        self.assertIn('ISNULL(o.Deleted, 0) = 0', sql)
+
 class TestUnmappedHeaders(unittest.TestCase):
-    def test_returns_empty_list_on_internal_exception(self):
+    def test_raises_on_internal_exception(self):
+        # Must not return [] on failure: the scan would then wipe that op's proposals.
         conn = mock.MagicMock()
         conn.cursor.side_effect = RuntimeError("boom")
+        with self.assertRaises(RuntimeError):
+            mau.get_unmapped_headers_with_samples(conn, 1835)
+
+    def test_recent_month_wins_over_bigger_older_month(self):
+        conn = mock.MagicMock()
+        cur = conn.cursor.return_value
+        cur.description = [('yr',), ('mo',), ('cc',), ('cnt',), ('sample_id',)]
+        cur.fetchall.side_effect = [
+            [
+                (2026, 9, 1, 100000, 100),   # older month, old structure, far more rows
+                (2026, 11, 3, 40, 900),      # current month, new structure (rare shape)
+                (2026, 11, 5, 120, 950),     # current month, new structure (dominant shape)
+            ],
+            [(950, 'CAM_LABEL,X9T,TORQUE_FINAL,12.4,NEW_ANGLE,45.2')],
+            [('CAM_LABEL',), ('TORQUE_FINAL',)],
+        ]
+        cur.fetchone.return_value = (134,)
         result = mau.get_unmapped_headers_with_samples(conn, 1835)
-        self.assertEqual(result, [])
+        sample_query_args = cur.execute.call_args_list[1][0]
+        self.assertEqual(sample_query_args[1], 950)
+        self.assertEqual([r['name_in_header'] for r in result], ['NEW_ANGLE'])
+        self.assertEqual(result[0]['record_count'], 120)
+
+    def test_bucket_query_is_bounded_to_lookback_window(self):
+        conn = mock.MagicMock()
+        cur = conn.cursor.return_value
+        cur.description = [('yr',), ('mo',), ('cc',), ('cnt',), ('sample_id',)]
+        cur.fetchall.return_value = []
+        self.assertEqual(mau.get_unmapped_headers_with_samples(conn, 1835), [])
+        sql, station_op, offset_days = cur.execute.call_args_list[0][0]
+        self.assertIn('DATEADD(DAY, ?, GETDATE())', sql)
+        self.assertEqual(station_op, 1835)
+        self.assertEqual(offset_days, -mau._BUCKET_LOOKBACK_DAYS)
 
     def test_extracts_sample_value_for_unmapped_header(self):
         conn = mock.MagicMock()
@@ -147,6 +213,17 @@ class TestCandidateComponents(unittest.TestCase):
 
 
 class TestRunMappingScan(unittest.TestCase):
+    def setUp(self):
+        # The scan now gates on LLM availability and pauses between ops; these tests
+        # exercise the scan body, so assume a configured key and skip real sleeps.
+        for target, attr, value in [
+            (mau.anthropic_client, 'is_available', mock.MagicMock(return_value=True)),
+            (mau.time, 'sleep', mock.MagicMock()),
+        ]:
+            patcher = mock.patch.object(target, attr, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_skips_entirely_in_simulation_mode(self):
         with mock.patch.object(mau.db_manager, 'is_simulation', True):
             result = mau.run_mapping_scan()
@@ -244,6 +321,215 @@ class TestRunMappingScan(unittest.TestCase):
         self.assertIn('error', result['databases']['DB_OK'])
 
 
+_OP_1835 = {"station_op": 1835, "station_name": "Rundown Angle", "id_group": 134, "assembly_name": "SHFLB"}
+_REAL_CLASSIFICATION = {
+    "suggested_numeric": True, "suggested_x_axis": True, "suggested_y_axis": True,
+    "suggested_role": "process_value", "candidate_components": [], "confidence": "high",
+    "rationale": "Numeric torque reading",
+}
+
+
+class TestRunMappingScanCacheMerge(unittest.TestCase):
+    """Disk-backed: exercises the real read/merge/write path of the proposals cache."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        path = os.path.join(self.tmp.name, 'cache.json')
+        for target, attr, kwargs in [
+            (mau.anthropic_client, 'is_available', {"return_value": True}),
+            (mau.time, 'sleep', {}),
+            (mau.db_manager, 'is_simulation', {"new": False}),
+            (mau, 'load_scan_targets', {"return_value": ['DB_OK']}),
+            (mau, '_get_pyodbc_conn', {"return_value": mock.MagicMock()}),
+            (mau, 'get_assembly_candidates', {"return_value": ['SHFLB']}),
+            (mau, '_proposals_cache_filename', {"return_value": path}),
+        ]:
+            patcher = mock.patch.object(target, attr, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _seed(self, operations, generated_at="2026-11-01T00:00:00+00:00"):
+        mau._write_mapping_proposals('DB_OK', {"db": "DB_OK", "generated_at": generated_at, "operations": operations})
+
+    def _ops_on_disk(self):
+        return mau.read_mapping_proposals('DB_OK')['operations']
+
+    def test_dismissed_header_on_duplicate_station_op_survives_rescan(self):
+        # Finding 1 regression: two TA_LINE_OPERATION rows share StationOP=1610.
+        conn = mock.MagicMock()
+        cur = conn.cursor.return_value
+        cur.description = [('StationOP',), ('StationName',), ('id_GROUP',), ('AssemblyName',)]
+        cur.fetchall.return_value = [
+            (1610, 'OP83A: Assemble Tele Bushing', 101, 'SHFLB'),
+            (1610, 'OP83B: Assemble Tele Bushing', 101, 'SHFLB'),
+        ]
+        headers = [{"name_in_header": "CAM_LABEL", "sample_values": ["X9T"], "record_count": 10}]
+        with mock.patch.object(mau, '_get_pyodbc_conn', return_value=conn), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=headers) as scan_mock, \
+             mock.patch.object(mau.anthropic_client, 'classify_mapping_header', return_value=_REAL_CLASSIFICATION) as classify_mock:
+            mau.run_mapping_scan()
+            self.assertEqual(scan_mock.call_count, 1)
+            self.assertEqual([o['station_op'] for o in self._ops_on_disk()], [1610])
+            mau.dismiss_mapping_proposal('DB_OK', 1610, 'CAM_LABEL')
+            mau.run_mapping_scan()
+        ops = self._ops_on_disk()
+        self.assertEqual(len(ops), 1)
+        self.assertIn('CAM_LABEL', ops[0]['dismissed_headers'])
+        self.assertEqual(ops[0]['proposals'], [])
+        classify_mock.assert_called_once()
+
+    def test_duplicate_prior_entries_union_their_dismissals(self):
+        self._seed([
+            {"station_op": 1835, "dismissed_headers": ["CAM_LABEL"], "proposals": []},
+            {"station_op": 1835, "dismissed_headers": [], "proposals": []},
+        ])
+        headers = [{"name_in_header": "CAM_LABEL", "sample_values": ["X9T"], "record_count": 10}]
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=[_OP_1835]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=headers), \
+             mock.patch.object(mau.anthropic_client, 'classify_mapping_header') as classify_mock:
+            mau.run_mapping_scan()
+        classify_mock.assert_not_called()
+        ops = self._ops_on_disk()
+        self.assertEqual(len(ops), 1)
+        self.assertEqual(ops[0]['dismissed_headers'], ['CAM_LABEL'])
+
+    def test_real_prior_proposal_is_reused_without_llm_call(self):
+        prior = {**_REAL_CLASSIFICATION, "name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 5}
+        self._seed([{"station_op": 1835, "dismissed_headers": [], "proposals": [prior]}])
+        headers = [{"name_in_header": "TORQUE_FINAL", "sample_values": ["13.0"], "record_count": 50}]
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=[_OP_1835]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=headers), \
+             mock.patch.object(mau.anthropic_client, 'classify_mapping_header') as classify_mock:
+            result = mau.run_mapping_scan()
+        classify_mock.assert_not_called()
+        proposal = self._ops_on_disk()[0]['proposals'][0]
+        self.assertEqual(proposal['rationale'], 'Numeric torque reading')
+        self.assertEqual(proposal['sample_values'], ['12.4'])
+        self.assertEqual(proposal['record_count'], 50)
+        self.assertEqual(result['databases']['DB_OK']['proposals_reused'], 1)
+
+    def test_fallback_prior_proposal_is_retried(self):
+        fallback = {**mau.anthropic_client._classification_fallback("timeout"),
+                    "name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 5}
+        self._seed([{"station_op": 1835, "dismissed_headers": [], "proposals": [fallback]}])
+        headers = [{"name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 50}]
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=[_OP_1835]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=headers), \
+             mock.patch.object(mau.anthropic_client, 'classify_mapping_header', return_value=_REAL_CLASSIFICATION) as classify_mock:
+            mau.run_mapping_scan()
+        classify_mock.assert_called_once()
+        self.assertEqual(self._ops_on_disk()[0]['proposals'][0]['confidence'], 'high')
+
+    def test_genuine_low_confidence_is_not_treated_as_fallback(self):
+        low = {**_REAL_CLASSIFICATION, "confidence": "low", "rationale": "Ambiguous label",
+               "name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 5}
+        self._seed([{"station_op": 1835, "dismissed_headers": [], "proposals": [low]}])
+        headers = [{"name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 50}]
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=[_OP_1835]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=headers), \
+             mock.patch.object(mau.anthropic_client, 'classify_mapping_header') as classify_mock:
+            mau.run_mapping_scan()
+        classify_mock.assert_not_called()
+
+    def test_llm_unavailable_skips_and_leaves_cache_untouched(self):
+        prior = {**_REAL_CLASSIFICATION, "name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 5}
+        self._seed([{"station_op": 1835, "dismissed_headers": [], "proposals": [prior]}])
+        before = mau.read_mapping_proposals('DB_OK')
+        with mock.patch.object(mau.anthropic_client, 'is_available', return_value=False), \
+             mock.patch.object(mau, '_get_pyodbc_conn') as conn_mock, \
+             mock.patch.object(mau.anthropic_client, 'classify_mapping_header') as classify_mock:
+            with self.assertLogs(mau.logger, level='WARNING'):
+                result = mau.run_mapping_scan()
+        self.assertEqual(result['databases']['DB_OK'], {'skipped': 'llm_unavailable'})
+        conn_mock.assert_not_called()
+        classify_mock.assert_not_called()
+        self.assertEqual(mau.read_mapping_proposals('DB_OK'), before)
+
+    def test_recently_scanned_db_is_skipped(self):
+        from datetime import datetime, timezone
+        self._seed([], generated_at=datetime.now(timezone.utc).isoformat())
+        with mock.patch.object(mau, '_get_pyodbc_conn') as conn_mock:
+            result = mau.run_mapping_scan(min_cache_age_hours=12)
+        self.assertEqual(result['databases']['DB_OK'], {'skipped': 'recently_scanned'})
+        conn_mock.assert_not_called()
+
+    def test_stale_cache_is_rescanned(self):
+        self._seed([], generated_at="2026-01-01T00:00:00+00:00")
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=[]):
+            result = mau.run_mapping_scan(min_cache_age_hours=12)
+        self.assertEqual(result['databases']['DB_OK']['operations_scanned'], 0)
+
+    def test_failed_operation_keeps_prior_proposals_and_is_reported(self):
+        prior = {**_REAL_CLASSIFICATION, "name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 5}
+        self._seed([{"station_op": 1835, "dismissed_headers": ["X"], "proposals": [prior]}])
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=[_OP_1835]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', side_effect=RuntimeError("timeout")) as scan_mock:
+            with self.assertLogs(mau.logger, level='ERROR'):
+                result = mau.run_mapping_scan()
+        self.assertEqual(scan_mock.call_count, 2)  # original attempt + one retry
+        self.assertEqual(result['databases']['DB_OK']['operations_failed'], 1)
+        op = self._ops_on_disk()[0]
+        self.assertEqual(op['proposals'], [prior])
+        self.assertEqual(op['dismissed_headers'], ['X'])
+
+    def test_transient_failure_is_retried_once_and_succeeds(self):
+        headers = [{"name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 50}]
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=[_OP_1835]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', side_effect=[RuntimeError("deadlock"), headers]), \
+             mock.patch.object(mau.anthropic_client, 'classify_mapping_header', return_value=_REAL_CLASSIFICATION):
+            with self.assertLogs(mau.logger, level='WARNING'):
+                result = mau.run_mapping_scan()
+        self.assertEqual(result['databases']['DB_OK']['operations_failed'], 0)
+        self.assertEqual(self._ops_on_disk()[0]['proposals'][0]['name_in_header'], 'TORQUE_FINAL')
+        mau.time.sleep.assert_called_with(mau._OP_RETRY_DELAY_SECONDS)
+
+    def test_pauses_between_operations(self):
+        ops = [_OP_1835, {**_OP_1835, "station_op": 1840}, {**_OP_1835, "station_op": 1850}]
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=ops), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=[]):
+            mau.run_mapping_scan()
+        self.assertEqual(mau.time.sleep.call_args_list, [mock.call(mau._OP_DELAY_SECONDS)] * 2)
+
+    def test_dismiss_during_scan_is_not_lost(self):
+        # Finding 7: dismiss lands while the scan is mid-classification with a stale
+        # in-memory copy of the cache; the scan's final write must keep it.
+        headers = [
+            {"name_in_header": "TORQUE_FINAL", "sample_values": ["12.4"], "record_count": 50},
+            {"name_in_header": "CAM_LABEL", "sample_values": ["X9T"], "record_count": 50},
+        ]
+
+        def classify_and_dismiss_mid_scan(name, samples, components):
+            if name == 'TORQUE_FINAL':
+                mau.dismiss_mapping_proposal('DB_OK', 1835, 'CAM_LABEL')
+            return _REAL_CLASSIFICATION
+
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=[_OP_1835]), \
+             mock.patch.object(mau, 'get_unmapped_headers_with_samples', return_value=headers), \
+             mock.patch.object(mau.anthropic_client, 'classify_mapping_header', side_effect=classify_and_dismiss_mid_scan):
+            mau.run_mapping_scan()
+        op = self._ops_on_disk()[0]
+        self.assertIn('CAM_LABEL', op['dismissed_headers'])
+        self.assertEqual([p['name_in_header'] for p in op['proposals']], ['TORQUE_FINAL'])
+
+    def test_dismiss_for_op_outside_scan_is_preserved(self):
+        self._seed([{"station_op": 9999, "dismissed_headers": ["OLD"], "proposals": []}])
+        with mock.patch.object(mau, 'get_candidate_operations', return_value=[]):
+            mau.run_mapping_scan()
+        ops = {o['station_op']: o for o in self._ops_on_disk()}
+        self.assertEqual(ops[9999]['dismissed_headers'], ['OLD'])
+
+    def test_lock_serialises_dismiss_with_scan_write(self):
+        import threading
+        with mau._cache_lock:
+            done = threading.Event()
+            t = threading.Thread(target=lambda: (mau.dismiss_mapping_proposal('DB_OK', 1835, 'H'), done.set()))
+            t.start()
+            self.assertFalse(done.wait(0.2))
+        t.join(2)
+        self.assertTrue(done.is_set())
+
+
 class TestClassifyMappingHeader(unittest.TestCase):
     def test_parses_valid_json_response(self):
         fake_response = mock.MagicMock()
@@ -281,12 +567,36 @@ class TestClassifyMappingHeader(unittest.TestCase):
         self.assertEqual(result['candidate_components'], [])
 
 class TestMappingScanLoop(unittest.IsolatedAsyncioTestCase):
-    async def test_loop_runs_scan_and_sleeps(self):
+    async def test_loop_does_not_run_at_boot(self):
         with mock.patch.object(mau, 'run_mapping_scan', return_value={}) as scan_mock, \
              mock.patch('asyncio.sleep', side_effect=asyncio.CancelledError):
             with self.assertRaises(asyncio.CancelledError):
-                await mau.mapping_scan_loop(24.0)
-        scan_mock.assert_called_once()
+                await mau.mapping_scan_loop(2, 24.0)
+        scan_mock.assert_not_called()
+
+    async def test_loop_sleeps_until_scan_hour_then_runs_with_half_interval_freshness(self):
+        with mock.patch.object(mau, 'run_mapping_scan', return_value={}) as scan_mock, \
+             mock.patch.object(mau, '_seconds_until_next_run', return_value=123.0) as until_mock, \
+             mock.patch('asyncio.sleep', side_effect=[None, asyncio.CancelledError]) as sleep_mock:
+            with self.assertRaises(asyncio.CancelledError):
+                await mau.mapping_scan_loop(2, 24.0)
+        until_mock.assert_called_with(2)
+        sleep_mock.assert_any_call(123.0)
+        scan_mock.assert_called_once_with(12.0)
+
+
+class TestSecondsUntilNextRun(unittest.TestCase):
+    def test_later_today(self):
+        from datetime import datetime
+        self.assertEqual(mau._seconds_until_next_run(2, datetime(2026, 12, 1, 1, 30)), 30 * 60)
+
+    def test_already_past_rolls_to_tomorrow(self):
+        from datetime import datetime
+        self.assertEqual(mau._seconds_until_next_run(2, datetime(2026, 12, 1, 9, 0)), 17 * 3600)
+
+    def test_exactly_at_hour_rolls_to_tomorrow(self):
+        from datetime import datetime
+        self.assertEqual(mau._seconds_until_next_run(2, datetime(2026, 12, 1, 2, 0)), 24 * 3600)
 
 class TestMappingProposalsEndpoints(unittest.TestCase):
     def test_get_mapping_proposals_returns_cache_shape(self):

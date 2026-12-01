@@ -50,6 +50,11 @@ def get_recommendation_text(catalog_body: str, raw_context: str) -> str:
     return message.content[0].text.strip()
 
 
+# Callers use this prefix to tell a fallback apart from a genuine low-confidence
+# classification (the mapping scan retries fallbacks but reuses real ones).
+CLASSIFICATION_FAILED_PREFIX = "classification failed: "
+
+
 def _classification_fallback(reason: str) -> dict:
     return {
         "suggested_numeric": False,
@@ -58,7 +63,7 @@ def _classification_fallback(reason: str) -> dict:
         "suggested_role": "process_value",
         "candidate_components": [],
         "confidence": "low",
-        "rationale": f"classification failed: {reason}",
+        "rationale": f"{CLASSIFICATION_FAILED_PREFIX}{reason}",
     }
 
 
