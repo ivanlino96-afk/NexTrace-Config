@@ -1,5 +1,5 @@
 import { motion, AnimatePresence } from 'motion/react';
-import { X } from 'lucide-react';
+import { X, Pencil, History, Trash2 } from 'lucide-react';
 
 export type FieldType = 'id' | 'text' | 'boolean' | 'timestamp' | 'badge';
 
@@ -15,6 +15,9 @@ interface Props {
   title: string;
   subtitle?: string;
   fields: FieldDef[];
+  onEdit?: () => void;
+  onViewHistory?: () => void;
+  onDelete?: () => void;
 }
 
 function renderValue(field: FieldDef) {
@@ -71,7 +74,7 @@ function renderValue(field: FieldDef) {
   return <span className="text-[13px] font-semibold text-slate-800 dark:text-slate-100">{String(value)}</span>;
 }
 
-export default function RecordPullDetailModal({ isOpen, onClose, title, subtitle, fields }: Props) {
+export default function RecordPullDetailModal({ isOpen, onClose, title, subtitle, fields, onEdit, onViewHistory, onDelete }: Props) {
   return (
     <AnimatePresence>
       {isOpen && (
@@ -99,12 +102,41 @@ export default function RecordPullDetailModal({ isOpen, onClose, title, subtitle
                   {title}
                 </p>
               </div>
-              <button
-                onClick={onClose}
-                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-neutral-800 flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-neutral-200 transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {onViewHistory && (
+                  <button
+                    onClick={onViewHistory}
+                    title="Job history"
+                    className="w-8 h-8 rounded-full bg-slate-100 dark:bg-neutral-800 flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-neutral-200 transition-colors cursor-pointer"
+                  >
+                    <History className="w-4 h-4" />
+                  </button>
+                )}
+                {onEdit && (
+                  <button
+                    onClick={onEdit}
+                    title="Edit"
+                    className="w-8 h-8 rounded-full bg-slate-100 dark:bg-neutral-800 flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-neutral-200 transition-colors cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                )}
+                {onDelete && (
+                  <button
+                    onClick={onDelete}
+                    title="Delete"
+                    className="w-8 h-8 rounded-full bg-slate-100 dark:bg-neutral-800 flex items-center justify-center text-rose-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  onClick={onClose}
+                  className="w-8 h-8 rounded-full bg-slate-100 dark:bg-neutral-800 flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-neutral-200 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {/* Body */}
