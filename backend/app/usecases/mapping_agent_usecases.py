@@ -4,9 +4,12 @@ import os
 import re
 import tempfile
 
+from app.presentation.api.v1.trace_audit_router import _rows_to_dicts
+
 logger = logging.getLogger(__name__)
 
 _SCAN_TARGETS_FILE = "mapping_scan_targets.json"
+_EXCLUDED_KEYWORDS = ["RECOVERY", "RECUPERACION", "PRUEBA", "PRUEBAS", "TEST", "CALIDAD", "LANZAMIENTO", "ANALISIS", "ANÁLISIS"]
 
 
 def load_scan_targets() -> list[str]:
@@ -26,6 +29,32 @@ def save_scan_targets(targets: list[str]) -> None:
             json.dump({"databases": targets}, f, indent=4)
     except Exception as e:
         logger.error("Failed to save scan targets to %s: %s", _SCAN_TARGETS_FILE, e)
+
+
+_CANDIDATE_OPERATIONS_SQL = """
+SELECT o.StationOP, o.StationName, o.id_GROUP, g.AssemblyName
+FROM dbo.TA_LINE_OPERATION o WITH (NOLOCK)
+JOIN dbo.TA_LINE_GROUP g WITH (NOLOCK) ON g.id = o.id_GROUP
+WHERE o.id_GROUP IS NOT NULL
+"""
+
+
+def get_candidate_operations(conn) -> list[dict]:
+    cur = conn.cursor()
+    cur.execute(_CANDIDATE_OPERATIONS_SQL)
+    rows = [
+        {
+            "station_op": r["StationOP"],
+            "station_name": r["StationName"],
+            "id_group": r["id_GROUP"],
+            "assembly_name": r["AssemblyName"],
+        }
+        for r in _rows_to_dicts(cur)
+    ]
+    return [
+        r for r in rows
+        if not any(k in (r["station_name"] or "").upper() for k in _EXCLUDED_KEYWORDS)
+    ]
 
 
 def _proposals_cache_filename(db_name: str) -> str:

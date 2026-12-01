@@ -56,3 +56,23 @@ class TestProposalsCache(unittest.TestCase):
             with mock.patch.object(mau, '_proposals_cache_filename', return_value=missing_dir_path):
                 with self.assertRaises(OSError):
                     mau.dismiss_mapping_proposal('NexTrace_CD6', 1835, 'CAM_LABEL')
+
+class TestCandidateOperations(unittest.TestCase):
+    def _mock_conn(self, rows):
+        conn = mock.MagicMock()
+        cur = conn.cursor.return_value
+        cur.fetchall.return_value = rows
+        cur.description = [('StationOP',), ('StationName',), ('id_GROUP',), ('AssemblyName',)]
+        return conn
+
+    def test_excludes_blacklisted_keyword_case_insensitive(self):
+        conn = self._mock_conn([
+            (1835, 'Rundown Angle', 134, 'SHFLB'),
+            (1840, 'recovery station', 135, 'CAMLB'),
+        ])
+        result = mau.get_candidate_operations(conn)
+        self.assertEqual([r['station_op'] for r in result], [1835])
+
+    def test_returns_empty_list_when_no_rows(self):
+        conn = self._mock_conn([])
+        self.assertEqual(mau.get_candidate_operations(conn), [])
