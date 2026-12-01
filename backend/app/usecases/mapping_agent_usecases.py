@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +50,19 @@ def read_mapping_proposals(db_name: str) -> dict:
 
 
 def _write_mapping_proposals(db_name: str, cache: dict) -> None:
+    # Temp file + os.replace: a crash mid-write must not leave a truncated cache,
+    # because read_mapping_proposals would then return empty and drop every dismissal.
     filename = _proposals_cache_filename(db_name)
+    directory = os.path.dirname(os.path.abspath(filename))
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".mapping_proposals_", suffix=".tmp")
     try:
-        with open(filename, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cache, f, indent=4)
-    except Exception as e:
-        logger.error("Failed to write mapping proposals cache %s: %s", filename, e)
+        os.replace(tmp_path, filename)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
 
 
 def dismiss_mapping_proposal(db_name: str, station_op: int, header: str) -> dict:

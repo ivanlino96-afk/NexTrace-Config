@@ -34,6 +34,10 @@ class TestProposalsCache(unittest.TestCase):
                 op = updated["operations"][0]
                 self.assertIn('CAM_LABEL', op["dismissed_headers"])
                 self.assertEqual(op["proposals"], [])
+                on_disk = mau.read_mapping_proposals('NexTrace_CD6')["operations"][0]
+                self.assertIn('CAM_LABEL', on_disk["dismissed_headers"])
+                self.assertEqual(on_disk["proposals"], [])
+                self.assertEqual(os.listdir(d), ['cache.json'])
 
     def test_dismiss_creates_operation_entry_if_missing(self):
         with tempfile.TemporaryDirectory() as d:
@@ -42,3 +46,13 @@ class TestProposalsCache(unittest.TestCase):
                 updated = mau.dismiss_mapping_proposal('NexTrace_CD6', 1835, 'CAM_LABEL')
                 self.assertEqual(updated["operations"][0]["station_op"], 1835)
                 self.assertIn('CAM_LABEL', updated["operations"][0]["dismissed_headers"])
+                on_disk = mau.read_mapping_proposals('NexTrace_CD6')["operations"][0]
+                self.assertEqual(on_disk["station_op"], 1835)
+                self.assertIn('CAM_LABEL', on_disk["dismissed_headers"])
+
+    def test_dismiss_raises_when_write_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            missing_dir_path = os.path.join(d, 'no_such_dir', 'cache.json')
+            with mock.patch.object(mau, '_proposals_cache_filename', return_value=missing_dir_path):
+                with self.assertRaises(OSError):
+                    mau.dismiss_mapping_proposal('NexTrace_CD6', 1835, 'CAM_LABEL')
