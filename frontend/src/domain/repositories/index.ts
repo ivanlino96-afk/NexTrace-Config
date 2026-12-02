@@ -1,4 +1,5 @@
 import { LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, TraceBufferByStation, GroupComponents, TraceMappingRow, IndexHealthSnapshot, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus } from '../entities';
+import type { ServerHealthSnapshot, ParseJobProgress } from '../entities';
 
 export interface IHierarchyRepository {
   getMetrics(): Promise<DashboardMetrics>;
@@ -23,12 +24,14 @@ export interface IHierarchyRepository {
 
 export interface IDbConfigRepository {
   getConfig(): Promise<DbConfig>;
+  getServerHealth(signal: AbortSignal): Promise<ServerHealthSnapshot>;
   saveConfig(config: DbConfig): Promise<void>;
   testConnection(config: DbConfig): Promise<boolean>;
   discoverDatabases(config: DbConfig): Promise<string[]>;
 }
 
 export interface ITraceAuditRepository {
+  getParseJobProgress(dbName: string, signal: AbortSignal): Promise<ParseJobProgress>;
   getStationsByError(): Promise<TraceBufferByStation[]>;
   getStationsByErrorForDb(dbName: string): Promise<TraceBufferByStation[]>;
   getMappingAuditState(dbName: string): Promise<MappingAuditState>;

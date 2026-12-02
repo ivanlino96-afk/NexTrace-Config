@@ -1,5 +1,6 @@
 import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupUpdate, RecordPullGroupJobHistory, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, StationLiveStats, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, ErrorVariantProgressEvent, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceBufferFullRecord, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, IndexHealthSnapshot, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse, StructureTimelineResponse, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus, DrainProgressEvent, ActiveDrain, DrainDateRange } from '../../domain/entities';
 import { acquireAccessToken } from '../../config/msalInstance';
+import type { ServerHealthSnapshot, ParseJobProgress } from '../../domain/entities';
 
 const API_BASE_URL = '/api/v1';
 
@@ -197,6 +198,10 @@ export class ApiService {
   // Database Connection Config
   static getDbConfig(): Promise<DbConfig> {
     return this.request<DbConfig>('/config');
+  }
+
+  static getServerHealth(signal: AbortSignal): Promise<ServerHealthSnapshot> {
+    return this.request<ServerHealthSnapshot>('/config/server-health', { signal, cache: 'no-store' });
   }
 
   static saveDbConfig(config: DbConfig): Promise<void> {
@@ -729,8 +734,14 @@ export class ApiService {
       .then(r => r.drains);
   }
 
-  static getStationLiveStats(stationOp: number, dateRange?: DrainDateRange): Promise<StationLiveStats> {
-    const qs = dateRange ? `?date_from=${dateRange.from}&date_to=${dateRange.to}` : '';
+  static getStationLiveStats(stationOp: number, dbName?: string, dateRange?: DrainDateRange): Promise<StationLiveStats> {
+    const params = new URLSearchParams();
+    if (dbName) params.set('db_name', dbName);
+    if (dateRange) {
+      params.set('date_from', dateRange.from);
+      params.set('date_to', dateRange.to);
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
     return this.request<StationLiveStats>(`/parse/station-live-stats/${stationOp}${qs}`);
   }
 
@@ -744,18 +755,25 @@ export class ApiService {
     return this.request<TraceabilityCount>('/trace-audit/traceability-count');
   }
 
-  static checkJobExists(dbName: string): Promise<{ exists: boolean; job_name: string }> {
-    return this.request(`/trace-audit/job-exists?db_name=${encodeURIComponent(dbName)}`);
+  static checkJobExists(dbName: string, signal?: AbortSignal): Promise<{ exists: boolean; job_name: string }> {
+    return this.request(`/trace-audit/job-exists?db_name=${encodeURIComponent(dbName)}`, { signal });
   }
 
-  static getJobHistory(top = 200, dbName?: string): Promise<JobHistoryRecord[]> {
+  static getJobHistory(top = 200, dbName?: string, signal?: AbortSignal): Promise<JobHistoryRecord[]> {
     const db = dbName ? `&db_name=${encodeURIComponent(dbName)}` : '';
-    return this.request<JobHistoryRecord[]>(`/trace-audit/job-history?top=${top}${db}`);
+    return this.request<JobHistoryRecord[]>(`/trace-audit/job-history?top=${top}${db}`, { signal });
   }
 
-  static getJobStepHistory(top = 200, dbName?: string): Promise<JobStepHistoryRecord[]> {
+  static getParseJobProgress(dbName: string, signal: AbortSignal): Promise<ParseJobProgress> {
+    return this.request(`/trace-audit/parse-job-progress?db_name=${encodeURIComponent(dbName)}`, {
+      signal,
+      cache: 'no-store',
+    });
+  }
+
+  static getJobStepHistory(top = 200, dbName?: string, signal?: AbortSignal): Promise<JobStepHistoryRecord[]> {
     const db = dbName ? `&db_name=${encodeURIComponent(dbName)}` : '';
-    return this.request<JobStepHistoryRecord[]>(`/trace-audit/job-history-steps?top=${top}${db}`);
+    return this.request<JobStepHistoryRecord[]>(`/trace-audit/job-history-steps?top=${top}${db}`, { signal, cache: 'no-store' });
   }
 
   static createJob(dbName: string): Promise<{ created: boolean; job_name: string }> {

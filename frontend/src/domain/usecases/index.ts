@@ -5,6 +5,8 @@ import {
   LineGroup,
   LineOperation,
   DbConfig,
+  ServerHealthSnapshot,
+  ParseJobProgress,
   DashboardMetrics,
   DashboardKpiMetrics,
   DashboardKpiSnapshotDiff,
@@ -110,6 +112,13 @@ export class GetDbConfigUseCase {
   }
 }
 
+export class GetServerHealthUseCase {
+  constructor(private repo: IDbConfigRepository) {}
+  execute(signal: AbortSignal): Promise<ServerHealthSnapshot> {
+    return this.repo.getServerHealth(signal);
+  }
+}
+
 export class SaveDbConfigUseCase {
   constructor(private repo: IDbConfigRepository) {}
   execute(config: DbConfig): Promise<void> {
@@ -128,6 +137,13 @@ export class DiscoverDatabasesUseCase {
   constructor(private repo: IDbConfigRepository) {}
   execute(config: DbConfig): Promise<string[]> {
     return this.repo.discoverDatabases(config);
+  }
+}
+
+export class GetParseJobProgressUseCase {
+  constructor(private repo: ITraceAuditRepository) {}
+  execute(dbName: string, signal: AbortSignal): Promise<ParseJobProgress> {
+    return this.repo.getParseJobProgress(dbName, signal);
   }
 }
 

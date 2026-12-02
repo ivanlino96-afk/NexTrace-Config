@@ -13,10 +13,12 @@ import {
   CreateOperationUseCase,
   DeleteOperationUseCase,
   GetDbConfigUseCase,
+  GetServerHealthUseCase,
   SaveDbConfigUseCase,
   TestConnectionUseCase,
   DiscoverDatabasesUseCase,
   GetStationsByErrorUseCase,
+  GetParseJobProgressUseCase,
   GetTraceMappingForGroupUseCase,
   UpdateMappingRowUseCase,
   DeleteMappingRowUseCase,
@@ -57,11 +59,13 @@ export const createOperationUseCase = new CreateOperationUseCase(hierarchyRepo);
 export const deleteOperationUseCase = new DeleteOperationUseCase(hierarchyRepo);
 
 export const getDbConfigUseCase = new GetDbConfigUseCase(dbConfigRepo);
+export const getServerHealthUseCase = new GetServerHealthUseCase(dbConfigRepo);
 export const saveDbConfigUseCase = new SaveDbConfigUseCase(dbConfigRepo);
 export const testConnectionUseCase = new TestConnectionUseCase(dbConfigRepo);
 export const discoverDatabasesUseCase = new DiscoverDatabasesUseCase(dbConfigRepo);
 
 export const getStationsByErrorUseCase = new GetStationsByErrorUseCase(traceAuditRepo);
+export const getParseJobProgressUseCase = new GetParseJobProgressUseCase(traceAuditRepo);
 export const getTraceMappingForGroupUseCase = new GetTraceMappingForGroupUseCase(traceAuditRepo);
 export const updateMappingRowUseCase = new UpdateMappingRowUseCase(traceAuditRepo);
 export const deleteMappingRowUseCase = new DeleteMappingRowUseCase(traceAuditRepo);

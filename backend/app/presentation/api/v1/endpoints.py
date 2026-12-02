@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy import text
 from typing import List, Optional
 
 from ....data.database import get_db_session, db_manager
+from ....data.repositories.server_health_repository import ServerHealthRepository
 from ....data.repositories.sql_repositories import (
     CellRepositoryImpl,
     AssemblyRepositoryImpl,
@@ -21,6 +22,7 @@ from ....usecases.hierarchy_usecases import (
     GroupsUseCase,
     OperationsUseCase,
     DbConfigUseCase,
+    ServerHealthUseCase,
     UpdateStationFieldsUseCase,
     GroupComponentsUseCase,
     DashboardKpiUseCase,
@@ -33,7 +35,7 @@ from ...schemas.hierarchy_schemas import (
     AssemblyCreate, AssemblyUpdate, AssemblyResponse,
     GroupCreate, GroupResponse, GroupAssemblyUpdate, GroupAsmFlagUpdate,
     OperationCreate, OperationResponse,
-    DbConfigSchema, DashboardMetricsResponse,
+    DbConfigSchema, DashboardMetricsResponse, ServerHealthResponse,
     DashboardKpiSnapshotRequest, DashboardKpiSnapshotResponse,
     StationReadyUpdateRequest, StationReadyStateResponse,
     AssistantQueryRequest, AssistantQueryResponse,
@@ -100,6 +102,9 @@ def get_operations_usecase(session: Session = Depends(get_db_session)) -> Operat
 
 def get_config_usecase() -> DbConfigUseCase:
     return DbConfigUseCase(DbConfigRepositoryImpl())
+
+def get_server_health_usecase(session: Session = Depends(get_db_session)) -> ServerHealthUseCase:
+    return ServerHealthUseCase(ServerHealthRepository(session))
 
 def get_update_station_fields_usecase(session: Session = Depends(get_db_session)) -> UpdateStationFieldsUseCase:
     return UpdateStationFieldsUseCase(OperationRepositoryImpl(session), GroupRepositoryImpl(session))
@@ -333,6 +338,21 @@ def get_mapping_headers_for_group(group_id: int):
         handle_exception(e)
 
 # Config
+@router.get("/config/server-health", response_model=ServerHealthResponse)
+def get_server_health(
+    response: Response,
+    use_case: ServerHealthUseCase = Depends(get_server_health_usecase),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return use_case.get_snapshot()
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No se pudo leer el estado del SQL Server conectado.",
+        ) from exc
+
+
 @router.get("/config", response_model=DbConfigSchema)
 def get_db_config(config_uc: DbConfigUseCase = Depends(get_config_usecase)):
     try:
@@ -1356,6 +1376,7 @@ def get_active_drains():
 @router.get("/parse/station-live-stats/{station_op}", dependencies=[Depends(require_admin)])
 def get_station_live_stats(
     station_op: int,
+    db_name: str = _Query(None),
     date_from: str = _Query(None),
     date_to: str = _Query(None),
 ):
@@ -1367,13 +1388,15 @@ def get_station_live_stats(
     date_from/date_to (YYYY-MM-DD, opcionales): acota a un drenado por rango
     (botón "Parse this range" del Data Structure Timeline) — sin ellos, mismo
     comportamiento de siempre (estación completa).
+    db_name (opcional): base contra la que corre ESE drain — si no se manda,
+    cae a la base activa global (compatibilidad con llamadas viejas).
     """
     if db_manager.is_simulation:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Sin conexión a SQL Server.")
     dt_from = _parse_drain_date(date_from, "date_from")
     dt_to = _parse_drain_date(date_to, "date_to")
     try:
-        conn = _pyodbc.connect(_drain_conn_string(), autocommit=True, timeout=20)
+        conn = _pyodbc.connect(_drain_conn_string(db_name), autocommit=True, timeout=20)
         cur = conn.cursor()
         cur.execute(
             "SELECT COUNT(*), SUM(CASE WHEN PROCESSING_ERROR = 0 THEN 1 ELSE 0 END) "
@@ -1402,13 +1425,17 @@ def get_station_live_stats(
         handle_exception(e)
 
 
-def _drain_conn_string() -> str:
+def _drain_conn_string(db_name: Optional[str] = None) -> str:
+    """db_name explícito (opcional): conecta a ESA base, no a la que esté activa
+    globalmente ahora mismo — evita que un drain en curso para Ford quede leyendo
+    GM (u otra base) solo porque el usuario cambió la base activa de la app mientras
+    el drain seguía corriendo."""
     _url = db_manager.engine.url
     _drv_raw = _url.query.get('driver') or 'ODBC Driver 17 for SQL Server'
     _drv = (_drv_raw[0] if isinstance(_drv_raw, (list, tuple)) else _drv_raw).replace('+', ' ')
     _srv = f"{_url.host},{_url.port}" if _url.port else _url.host
     return (
-        f"DRIVER={{{_drv}}};SERVER={_srv};DATABASE={_url.database};"
+        f"DRIVER={{{_drv}}};SERVER={_srv};DATABASE={db_name or _url.database};"
         f"UID={_url.username};PWD={_url.password or ''};"
     )
 
@@ -1504,7 +1531,7 @@ async def drain_station(
 
     def _execute():
         try:
-            conn = _pyodbc.connect(_drain_conn_string(), autocommit=True, timeout=30)
+            conn = _pyodbc.connect(_drain_conn_string(db_name), autocommit=True, timeout=30)
         except Exception as e:
             _put({'done': True, 'error': True, 'msg': f'Error conectando a SQL Server: {str(e)[:300]}'})
             return

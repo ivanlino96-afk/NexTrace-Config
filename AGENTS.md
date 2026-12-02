@@ -28,6 +28,15 @@ No registrar: typos, ajustes de px, renombres, bugs menores, cambios revertidos.
 - **Backend**: Python + FastAPI + SQLAlchemy 2.0 — `backend/`
 - Clean Architecture: `Presentation → UseCases → Domain → Data`. No saltar capas.
 
+## Mapa de la aplicación
+
+- Consultar `NEXTRACE_APPLICATION_REFERENCE.md` antes de futuras modificaciones. Verificar en el código el flujo específico antes de editar.
+- **Frontend.** `frontend/src/App.tsx` coordina pantallas, Wizards y confirmación SQL. `DatabaseContext` gestiona la selección de base y sus catálogos. `di.ts` conecta casos de uso y repositorios. `ApiService` concentra HTTP y adjunta el token de MSAL. Algunos módulos existentes llaman `ApiService` directamente desde el ViewModel (p. ej., Workflow). Para cambios nuevos, seguir el flujo de Acceso a Datos.
+- **Backend.** `backend/app/main.py` registra los routers `/api/v1` con JWT de Microsoft Entra ID. `endpoints.py` agrupa jerarquía, configuración, Record Pull y parseo. `trace_audit_router.py` agrupa diagnóstico, validación de reparaciones y monitoreo. Revisar `Depends(require_admin)` al modificar operaciones protegidas.
+- **Persistencia.** `backend/app/data/database.py` selecciona la base activa de línea para `TA_LINE_*` y trazabilidad. La base fija `NexTrace` aloja `NHC_*` (planta, cliente, área y diagramas) y configuración `RecordPull*`. Si falla la conexión inicial, hay simulación SQLite. Los proyectos y el Time Plan de Report se guardan en `localStorage` desde `TraceInputAnalizer.tsx`.
+- **Flujo de registros.** Record Pull trae registros externos a `TA_BUFFER_TABLE` y avanza `LastRecID` por grupo. `_TA_PARSE_RESULTS_NHC` llama a `_TA_PARSE_RESULT_NHC` por fila. El procedimiento valida estación y serial, aplica `TA_LINE_OPERATION_MAP`, escribe trazabilidad y genealogía, y mueve los registros procesados a `TA_BUFFER_TABLE_DONE`. Referencias SQL en `backend/scripts/_sp_definition*.sql` y `backend/Pre_Proc_Pull_Recs_By_RecID.sql`.
+- **Auditoría.** `AuditView` compara estaciones NexTrace con Global DB y usa blacklist y caché por par de bases. `TraceAuditView` diagnostica errores del buffer, variantes de `DATA` y mappings. Al cambiar clasificación o parsing, revisar `trace_audit_router.py`, `variant_parse_worker.py` y `dataStringParser.ts`. Drenado y clasificación por streaming usan SSE. El filtro de auditoría pide `StationID` con prefijo `SD` y 11 caracteres. Revisar `OperationCreate` y `OperationsUseCase` para las validaciones de alta.
+
 ---
 
 ## Sistema de Diseño

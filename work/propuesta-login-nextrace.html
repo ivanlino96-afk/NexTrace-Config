@@ -1,0 +1,212 @@
+<div id="nextrace-login-preview" class="viz-carousel" lang="en" aria-label="Propuestas de acceso a NexTrace" data-previous-label="Diseño anterior" data-next-label="Diseño siguiente">
+  <section data-variant="Trazabilidad" aria-label="Login con diagrama de genealogía">
+    <div class="nhc-stage nhc-split" data-preview>
+      <div class="nhc-auth">
+        <img class="nhc-logo" data-brand alt="Nexteer Automotive" width="124">
+        <div class="nhc-auth-content">
+          <h2>Sign in</h2>
+          <p>Use your Nexteer work account.</p>
+          <button type="button" class="nhc-signin" data-signin>
+            <span class="nhc-microsoft" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+            Sign in with Microsoft
+          </button>
+          <p class="nhc-preview-status" role="status" data-status></p>
+        </div>
+      </div>
+      <div class="nhc-feature">
+        <div class="nhc-title">
+          <h1>NexTrace</h1>
+          <p>Hierarchy Configurator</p>
+        </div>
+        <figure class="nhc-genealogy" aria-label="Example genealogy with a steering assembly linked to a rack, motor, and ECU">
+          <div class="nhc-node nhc-parent"><span class="nhc-dot"></span>Steering assembly</div>
+          <ul class="nhc-children" aria-hidden="true">
+            <li><div class="nhc-node">Rack</div></li>
+            <li><div class="nhc-node">Motor</div></li>
+            <li><div class="nhc-node">ECU</div></li>
+          </ul>
+          <figcaption>Assembly genealogy</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+  <section data-variant="Acceso directo" aria-label="Login compacto centrado" hidden>
+    <div class="nhc-stage nhc-minimal" data-preview>
+      <header><img class="nhc-logo" data-brand alt="Nexteer Automotive" width="124"></header>
+      <div class="nhc-auth-content">
+        <h1>NexTrace</h1>
+        <p class="nhc-product-name">Hierarchy Configurator</p>
+        <div class="nhc-divider"></div>
+        <p>Use your Nexteer work account.</p>
+        <button type="button" class="nhc-signin" data-signin>
+          <span class="nhc-microsoft" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+          Sign in with Microsoft
+        </button>
+        <p class="nhc-preview-status" role="status" data-status></p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700;750&display=swap');
+
+  #nextrace-login-preview {
+    --nhc-ink: light-dark(#0b192c, #eef4fc);
+    --nhc-muted: light-dark(#475569, #afbed0);
+    --nhc-paper: light-dark(#ffffff, #101b2a);
+    --nhc-action: light-dark(#0b192c, #c9e9ff);
+    --nhc-action-hover: light-dark(#193651, #e4f4ff);
+    --nhc-action-text: light-dark(#ffffff, #0b192c);
+    --nhc-focus: light-dark(#0369a1, #7dd3fc);
+    font-family: Inter, 'Segoe UI', sans-serif;
+  }
+
+  #nextrace-login-preview *, #nextrace-login-preview *::before, #nextrace-login-preview *::after { box-sizing: border-box; }
+  #nextrace-login-preview :is(h1,h2,p,figure,ul) { margin: 0; }
+  #nextrace-login-preview .nhc-stage { min-height: 480px; color: var(--nhc-ink); background: var(--nhc-paper); }
+  #nextrace-login-preview .nhc-split { display: grid; grid-template-columns: 1.13fr 1fr; grid-template-areas: 'product access'; }
+
+  #nextrace-login-preview .nhc-feature {
+    grid-area: product;
+    display: grid;
+    align-content: space-between;
+    gap: 48px;
+    min-width: 0;
+    padding: 50px clamp(24px, 5.1vw, 64px) 36px;
+    color: #f3f8ff;
+    background: radial-gradient(circle at 1px 1px, #3c6281 1px, transparent 1.5px) 0 0 / 22px 22px,
+                linear-gradient(151deg, #0b192c 16%, #142f4d 100%);
+  }
+
+  #nextrace-login-preview .nhc-title h1,
+  #nextrace-login-preview .nhc-minimal h1 { font-size: clamp(40px, 6.3vw, 68px); font-weight: 750; letter-spacing: -.065em; line-height: .99; }
+  #nextrace-login-preview .nhc-title p { margin-top: 12px; color: #c5daeb; font-size: 16px; font-weight: 500; }
+  #nextrace-login-preview .nhc-genealogy { --nhc-branch: #668dab; display: grid; justify-items: center; gap: 0; width: min(100%, 404px); }
+
+  #nextrace-login-preview .nhc-node {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 9px;
+    min-height: 42px;
+    padding: 0 10px;
+    border: 1px solid #668dab;
+    border-radius: 8px;
+    background: #132b46;
+    color: #f0f8ff;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  #nextrace-login-preview .nhc-parent { min-height: 48px; padding-inline: 16px; border-color: #77cbed; }
+  #nextrace-login-preview .nhc-dot { width: 7px; height: 7px; border-radius: 50%; background: #77d7fa; }
+
+  #nextrace-login-preview .nhc-children {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    width: 100%;
+    padding: 36px 0 0;
+    list-style: none;
+  }
+
+  #nextrace-login-preview .nhc-children::before { position: absolute; top: 0; left: 50%; height: 18px; border-left: 1px solid var(--nhc-branch); content: ''; }
+  #nextrace-login-preview .nhc-children::after { position: absolute; top: 17px; left: calc((100% - 24px) / 6); right: calc((100% - 24px) / 6); border-top: 1px solid var(--nhc-branch); content: ''; }
+  #nextrace-login-preview .nhc-children li { position: relative; }
+  #nextrace-login-preview .nhc-children li::before { position: absolute; top: -18px; left: 50%; height: 18px; border-left: 1px solid var(--nhc-branch); content: ''; }
+  #nextrace-login-preview figcaption { justify-self: start; margin-top: 18px; color: #c5daeb; font-size: 12px; }
+
+  #nextrace-login-preview .nhc-auth {
+    grid-area: access;
+    display: grid;
+    grid-template-rows: auto 1fr;
+    min-width: 0;
+    padding: 38px clamp(24px, 4.7vw, 60px) 30px;
+  }
+
+  #nextrace-login-preview .nhc-logo { display: block; max-width: 100%; height: auto; }
+  #nextrace-login-preview .nhc-auth-content { align-self: center; width: min(100%, 350px); }
+  #nextrace-login-preview .nhc-auth-content h2 { font-size: clamp(28px, 4.4vw, 43px); line-height: 1.05; letter-spacing: -.055em; font-weight: 750; }
+  #nextrace-login-preview .nhc-auth-content p { margin-top: 12px; color: var(--nhc-muted); font-size: 14px; line-height: 1.5; }
+
+  #nextrace-login-preview .nhc-signin {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    min-height: 48px;
+    margin-top: 23px;
+    padding: 11px 13px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--nhc-action);
+    color: var(--nhc-action-text);
+    font: 650 14px Inter, 'Segoe UI', sans-serif;
+  }
+
+  #nextrace-login-preview .nhc-signin:hover { background: var(--nhc-action-hover); }
+  #nextrace-login-preview .nhc-signin:focus-visible { outline: 2px solid var(--nhc-focus); outline-offset: 4px; }
+  #nextrace-login-preview .nhc-microsoft { flex: 0 0 auto; display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px; width: 15px; height: 15px; }
+  #nextrace-login-preview .nhc-microsoft span:nth-child(1) { background: #f25022; }
+  #nextrace-login-preview .nhc-microsoft span:nth-child(2) { background: #7fba00; }
+  #nextrace-login-preview .nhc-microsoft span:nth-child(3) { background: #00a4ef; }
+  #nextrace-login-preview .nhc-microsoft span:nth-child(4) { background: #ffb900; }
+  #nextrace-login-preview .nhc-auth-content .nhc-preview-status { min-height: 36px; margin-top: 8px; font-size: 12px; }
+
+  #nextrace-login-preview .nhc-minimal { display: grid; grid-template-rows: auto 1fr; gap: 35px; padding: 38px 24px 28px; }
+  #nextrace-login-preview .nhc-minimal header { display: grid; justify-items: center; }
+  #nextrace-login-preview .nhc-minimal .nhc-auth-content { justify-self: center; text-align: center; }
+  #nextrace-login-preview .nhc-minimal .nhc-product-name { margin-top: 8px; font-size: 16px; }
+  #nextrace-login-preview .nhc-divider { width: 36px; height: 2px; margin: 21px auto 17px; background: var(--nhc-focus); }
+
+  @media (max-width: 640px) {
+    #nextrace-login-preview .nhc-stage { min-height: 531px; }
+    #nextrace-login-preview .nhc-split { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'access' 'product'; }
+    #nextrace-login-preview .nhc-auth { gap: 18px; padding: 23px 22px 14px; }
+    #nextrace-login-preview .nhc-auth-content .nhc-preview-status { min-height: 22px; }
+    #nextrace-login-preview .nhc-feature { gap: 19px; padding: 23px 22px 22px; }
+    #nextrace-login-preview .nhc-title p { margin-top: 6px; font-size: 14px; }
+    #nextrace-login-preview .nhc-parent { min-height: 39px; }
+    #nextrace-login-preview .nhc-children .nhc-node { min-height: 32px; }
+    #nextrace-login-preview figcaption { margin-top: 11px; }
+  }
+</style>
+
+<script>
+  (() => {
+    const root = document.getElementById('nextrace-login-preview');
+    const brandSource = 'data:image/png;base64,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';
+
+    for (const logo of root.querySelectorAll('[data-brand]')) logo.src = brandSource;
+
+    for (const preview of root.querySelectorAll('[data-preview]')) {
+      const button = preview.querySelector('[data-signin]');
+      const status = preview.querySelector('[data-status]');
+
+      button.addEventListener('click', () => {
+        status.textContent = 'Preview only. Sign-in opens from the NexTrace app.';
+      });
+
+      if (globalThis.Tweak) {
+        const appearance = { theme: 'auto' };
+        const tweak = new globalThis.Tweak({
+          container: preview,
+          onChange() {
+            preview.style.colorScheme = appearance.theme === 'auto' ? '' : appearance.theme;
+          }
+        });
+        tweak.addSelect(appearance, 'theme', {
+          label: 'Apariencia',
+          options: [
+            { label: 'Automática', value: 'auto' },
+            { label: 'Clara', value: 'light' },
+            { label: 'Oscura', value: 'dark' }
+          ]
+        });
+      }
+    }
+  })();
+</script>

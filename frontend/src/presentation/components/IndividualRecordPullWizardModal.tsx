@@ -500,6 +500,68 @@ VALUES
                       <p className="text-[10px] font-mono text-slate-400">{groupDescription}</p>
                     </div>
 
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
+                        Source
+                        <span className="ml-1 text-slate-300 normal-case font-normal">
+                          {status === 'shared' ? 'taken from the shared group — change if needed' : 'required'}
+                        </span>
+                      </label>
+                      <div className="max-h-28 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
+                        {sources.length === 0 ? (
+                          <p className="text-[10px] text-amber-600 font-bold p-2.5">No sources found.</p>
+                        ) : sources.map(src => (
+                          <button
+                            key={src.ID}
+                            type="button"
+                            onClick={() => setForm(f => ({ ...f, sourceId: src.ID }))}
+                            className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-all cursor-pointer ${
+                              form.sourceId === src.ID ? 'bg-indigo-50 dark:bg-indigo-950/30' : 'hover:bg-slate-50/50 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                                {src.Database}
+                                <span className="ml-1.5 font-mono text-[10px] text-slate-400">{src.Schema}.{src.Table}</span>
+                              </p>
+                              <p className="text-[10px] text-slate-400 font-mono">{src.Server} · ID {src.ID}</p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
+                        Destination
+                        <span className="ml-1 text-slate-300 normal-case font-normal">
+                          {status === 'shared' ? 'taken from the shared group — change if needed' : 'required'}
+                        </span>
+                      </label>
+                      <div className="max-h-28 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
+                        {destinations.length === 0 ? (
+                          <p className="text-[10px] text-amber-600 font-bold p-2.5">No destinations found.</p>
+                        ) : destinations.map(dst => (
+                          <button
+                            key={dst.ID}
+                            type="button"
+                            onClick={() => setForm(f => ({ ...f, destinationId: dst.ID }))}
+                            className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-all cursor-pointer ${
+                              form.destinationId === dst.ID ? 'bg-indigo-50 dark:bg-indigo-950/30' : 'hover:bg-slate-50/50 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                                {dst.Database}
+                                <span className="ml-1.5 font-mono text-[10px] text-slate-400">{dst.Schema}.{dst.Table}</span>
+                              </p>
+                              <p className="text-[10px] text-slate-400 font-mono">{dst.Server} · ID {dst.ID}</p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1.5">
                         <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">DataFunctions</label>

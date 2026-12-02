@@ -10,6 +10,7 @@ export interface DrainSession {
   runId: string;
   stationOp: number;
   stationName: string;
+  dbName: string; // base contra la que corre ESTE drain — fija al arrancar, no la activa actual
   processed: number;
   errors: number;
   remaining: number;
@@ -91,7 +92,7 @@ export function useDrainManager(
     const controller = new AbortController();
     controllers.current[runId] = controller;
     const initial: DrainSession = {
-      runId, stationOp: op, stationName: name,
+      runId, stationOp: op, stationName: name, dbName,
       processed: 0, errors: 0, remaining: 0, initialRemaining: null,
       phase: 'running', errorBreakdown: [], dateRange,
     };
@@ -238,6 +239,7 @@ export function useDrainManager(
           runId: a.run_id,
           stationOp: a.station_op,
           stationName: cur?.stationName || `OP ${a.station_op}`,
+          dbName: cur?.dbName || a.db_name,
           processed: a.processed_total,
           errors: a.errors_total,
           remaining: a.remaining,
@@ -280,7 +282,7 @@ export function useDrainManager(
     const running = Object.values<DrainSession>(drainsRef.current).filter(s => s.phase === 'running');
     for (const s of running) {
       try {
-        const stats = await ApiService.getStationLiveStats(s.stationOp, s.dateRange);
+        const stats = await ApiService.getStationLiveStats(s.stationOp, s.dbName, s.dateRange);
         setDrains(d => {
           const cur = d[s.runId];
           if (!cur || cur.phase !== 'running') return d;

@@ -509,6 +509,14 @@ html, body, #root {
 }
 .nhc-intro.exiting { opacity: 0; transform: scale(1.05) translateY(-16px); pointer-events: none; }
 
+@media (max-width: 767px) {
+  .nhc-intro .nhc-eps-login .eps-stage { grid-template-rows: 130px minmax(0, 1fr) auto; }
+  .nhc-intro .nhc-eps-login .eps-body { flex-direction: column; overflow: auto; }
+  .nhc-intro .nhc-eps-login .eps-left { width: 100%; padding: 16px 24px 24px; }
+  .nhc-intro .nhc-eps-login .eps-right { flex: 0 0 min(62dvh, 420px); }
+  .nhc-intro .ewm-card { display: none; }
+}
+
 .intro-dots { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 
 @keyframes dot-color-shift {

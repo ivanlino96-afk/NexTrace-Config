@@ -1,17 +1,39 @@
 from typing import List, Optional
 from ..domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, GroupComponentsResult
+from ..domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry
 from ..domain.repositories import (
     ICellRepository,
     IAssemblyRepository,
     IGroupRepository,
     IOperationRepository,
     IDbConfigRepository,
+    IServerHealthRepository,
+    IParseJobRepository,
     ITraceRepository,
     IGroupComponentsRepository,
     IDashboardKpiRepository,
     IStationReadyRepository,
     IMappingAuditRepository
 )
+
+class ServerHealthUseCase:
+    def __init__(self, repo: IServerHealthRepository):
+        self.repo = repo
+
+    def get_snapshot(self) -> ServerHealth:
+        return self.repo.get_snapshot()
+
+
+class ParseJobUseCase:
+    def __init__(self, repo: IParseJobRepository):
+        self.repo = repo
+
+    def get_progress(self, db_name: str) -> ParseJobProgress:
+        return self.repo.get_progress(db_name)
+
+    def get_history(self, db_name: str, top: int) -> list[ParseJobHistoryEntry]:
+        return self.repo.get_history(db_name, top)
+
 
 class CellsUseCase:
     def __init__(self, repo: ICellRepository):

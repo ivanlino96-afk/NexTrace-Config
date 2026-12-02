@@ -20,6 +20,14 @@ export function repairGluedTokensInParts(
   parts: string[],
   knownHeaders?: Set<string>
 ): { parts: string[]; repairedIdx: Set<number> } {
+  // A missing comma always drops the total token count from even (well-formed
+  // header,value pairs) to odd — if it's already even there's no comma to
+  // repair, and testing would false-positive on a legitimate header ending in
+  // a letter+digit with no space (e.g. "Pos_Robot_X P1", OP 1810), desyncing
+  // every pair after it. Mirrors the backend guard in trace_audit_router.py.
+  if (parts.length % 2 === 0) {
+    return { parts: [...parts], repairedIdx: new Set() };
+  }
   const result: string[] = [];
   const repairedIdx = new Set<number>();
   for (const token of parts) {

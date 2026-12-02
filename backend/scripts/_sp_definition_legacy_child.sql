@@ -344,7 +344,8 @@ CREATE OR ALTER PROCEDURE [dbo].[_TA_PARSE_RESULT]
 
 	@DATA VARCHAR(MAX),
 
-	@GUID UNIQUEIDENTIFIER --GUID Needed for records created by Nextrace Lite
+	@GUID UNIQUEIDENTIFIER, --GUID Needed for records created by Nextrace Lite
+	@Out_ParseError INT = 0 OUTPUT
 
 	
 
@@ -355,6 +356,7 @@ BEGIN
 
 
 	SET NOCOUNT ON;
+	SET @Out_ParseError = 0;
 
 
 
@@ -657,6 +659,7 @@ BEGIN
 				SET @Serial = 'Invalid serial ' + CONVERT(varchar, @TIMESTAMP, 121);
 
 				SET @Processing_Error = -1
+				SET @Out_ParseError = @Processing_Error;
 
 
 
@@ -870,6 +873,7 @@ BEGIN
 
 
 
+					SET @Out_ParseError = -79;
 					RETURN -79 --Why Exit Procedure IF @FTQ_UTT_Reason IS NOT NULL???
 
 
@@ -3555,6 +3559,8 @@ SELECT TOP (1) @p050 = [Value] FROM @ValuesTab WHERE [Num] = '050';
 		SET		[PROCESSING_ERROR] = ERROR_STATE(), [ERROR_MESSAGE] = ERROR_MESSAGE() 
 
 		WHERE	ID=@ID;
+
+		SET @Out_ParseError = COALESCE(NULLIF(ERROR_STATE(), 0), ERROR_NUMBER());
 
 
 

@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NexTrace — Phase Implementation Flow</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --panel:#ffffff; --ink:#17191c; --ink-2:#777b86; --line:#f2f2f3; --line-red:#ffb3b3;
+  --signal:#DC0202; --signal-dark:#AA0202; --loop:#777b86; --ash:#979799; --fog:#fafafb;
+  --sans:'Inter',ui-sans-serif,system-ui,sans-serif;
+}
+html,body{height:100%;margin:0}
+body{
+  background:transparent;color:var(--ink);font-family:var(--sans);
+  display:flex;justify-content:center;overflow:hidden;-webkit-font-smoothing:antialiased;
+}
+.frame{height:100%;width:100%;display:flex;flex-direction:column}
+.top{padding:10px 20px 2px}
+.top h1{margin:0;font:700 14px/1.2 var(--sans);letter-spacing:-0.01em;color:var(--ink)}
+.top p{margin:2px 0 0;font:400 11px/1.3 var(--sans);color:var(--ink-2)}
+.stage{flex:1;min-height:0;padding:0 8px}
+.stage svg{display:block;width:100%;height:100%}
+.bottom{padding:6px 20px 10px;display:flex;flex-direction:column;gap:6px}
+.narr{display:flex;gap:10px;align-items:flex-start;min-height:32px;font:400 12px/1.35 var(--sans);transition:opacity .18s;color:var(--ink)}
+.narr.fade{opacity:0}
+.narr .n{flex:none;width:19px;height:19px;border-radius:50%;background:var(--signal);color:#fff;font:700 10.5px/19px var(--sans);text-align:center;box-shadow:0 0 0 1px rgba(220,2,2,.1),0 4px 10px rgba(220,2,2,.25)}
+.controls{display:flex;gap:6px;align-items:center}
+button{font:600 11px var(--sans);color:var(--ink);background:transparent;border:1.5px solid var(--line-red);border-radius:9999px;padding:4px 10px;cursor:pointer;transition:border-color .2s,color .2s}
+button:hover{border-color:var(--signal);color:var(--signal)}
+.spacer{flex:1}
+.loopnote{font:600 10px var(--sans);color:var(--ink-2);display:flex;align-items:center;gap:5px}
+.loopnote .dot{width:6px;height:6px;border-radius:50%;background:var(--loop)}
+
+/* ---------- scene ---------- */
+svg text{font-family:var(--sans)}
+.fhdr circle{fill:var(--fog);stroke:var(--line-red);stroke-width:1.5;transition:fill .3s,stroke .3s,filter .3s}
+.fhdr .fnum{font:700 12px var(--sans);fill:var(--ink-2);text-anchor:middle;transition:fill .3s}
+.fhdr .fname{font:700 12.5px var(--sans);fill:var(--ink-2);transition:fill .3s;letter-spacing:-0.01em;text-anchor:middle}
+.fhdr.on circle{fill:var(--signal);stroke:var(--signal);filter:drop-shadow(0 0 10px rgba(220,2,2,.5))}
+.fhdr.on .fnum{fill:#fff}
+.fhdr.on .fname{fill:var(--ink)}
+
+.ibadge{fill:rgba(220,2,2,.04);stroke:none;transition:fill .35s}
+.ibadge.on{fill:rgba(220,2,2,.12);animation:badgePulse 1.6s ease-in-out infinite}
+@keyframes badgePulse{0%,100%{opacity:1}50%{opacity:.55}}
+.icard{fill:var(--panel);stroke:var(--line-red);stroke-width:1.3;transition:stroke .3s,filter .3s;filter:drop-shadow(0 4px 14px rgba(23,25,28,.07))}
+.icard.on{stroke:var(--signal);filter:drop-shadow(0 10px 22px rgba(220,2,2,.22))}
+.flabel{font:700 9px var(--sans);fill:var(--ash);text-anchor:middle;letter-spacing:.03em;text-transform:uppercase}
+
+.cable{fill:none;stroke:#dfe2e6;stroke-width:2;stroke-linecap:round;transition:stroke .3s,stroke-width .3s,filter .3s}
+.cable.live{stroke:var(--signal);stroke-width:2.6;filter:drop-shadow(0 0 5px rgba(220,2,2,.55));stroke-dasharray:6 4;animation:cableFlow .45s linear infinite}
+@keyframes cableFlow{to{stroke-dashoffset:-10}}
+.ahead{fill:#dfe2e6;transition:fill .3s}
+.ahead.live{fill:var(--signal)}
+
+.pkt .head{fill:var(--signal)}
+.pkt .halo{fill:var(--signal);opacity:.5;filter:url(#glow)}
+.pkt .t1{fill:var(--signal);opacity:.55}
+.pkt .t2{fill:var(--signal);opacity:.3}
+
+.feedback{fill:none;stroke:#059669;stroke-width:2.4;stroke-dasharray:6 6;stroke-linecap:round;opacity:0;animation:dash .9s linear infinite;transition:opacity .3s}
+.feedback.hot{opacity:1}
+@keyframes dash{to{stroke-dashoffset:-24}}
+.fbhead{fill:#059669;opacity:0;transition:opacity .3s}
+.fbhead.hot{opacity:1}
+
+.loopzone{fill:rgba(5,150,105,.14);stroke:#059669;stroke-width:1.6;opacity:0;transition:opacity .3s}
+.loopzone.hot{opacity:1}
+.looptag{font:800 11px var(--sans);fill:#059669;text-anchor:middle;letter-spacing:.04em;text-transform:uppercase;opacity:0;transition:opacity .3s}
+.looptag.hot{opacity:1}
+
+.paused .feedback,.paused .cable.live,.paused .ibadge.on{animation-play-state:paused}
+@media (prefers-reduced-motion:reduce){ .feedback,.cable.live,.ibadge.on{animation:none} }
+
+/* embedded mode (inside the deck's iframe) */
+body.embed .top{display:none}
+body.embed .controls{display:none}
+body.embed .bottom{padding:4px 16px 8px}
+html.embed,body.embed{background:transparent}
+</style>
+</head>
+<body>
+<div class="frame">
+  <header class="top">
+    <h1>NexTrace Implementation Flow</h1>
+    <p>From server configuration to the data pool in continuous production</p>
+  </header>
+
+  <div class="stage">
+  <svg id="scene" viewBox="0 0 1310 335" preserveAspectRatio="xMidYMid meet" role="img"
+       aria-label="Horizontal animation of the six NexTrace implementation phases: server configuration, Trace Input, IT validation, genealogy configuration, information mapping and data pool, with a continuous feedback loop from the data pool phase back to the mapping phase.">
+    <defs>
+      <filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="3"/></filter>
+      <filter id="softGlow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="50"/></filter>
+    </defs>
+
+    <circle cx="1250" cy="55" r="120" fill="var(--signal)" opacity="0.05" filter="url(#softGlow)"/>
+
+    <!-- Phase 4 + 5 live inside a permanent "production loop" zone -->
+    <rect class="loopzone" x="864" y="14" width="408" height="296" rx="24"/>
+
+    <!-- ===== PHASE 0 — SERVER + DATABASE ===== -->
+    <g id="hdr0" class="fhdr"><circle cx="112" cy="61" r="14"/><text class="fnum" x="112" y="65.5">0</text><text class="fname" x="112" y="91">Server Configuration</text></g>
+    <rect id="card0" class="icard" x="22" y="109" width="180" height="140" rx="15"/>
+    <circle id="badge0" class="ibadge" cx="112" cy="179" r="55"/>
+    <g id="ico0" transform="translate(112 179) scale(0.94)">
+      <rect x="-70" y="-52" width="66" height="104" rx="6" fill="#2b2f36"/>
+      <rect x="-62" y="-44" width="50" height="17" rx="2" fill="#3a414b"/><line x1="-57" y1="-37" x2="-30" y2="-37" stroke="#5a6370" stroke-width="1.3"/><circle cx="-16" cy="-36" r="2.2" fill="#1f9d5b"/>
+      <rect x="-62" y="-23" width="50" height="17" rx="2" fill="#3a414b"/><line x1="-57" y1="-16" x2="-30" y2="-16" stroke="#5a6370" stroke-width="1.3"/><circle cx="-16" cy="-15" r="2.2" fill="#1f9d5b"/>
+      <rect x="-62" y="-2" width="50" height="17" rx="2" fill="#3a414b"/><line x1="-57" y1="5" x2="-30" y2="5" stroke="#5a6370" stroke-width="1.3"/><circle cx="-16" cy="6" r="2.2" fill="#1f9d5b"/>
+      <rect x="-62" y="19" width="50" height="17" rx="2" fill="#3a414b"/><line x1="-57" y1="26" x2="-30" y2="26" stroke="#5a6370" stroke-width="1.3"/><circle cx="-16" cy="27" r="2.2" fill="#1f9d5b"/>
+      <line x1="-4" y1="0" x2="10" y2="0" stroke="#9aa1ab" stroke-width="2"/>
+      <path d="M10,-16 V30 A32,8.5 0 0 0 74,30 V-16 Z" fill="#3a4756" stroke="#5c6878" stroke-width="1"/>
+      <path d="M10,-3 A32,8.5 0 0 0 74,-3" fill="none" stroke="#5c6878" stroke-width="1"/>
+      <ellipse cx="42" cy="-16" rx="32" ry="8.5" fill="#4b5a6b" stroke="#6a7889" stroke-width="1"/>
+      <text x="42" y="10" font-size="11" font-weight="700" fill="#e6ebf0" text-anchor="middle">SQL</text>
+    </g>
+    <text class="flabel" x="112" y="269">Server + database</text>
+
+    <!-- ===== PHASE 1 — TRACE INPUT ===== -->
+    <g id="hdr1" class="fhdr"><circle cx="326" cy="61" r="14"/><text class="fnum" x="326" y="65.5">1</text><text class="fname" x="326" y="91">Trace Input</text></g>
+    <rect id="card1" class="icard" x="236" y="109" width="180" height="140" rx="15"/>
+    <circle id="badge1" class="ibadge" cx="326" cy="179" r="55"/>
+    <g id="ico1" transform="translate(326 179) scale(0.94)">
+      <rect x="-30" y="-46" width="60" height="14" rx="3" fill="#c7cbd1"/><rect x="-14" y="-50" width="28" height="8" rx="3" fill="#9aa1ab"/>
+      <path d="M-40,-34 H28 L44,-18 V50 H-40 Z" fill="#ffffff" stroke="#c3cad3" stroke-width="1.4"/>
+      <path d="M28,-34 V-18 H44" fill="none" stroke="#c3cad3" stroke-width="1.4"/>
+      <line x1="-30" y1="-6" x2="32" y2="-6" stroke="#dfe2e6" stroke-width="2"/>
+      <line x1="-30" y1="4" x2="32" y2="4" stroke="#dfe2e6" stroke-width="2"/>
+      <line x1="-30" y1="14" x2="32" y2="14" stroke="#dfe2e6" stroke-width="2"/>
+      <line x1="-30" y1="24" x2="18" y2="24" stroke="#dfe2e6" stroke-width="2"/>
+      <rect x="-32" y="32" width="76" height="14" rx="7" fill="none" stroke="#DC0202" stroke-width="1.2"/>
+      <text x="5" y="42" font-size="6.3" font-weight="700" fill="#DC0202" text-anchor="middle" letter-spacing=".02em">OP · DATA · P/C</text>
+    </g>
+    <text class="flabel" x="326" y="269">Operations · data · parent/child</text>
+
+    <!-- ===== PHASE 2 — IT VALIDATION ===== -->
+    <g id="hdr2" class="fhdr"><circle cx="540" cy="61" r="14"/><text class="fnum" x="540" y="65.5">2</text><text class="fname" x="540" y="91">IT Validation</text></g>
+    <rect id="card2" class="icard" x="450" y="109" width="180" height="140" rx="15"/>
+    <circle id="badge2" class="ibadge" cx="540" cy="179" r="55"/>
+    <g id="ico2" transform="translate(540 179) scale(0.94)">
+      <rect x="-54" y="38" width="108" height="8" rx="3" fill="#3a414b"/><rect x="-10" y="28" width="20" height="12" fill="#3a414b"/>
+      <rect x="-62" y="-46" width="124" height="80" rx="6" fill="#2b3038" stroke="#454d57" stroke-width="1"/>
+      <rect x="-54" y="-38" width="108" height="64" rx="3" fill="#10151b"/>
+      <text x="-46" y="-26" font-size="6.6" font-weight="700" fill="#8a95a3" letter-spacing=".04em">TRACE INPUT CHECK</text>
+      <rect x="-46" y="-18" width="10" height="10" rx="2" fill="none" stroke="#5fd38d" stroke-width="1.4"/><path d="M-44,-13 l2.3,2.5 L-37,-19" fill="none" stroke="#5fd38d" stroke-width="1.4"/>
+      <line x1="-32" y1="-13" x2="18" y2="-13" stroke="#3a4450" stroke-width="2"/>
+      <rect x="-46" y="-2" width="10" height="10" rx="2" fill="none" stroke="#5fd38d" stroke-width="1.4"/><path d="M-44,3 l2.3,2.5 L-37,-3" fill="none" stroke="#5fd38d" stroke-width="1.4"/>
+      <line x1="-32" y1="3" x2="22" y2="3" stroke="#3a4450" stroke-width="2"/>
+      <rect x="-46" y="14" width="10" height="10" rx="2" fill="none" stroke="#5fd38d" stroke-width="1.4"/><path d="M-44,19 l2.3,2.5 L-37,13" fill="none" stroke="#5fd38d" stroke-width="1.4"/>
+      <line x1="-32" y1="19" x2="14" y2="19" stroke="#3a4450" stroke-width="2"/>
+      <rect x="24" y="-20" width="26" height="14" rx="7" fill="#1f9d5b"/><text x="37" y="-10" font-size="7" font-weight="700" fill="#fff" text-anchor="middle">OK</text>
+    </g>
+    <text class="flabel" x="540" y="269">Validates vs. real data</text>
+
+    <!-- ===== PHASE 3 — GENEALOGY ===== -->
+    <g id="hdr3" class="fhdr"><circle cx="754" cy="61" r="14"/><text class="fnum" x="754" y="65.5">3</text><text class="fname" x="754" y="91">Genealogy Configuration</text></g>
+    <rect id="card3" class="icard" x="664" y="109" width="180" height="140" rx="15"/>
+    <circle id="badge3" class="ibadge" cx="754" cy="179" r="55"/>
+    <g id="ico3" transform="translate(754 179) scale(0.94)">
+      <rect x="-54" y="38" width="108" height="8" rx="3" fill="#3a414b"/><rect x="-10" y="28" width="20" height="12" fill="#3a414b"/>
+      <rect x="-62" y="-46" width="124" height="80" rx="6" fill="#2b3038" stroke="#454d57" stroke-width="1"/>
+      <rect x="-54" y="-38" width="108" height="64" rx="3" fill="#10151b"/>
+      <text x="0" y="-26" font-size="6.8" font-weight="700" fill="#8a95a3" text-anchor="middle" letter-spacing=".04em">ASSEMBLY TREE</text>
+      <circle cx="0" cy="-14" r="6" fill="#DC0202"/>
+      <line x1="0" y1="-8" x2="-28" y2="8" stroke="#5c6878" stroke-width="1.4"/>
+      <line x1="0" y1="-8" x2="0" y2="8" stroke="#5c6878" stroke-width="1.4"/>
+      <line x1="0" y1="-8" x2="28" y2="8" stroke="#5c6878" stroke-width="1.4"/>
+      <circle cx="-28" cy="12" r="4.5" fill="#8a95a3"/><circle cx="0" cy="12" r="4.5" fill="#8a95a3"/><circle cx="28" cy="12" r="4.5" fill="#8a95a3"/>
+      <line x1="-28" y1="16" x2="-28" y2="24" stroke="#5c6878" stroke-width="1.2"/>
+      <circle cx="-28" cy="27" r="3.2" fill="#5c6878"/>
+    </g>
+    <text class="flabel" x="754" y="269">Parent/child build</text>
+
+    <!-- ===== PHASE 4 — MAPPING ===== -->
+    <g id="hdr4" class="fhdr"><circle cx="968" cy="61" r="14"/><text class="fnum" x="968" y="65.5">4</text><text class="fname" x="968" y="91">Information Mapping</text></g>
+    <rect id="card4" class="icard" x="878" y="109" width="180" height="140" rx="15"/>
+    <circle id="badge4" class="ibadge" cx="968" cy="179" r="55"/>
+    <g id="ico4" transform="translate(968 179) scale(0.94)">
+      <rect x="-54" y="38" width="108" height="8" rx="3" fill="#3a414b"/><rect x="-10" y="28" width="20" height="12" fill="#3a414b"/>
+      <rect x="-62" y="-46" width="124" height="80" rx="6" fill="#2b3038" stroke="#454d57" stroke-width="1"/>
+      <rect x="-54" y="-38" width="108" height="64" rx="3" fill="#10151b"/>
+      <text x="-44" y="-26" font-size="6.3" font-weight="700" fill="#8a95a3">SERIAL</text>
+      <text x="44" y="-26" font-size="6.3" font-weight="700" fill="#8a95a3" text-anchor="end">STATION</text>
+      <circle cx="-40" cy="-14" r="3" fill="#DC0202"/><circle cx="-40" cy="2" r="3" fill="#DC0202"/><circle cx="-40" cy="18" r="3" fill="#DC0202"/>
+      <circle cx="40" cy="-14" r="3" fill="#c3cad3"/><circle cx="40" cy="2" r="3" fill="#c3cad3"/><circle cx="40" cy="18" r="3" fill="#c3cad3"/>
+      <line x1="-40" y1="-14" x2="40" y2="2" stroke="#3a4450" stroke-width="1.3"/>
+      <line x1="-40" y1="2" x2="40" y2="-14" stroke="#3a4450" stroke-width="1.3"/>
+      <line x1="-40" y1="2" x2="40" y2="18" stroke="#3a4450" stroke-width="1.3"/>
+      <line x1="-40" y1="18" x2="40" y2="2" stroke="#3a4450" stroke-width="1.3"/>
+    </g>
+    <text class="flabel" x="968" y="269">Data ↔ serial/station</text>
+
+    <!-- ===== PHASE 5 — DATA POOL ===== -->
+    <g id="hdr5" class="fhdr"><circle cx="1182" cy="61" r="14"/><text class="fnum" x="1182" y="65.5">5</text><text class="fname" x="1182" y="91">Data Pool</text></g>
+    <rect id="card5" class="icard" x="1092" y="109" width="180" height="140" rx="15"/>
+    <circle id="badge5" class="ibadge" cx="1182" cy="179" r="55"/>
+    <g id="ico5" transform="translate(1182 179) scale(0.94)">
+      <path d="M-58,-6 V26 A30,8 0 0 0 2,26 V-6 Z" fill="#3a4756" stroke="#5c6878" stroke-width="1" opacity="0.5"/>
+      <ellipse cx="-28" cy="-6" rx="30" ry="8" fill="#4b5a6b" stroke="#6a7889" stroke-width="1" opacity="0.5"/>
+      <path d="M-48,-16 V16 A30,8 0 0 0 12,16 V-16 Z" fill="#3a4756" stroke="#5c6878" stroke-width="1"/>
+      <ellipse cx="-18" cy="-16" rx="30" ry="8" fill="#4b5a6b" stroke="#6a7889" stroke-width="1"/>
+      <path d="M-18,-6 A30,8 0 0 0 42,-6" fill="none" stroke="#6a7889" stroke-width="1"/>
+      <text x="-18" y="6" font-size="10" font-weight="700" fill="#e6ebf0" text-anchor="middle">DB</text>
+      <rect x="26" y="8" width="7" height="14" fill="#DC0202" opacity="0.4"/>
+      <rect x="36" y="2" width="7" height="20" fill="#DC0202" opacity="0.6"/>
+      <rect x="46" y="-6" width="7" height="28" fill="#DC0202"/>
+      <text x="40" y="34" font-size="6.3" font-weight="700" fill="#979799" text-anchor="middle">2017→NOW</text>
+    </g>
+    <text class="flabel" x="1182" y="269">Historical bulk load</text>
+
+    <!-- spine links between phases -->
+    <path id="c01" class="cable" d="M202,179 H236"/><polygon id="a01" class="ahead" points="236,179 227,174.5 227,183.5"/>
+    <path id="c12" class="cable" d="M416,179 H450"/><polygon id="a12" class="ahead" points="450,179 441,174.5 441,183.5"/>
+    <path id="c23" class="cable" d="M630,179 H664"/><polygon id="a23" class="ahead" points="664,179 655,174.5 655,183.5"/>
+    <path id="c34" class="cable" d="M844,179 H878"/><polygon id="a34" class="ahead" points="878,179 869,174.5 869,183.5"/>
+    <path id="c45" class="cable" d="M1058,179 H1092"/><polygon id="a45" class="ahead" points="1092,179 1083,174.5 1083,183.5"/>
+
+    <g id="packets"></g>
+
+    <!-- Phase 4 ↔ Phase 5 run forever in production: new readings keep re-entering the mapping phase -->
+    <!-- feedback loop: data pool -> mapping (new data -> continuous remapping), always on -->
+    <path id="feedback" class="feedback" d="M 1182 103 V 20 H 968 V 101"/>
+    <polygon id="fbhead" class="fbhead" points="968,101 959,92 977,92"/>
+    <text id="looptag" class="looptag" x="1068" y="328">Loop (Production Phase)</text>
+
+  </svg>
+  </div>
+
+  <footer class="bottom">
+    <p class="narr" id="narr"><span class="n" id="narrNum">0</span><span id="narrTxt"></span></p>
+    <div class="controls">
+      <button id="btnPlay" aria-pressed="false">Pause</button>
+      <span class="loopnote"><span class="dot"></span>Phase 5 loops back to Phase 4 continuously</span>
+      <span class="spacer"></span>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function(){
+  const $=id=>document.getElementById(id);
+  const NS='http://www.w3.org/2000/svg';
+  const svg=$('scene');
+  const CYCLE=15000;
+
+  const NARR={
+    0:'The server where the NexTrace database lives is defined, and the database is created.',
+    1:'Manufacturing/Traceability delivers the Trace Input: operations per line, data type, and parent/child components.',
+    2:'IT validates the Trace Input against real traceability data before configuring anything.',
+    3:'With the Trace Input validated, the component build (genealogy) is configured in the database.',
+    4:'Each piece of data is mapped by serial or by station, following the genealogy already configured.',
+    5:'Historical bulk load (2017 → today). Every new production reading loops back into Phase 4: a continuous cycle.'
+  };
+
+  const qs=new URLSearchParams(location.search);
+  if(qs.get('embed')==='1'){ document.body.classList.add('embed'); document.documentElement.classList.add('embed'); }
+
+  const hdrs=[0,1,2,3,4,5].map(i=>$('hdr'+i));
+  const cards=[0,1,2,3,4,5].map(i=>$('card'+i));
+  const badges=[0,1,2,3,4,5].map(i=>$('badge'+i));
+  const narr=$('narr'), narrTxt=$('narrTxt'), narrNum=$('narrNum');
+  const feedback=$('feedback'), fbhead=$('fbhead'), looptag=$('looptag'), loopzone=document.querySelector('.loopzone');
+
+  const links={};
+  ['c01','c12','c23','c34','c45'].forEach(id=>{ const el=$(id); links[id]={el,len:el.getTotalLength()}; });
+  const heads={c01:$('a01'),c12:$('a12'),c23:$('a23'),c34:$('a34'),c45:$('a45')};
+  // each phase window is 1/6 of the cycle; the cable into phase N+1 is "live" during the tail of phase N
+  const WIN=1/6;
+  const LIVE={c01:[.11,.17],c12:[.28,.34],c23:[.45,.51],c34:[.62,.68],c45:[.79,.85]};
+  const PK=[['c01',.11,.08],['c12',.28,.08],['c23',.45,.08],['c34',.62,.08],['c45',.79,.08]];
+  const pktLayer=$('packets');
+  const packets=PK.map(([id,start,dur])=>{
+    const g=document.createElementNS(NS,'g'); g.setAttribute('class','pkt'); g.style.visibility='hidden';
+    const mk=(cls,r)=>{const c=document.createElementNS(NS,'circle');c.setAttribute('class',cls);c.setAttribute('r',r);g.appendChild(c);return c;};
+    const halo=mk('halo',7), t2=mk('t2',2.2), t1=mk('t1',3), head=mk('head',4);
+    pktLayer.appendChild(g);
+    return {id,start,dur,g,halo,t1,t2,head};
+  });
+  const put=(c,p)=>{ c.setAttribute('cx',p.x.toFixed(2)); c.setAttribute('cy',p.y.toFixed(2)); };
+  const inWin=(t,a,b)=>t>=a&&t<b;
+
+  let elapsed=0, last=performance.now(), speed=1, paused=qs.get('autoplay')==='0';
+  let curCycle=-1, narrKey=null, narrTimer=0;
+
+  function setNarr(key){
+    if(key===narrKey) return; narrKey=key;
+    narr.classList.add('fade'); clearTimeout(narrTimer);
+    narrTimer=setTimeout(()=>{ narrTxt.textContent=NARR[key]; narrNum.textContent=key; narr.classList.remove('fade'); },180);
+  }
+
+  function frame(now){
+    const dt=Math.min(now-last,100); last=now;
+    if(!paused) elapsed=Math.min(elapsed+dt*speed,CYCLE);
+    const t=Math.min(elapsed/CYCLE,0.999999);
+
+    const phase=Math.min(5,Math.floor(t/WIN));
+    hdrs.forEach((h,i)=>h.classList.toggle('on',i===phase));
+    cards.forEach((c,i)=>c.classList.toggle('on',i===phase));
+    badges.forEach((b,i)=>b.classList.toggle('on',i===phase));
+    setNarr(phase);
+
+    for(const id in LIVE){ const on=inWin(t,LIVE[id][0],LIVE[id][1]); links[id].el.classList.toggle('live',on); if(heads[id]) heads[id].classList.toggle('live',on); }
+    for(const p of packets){
+      const u=(t-p.start)/p.dur;
+      if(u<0||u>1){ p.g.style.visibility='hidden'; continue; }
+      p.g.style.visibility='visible';
+      const L=links[p.id], at=uu=>L.el.getPointAtLength(Math.max(0,Math.min(1,uu))*L.len);
+      const h=at(u); put(p.head,h); put(p.halo,h); put(p.t1,at(u-.035)); put(p.t2,at(u-.07));
+      p.g.style.opacity=Math.min(1,u*10,(1-u)*10).toFixed(2);
+    }
+
+    // the Phase 4 <-> 5 loop never stops: production keeps feeding new data back into mapping
+    const inLoopZone = phase===4||phase===5;
+    feedback.classList.toggle('hot',inLoopZone);
+    fbhead.classList.toggle('hot',inLoopZone);
+    looptag.classList.toggle('hot',inLoopZone);
+    loopzone.classList.toggle('hot',inLoopZone);
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  const btnPlay=$('btnPlay');
+  if(paused){ svg.classList.add('paused'); btnPlay.textContent='Resume'; btnPlay.setAttribute('aria-pressed','true'); }
+  btnPlay.addEventListener('click',()=>{
+    paused=!paused; svg.classList.toggle('paused',paused);
+    btnPlay.textContent=paused?'Resume':'Pause'; btnPlay.setAttribute('aria-pressed',String(paused));
+  });
+
+  // host deck drives play/pause as this section becomes the active slide
+  window.addEventListener('message',(e)=>{
+    if(e.data==='phases:play'&&paused){ paused=false; svg.classList.remove('paused'); btnPlay.textContent='Pause'; btnPlay.setAttribute('aria-pressed','false'); }
+    else if(e.data==='phases:pause'&&!paused){ paused=true; svg.classList.add('paused'); btnPlay.textContent='Resume'; btnPlay.setAttribute('aria-pressed','true'); }
+  });
+})();
+</script>
+</body>
+</html>

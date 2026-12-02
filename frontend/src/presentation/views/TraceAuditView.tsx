@@ -7,7 +7,7 @@ import {
   Copy, Check, BarChart3, FileText, Clock,
   AlertTriangle, MoreHorizontal, ArrowUpRight, Table2, Activity,
   XCircle, Timer, TrendingUp, TrendingDown, Pencil, ArrowUpDown, Eye, EyeOff, List, Wrench, Minus,
-  Layers, X, Play, Wand2
+  Layers, X, Play, Wand2, Minimize2
 } from 'lucide-react';
 
 import { ApiService } from '../../data/datasources/api';
@@ -26,6 +26,8 @@ import {
 import { ToastType } from '../components/Toast';
 import FixAdvisorAgent from '../components/FixAdvisorAgent';
 import IndividualRecordPullWizardModal from '../components/IndividualRecordPullWizardModal';
+import ParseJobProgressPanel from '../components/ParseJobProgressPanel';
+import { useParseJobProgress } from '../viewmodels/useParseJobProgress';
 import type { TaskTray } from '../viewmodels/useTaskTray';
 import { getMappingAuditStateUseCase, setMappingAuditReadyUseCase } from '../../di';
 
@@ -1121,6 +1123,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
 
   // Tab 2 — Mapping Audit: Structure Timeline (pre-scan de schema drift antes de drenar)
   const [structureTimelineOp, setStructureTimelineOp] = useState<string | null>(null);
+  const [structureTimelineMinimized, setStructureTimelineMinimized] = useState(false);
   // Tab 2 — Mapping Audit: Individual Record Pull Setup wizard (group + station + job)
   const [recordPullWizardTarget, setRecordPullWizardTarget] = useState<{ op: string; stationId: string } | null>(null);
   // Seed para abrir el Fix Error Wizard directo en un segmento del timeline — al
@@ -1134,6 +1137,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
   const [jobHistory, setJobHistory] = useState<JobHistoryRecord[]>([]);
   const [jobStepHistory, setJobStepHistory] = useState<JobStepHistoryRecord[]>([]);
   const [loadingJob, setLoadingJob] = useState(false);
+  const jobRequest = useRef<AbortController | null>(null);
   const [jobChartRange, setJobChartRange] = useState<60 | 100 | 200>(60);
   const [jobChartHoverIdx, setJobChartHoverIdx] = useState<number | null>(null);
   const jobChartSvgRef = useRef<SVGSVGElement>(null);
@@ -1196,7 +1200,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
 
   useEffect(() => {
     ApiService.getCells().then(setCells).catch(() => {});
-  }, []);
+  }, [dbName]);
 
   const loadBufferRecords = useCallback(async () => {
     setLoadingRecords(true);
@@ -1286,43 +1290,53 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
     }
   }, [onToast]);
 
-  const loadJobHistory = useCallback(async () => {
-    setLoadingJob(true);
+  const loadJobHistory = useCallback(async (showLoading = true) => {
+    jobRequest.current?.abort();
+    const request = new AbortController();
+    jobRequest.current = request;
+    if (showLoading) setLoadingJob(true);
     try {
       const [history, steps] = await Promise.all([
-        ApiService.getJobHistory(200, dbName),
-        ApiService.getJobStepHistory(200, dbName),
+        ApiService.getJobHistory(200, dbName, request.signal),
+        ApiService.getJobStepHistory(200, dbName, request.signal),
       ]);
+      if (request.signal.aborted) return false;
       setJobHistory(history);
       setJobStepHistory(steps);
+      return true;
     } catch (e: unknown) {
-      onToast((e as Error).message, 'error');
+      if (showLoading && !request.signal.aborted) onToast((e as Error).message, 'error');
+      return false;
     } finally {
-      setLoadingJob(false);
+      if (!request.signal.aborted) setLoadingJob(false);
     }
   }, [onToast, dbName]);
 
   const checkJob = useCallback(async () => {
+    jobRequest.current?.abort();
+    const request = new AbortController();
+    jobRequest.current = request;
     setJobExists(null);
     setJobHistory([]);
     setJobStepHistory([]);
+    setLoadingJob(false);
     try {
-      const res = await ApiService.checkJobExists(dbName);
+      const res = await ApiService.checkJobExists(dbName, request.signal);
+      if (request.signal.aborted) return;
       setJobExists(res.exists);
       setJobName(res.job_name);
-      if (res.exists) {
-        const [history, steps] = await Promise.all([
-          ApiService.getJobHistory(200, dbName),
-          ApiService.getJobStepHistory(200, dbName),
-        ]);
-        setJobHistory(history);
-        setJobStepHistory(steps);
-      }
+      if (res.exists) await loadJobHistory();
     } catch (e: unknown) {
+      if (request.signal.aborted) return;
       onToast((e as Error).message, 'error');
       setJobExists(false);
     }
-  }, [dbName, onToast]);
+  }, [dbName, loadJobHistory, onToast]);
+
+  useEffect(() => () => jobRequest.current?.abort(), [dbName]);
+
+  const refreshJobHistory = useCallback(() => loadJobHistory(false), [loadJobHistory]);
+  const jobReading = useParseJobProgress(dbName, tab === 'job_monitor' && jobExists === true, refreshJobHistory);
 
   const newestTimestamp = useMemo(() => {
     return bufferRecords.reduce<string | null>((max, r) => {
@@ -1424,6 +1438,12 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
     setIndexFrag([]);
     setAgentJobNames(new Set());
     setGroups([]);
+    setActiveOp(null);
+    setErrors([]);
+    setExpandedErrors(new Set());
+    setSamples({});
+    setAnalysis({});
+    setSearchOp('');
     if (tab === 'dashboard') {
       setTabInited(prev => ({ ...prev, dashboard: true }));
       loadTotals(); loadStations(); loadBufferRecords();
@@ -2146,7 +2166,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                             openWizard(s.StationOP);
                           };
                           return (
-                            <div key={s.StationOP} className="flex items-center gap-3 cursor-pointer group" onClick={auditOp}>
+                            <div key={`${s.StationOP}_${s.StationID}`} className="flex items-center gap-3 cursor-pointer group" onClick={auditOp}>
                               <div className="w-24 shrink-0">
                                 <p className="text-[12px] font-medium text-neutral-500 dark:text-neutral-400 leading-tight">OP {s.StationOP}</p>
                                 <p className="text-[10px] font-mono text-neutral-400 dark:text-neutral-500 truncate leading-tight">{s.StationID}</p>
@@ -2340,6 +2360,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setStructureTimelineOp(s.StationOP);
+                                        setStructureTimelineMinimized(false);
                                       }}
                                       title="Analyze DATA structure over time (before draining)"
                                       className="w-6 h-6 flex items-center justify-center rounded-lg text-neutral-400 hover:bg-violet-50 hover:text-violet-600 dark:hover:bg-violet-900/20 dark:hover:text-violet-400 transition-colors cursor-pointer"
@@ -2543,6 +2564,8 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                 </div>
               </div>
 
+              {jobExists && <ParseJobProgressPanel progress={jobReading?.progress ?? null} error={jobReading?.error ?? null} />}
+
               {jobExists === null ? (
                 <div className="flex items-center justify-center h-32">
                   <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
@@ -2579,7 +2602,6 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                 const last = jobHistory[0];
                 const last50 = jobHistory.slice(0, 50);
                 const successRate = Math.round((last50.filter(r => r.run_status === 1).length / last50.length) * 100);
-                const isRunning = last.message?.toLowerCase().includes('in progress') ?? false;
                 const fmtDuration = (s: number) => s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
                 const fmtDate = (dt: string) => {
                   const d = new Date(dt);
@@ -2649,11 +2671,11 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                       <KpiCard label="Last Run"       value={last.run_datetime.slice(11, 19)}  sub={last.run_datetime.slice(0, 10)}          icon={<Clock className="w-4 h-4" />}        accent="sky" />
                       <KpiCard label="Last Duration"  value={fmtDuration(last.duration_seconds)} sub="most recent execution"                icon={<Timer className="w-4 h-4" />}        accent="slate" />
                       <KpiCard label="Success Rate"   value={`${successRate}%`}                sub="last 50 executions"                      icon={<CheckCircle2 className="w-4 h-4" />} accent={srAccent} />
-                      <KpiCard label="Status"         value={isRunning ? 'Running' : 'Idle'}   sub={isRunning ? 'job in progress' : 'waiting for schedule'} icon={<Activity className="w-4 h-4" />} accent={isRunning ? 'emerald' : 'slate'} />
+                      <KpiCard label="Procesados"    value={last.counts?.processed_count.toLocaleString('es-MX') ?? '—'} sub="última ejecución" icon={<Database className="w-4 h-4" />} accent="slate" />
                     </div>
 
                     {/* Chart + Table row */}
-                    <div className="flex gap-4 items-stretch">
+                    <div className="flex flex-col gap-4 items-stretch xl:flex-row">
                       {/* Left column: Duration chart + Fragmentation stacked */}
                       <div className="flex-[3] flex flex-col gap-4 min-w-0">
                       {/* Duration chart */}
@@ -2940,24 +2962,30 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                       </div>
                       </div>{/* end left column */}
 
-                      {/* Executions table — 40% width */}
+                      {/* Executions table */}
                       <div className="flex-[2] min-w-0 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden flex flex-col">
                         <div className="px-4 py-3 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
-                          <p className="text-[11px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500">Recent executions</p>
+                          <p className="text-xs font-bold text-neutral-700 dark:text-neutral-300">Historial de ejecuciones</p>
                         </div>
-                        <div className="overflow-y-auto flex-1">
+                        <div className="max-h-[32rem] overflow-auto flex-1">
                           <table className="w-full text-[11px]">
                             <thead className="sticky top-0 bg-white dark:bg-neutral-900 z-10">
                               <tr className="border-b border-neutral-100 dark:border-neutral-800">
                                 <th className="text-left px-4 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Hora</th>
                                 <th className="text-left px-2 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">St.</th>
                                 <th className="text-left px-2 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Dur.</th>
+                                <th scope="col" className="px-2 py-2 text-right font-bold text-[10px] text-neutral-600 dark:text-neutral-400">Procesados</th>
+                                <th scope="col" className="px-2 py-2 text-right font-bold text-[10px] text-neutral-600 dark:text-neutral-400">Con error</th>
+                                <th scope="col" className="px-2 py-2 text-right font-bold text-[10px] text-neutral-600 dark:text-neutral-400">Pendientes</th>
                               </tr>
                             </thead>
                             <tbody>
-                              {jobHistory.slice(0, 20).map((r, i) => (
-                                <tr key={i} className="border-b border-neutral-50 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
-                                  <td className="px-4 py-2 font-mono text-neutral-600 dark:text-neutral-300 whitespace-nowrap">{r.run_datetime.slice(0, 16).replace('T', ' ')}</td>
+                              {jobHistory.map(r => (
+                                <tr key={r.instance_id} className="border-b border-neutral-50 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
+                                  <td className="px-4 py-2 font-mono text-neutral-600 dark:text-neutral-300 whitespace-nowrap">
+                                    {r.run_datetime.slice(0, 16).replace('T', ' ')}
+                                    {r.counts?.finished === false && <span className="block text-xs text-amber-700 dark:text-amber-300">Avance parcial</span>}
+                                  </td>
                                   <td className="px-2 py-2">
                                     {r.run_status === 1
                                       ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
@@ -2965,6 +2993,9 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                                     }
                                   </td>
                                   <td className="px-2 py-2 font-mono text-neutral-700 dark:text-neutral-300">{fmtDuration(r.duration_seconds)}</td>
+                                  <td className="px-2 py-2 text-right tabular-nums">{r.counts?.processed_count.toLocaleString('es-MX') ?? '—'}</td>
+                                  <td className="px-2 py-2 text-right tabular-nums">{r.counts?.error_count.toLocaleString('es-MX') ?? '—'}</td>
+                                  <td className="px-2 py-2 text-right tabular-nums">{r.counts?.pending_count.toLocaleString('es-MX') ?? '—'}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -3233,28 +3264,31 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
         }}
         onToast={onToast}
       />
+      {structureTimelineOp && !mapSeed && (
+        <StructureTimelineModal
+          stationOp={structureTimelineOp}
+          dbName={dbName}
+          minimized={structureTimelineMinimized}
+          onMinimizeChange={setStructureTimelineMinimized}
+          taskTray={taskTray}
+          onClose={() => { setStructureTimelineOp(null); setStructureTimelineMinimized(false); }}
+          onMapColumns={(seg) => setMapSeed({
+            op: structureTimelineOp, recordId: seg.sample_id, headers: seg.headers, recordCount: seg.record_count,
+          })}
+          onRunParse={onRunParse}
+        />
+      )}
       <AnimatePresence>
-        {structureTimelineOp && !mapSeed && (
-          <StructureTimelineModal
-            stationOp={structureTimelineOp}
-            dbName={dbName}
-            onClose={() => setStructureTimelineOp(null)}
-            onMapColumns={(seg) => setMapSeed({
-              op: structureTimelineOp, recordId: seg.sample_id, headers: seg.headers, recordCount: seg.record_count,
-            })}
-            onRunParse={onRunParse}
+        {recordPullWizardTarget && (
+          <IndividualRecordPullWizardModal
+            stationOp={recordPullWizardTarget.op}
+            stationId={recordPullWizardTarget.stationId}
+            onClose={() => setRecordPullWizardTarget(null)}
+            onSuccess={() => setRecordPullWizardTarget(null)}
+            onToast={onToast}
           />
         )}
       </AnimatePresence>
-      {recordPullWizardTarget && (
-        <IndividualRecordPullWizardModal
-          stationOp={recordPullWizardTarget.op}
-          stationId={recordPullWizardTarget.stationId}
-          onClose={() => setRecordPullWizardTarget(null)}
-          onSuccess={() => setRecordPullWizardTarget(null)}
-          onToast={onToast}
-        />
-      )}
       {mapSeed && (
         <FixErrorWizardModal
           open={true}
@@ -3726,17 +3760,24 @@ const _MONTH_ABBR = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug',
 function StructureTimelineModal({
   stationOp,
   dbName,
+  minimized,
+  onMinimizeChange,
+  taskTray,
   onClose,
   onMapColumns,
   onRunParse,
 }: {
   stationOp: string;
   dbName: string;
+  minimized: boolean;
+  onMinimizeChange: (m: boolean) => void;
+  taskTray: TaskTray;
   onClose: () => void;
   onMapColumns: (segment: StructureTimelineSegment) => void;
   onRunParse?: (stationOp: number, stationId: string, dateRange?: DrainDateRange) => void;
 }) {
   const opNum = parseInt(stationOp, 10);
+  const taskId = `structure-timeline-${stationOp}`;
 
   const segmentRange = (seg: StructureTimelineSegment): DrainDateRange => {
     const from = `${seg.first_year}-${String(seg.first_month).padStart(2, '0')}-01`;
@@ -3748,6 +3789,9 @@ function StructureTimelineModal({
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<StructureTimelineResponse | null>(null);
 
+  // El scan corre aunque el modal esté minimizado — el componente sigue montado,
+  // solo cambia lo que se renderiza (ver return). Reaparece solo al reabrir desde
+  // el indicador de TaskTray, mismo patrón que FixErrorWizardModal/DrainProgressModal.
   useEffect(() => {
     let cancelled = false;
     const op = parseInt(stationOp, 10);
@@ -3758,21 +3802,80 @@ function StructureTimelineModal({
     }
     setLoading(true);
     setError(null);
+    taskTray.start({
+      id: taskId,
+      kind: 'structure-timeline',
+      title: `Structure Timeline — OP ${stationOp}`,
+      status: 'running',
+      pct: 15,
+      detail: 'Scanning TA_BUFFER_TABLE…',
+    });
     ApiService.getStructureTimeline(op, dbName)
-      .then(res => { if (!cancelled) setData(res); })
-      .catch((e: unknown) => { if (!cancelled) setError((e as Error).message || 'Error analyzing structure'); })
+      .then(res => {
+        if (cancelled) return;
+        setData(res);
+        taskTray.upsert({
+          id: taskId,
+          kind: 'structure-timeline',
+          title: `Structure Timeline — OP ${stationOp}`,
+          status: 'done',
+          pct: 100,
+          detail: `${res.segments.length} structure${res.segments.length === 1 ? '' : 's'} found`,
+          onDismiss: () => { taskTray.remove(taskId); onMinimizeChange(false); },
+        });
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        const msg = (e as Error).message || 'Error analyzing structure';
+        setError(msg);
+        taskTray.upsert({
+          id: taskId,
+          kind: 'structure-timeline',
+          title: `Structure Timeline — OP ${stationOp}`,
+          status: 'error',
+          pct: 0,
+          detail: msg,
+          onDismiss: () => { taskTray.remove(taskId); onMinimizeChange(false); },
+        });
+      })
       .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [stationOp, dbName]);
+    return () => { cancelled = true; taskTray.remove(taskId); };
+  }, [stationOp, dbName]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Progreso simulado (el backend no reporta avance parcial de este scan) para que
+  // el círculo/tarjeta de TaskTray no se vea trabado en un número fijo mientras corre.
+  useEffect(() => {
+    if (!loading) return;
+    let pct = 15;
+    const interval = setInterval(() => {
+      pct = Math.min(90, pct + 5);
+      taskTray.upsert({
+        id: taskId,
+        kind: 'structure-timeline',
+        title: `Structure Timeline — OP ${stationOp}`,
+        status: 'running',
+        pct,
+        detail: 'Scanning TA_BUFFER_TABLE…',
+      });
+    }, 1500);
+    return () => clearInterval(interval);
+  }, [loading, stationOp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Reabre el modal al hacer click en su indicador de la bandeja.
+  useEffect(() => {
+    if (taskTray.expandedId === taskId) onMinimizeChange(false);
+  }, [taskTray.expandedId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
-      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
-    >
+    <AnimatePresence>
+      {!minimized && (
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+        onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 16 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -3792,9 +3895,18 @@ function StructureTimelineModal({
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0">
-            <X className="w-4 h-4 text-neutral-400" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={() => { onMinimizeChange(true); taskTray.minimize(taskId); }}
+              title="Minimize"
+              className="p-1.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+            >
+              <Minimize2 className="w-4 h-4 text-neutral-400" />
+            </button>
+            <button onClick={onClose} className="p-1.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer">
+              <X className="w-4 h-4 text-neutral-400" />
+            </button>
+          </div>
         </div>
 
         <div className="overflow-y-auto flex-1 min-h-0 px-6 py-5">
@@ -3802,6 +3914,7 @@ function StructureTimelineModal({
             <div className="flex flex-col items-center justify-center gap-2 py-16">
               <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
               <span className="text-xs text-neutral-400 font-semibold">Scanning full history — this may take a moment on large backlogs…</span>
+              <span className="text-[10px] text-neutral-300 dark:text-neutral-600">You can minimize this and keep working.</span>
             </div>
           ) : error ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
@@ -3881,7 +3994,9 @@ function StructureTimelineModal({
           )}
         </div>
       </motion.div>
-    </motion.div>
+      </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -4168,11 +4283,13 @@ export function FixErrorWizardModal({
   const [lookupSql, setLookupSql]             = useState('');
   const [lookupResultOpen, setLookupResultOpen] = useState(false);
 
+  const loadedAssemblyDbRef = useRef<string | null>(null);
   useEffect(() => {
-    if (open && assemblyList.length === 0) {
+    if (open && loadedAssemblyDbRef.current !== dbName) {
+      loadedAssemblyDbRef.current = dbName;
       ApiService.getAssemblies().then(setAssemblyList).catch(() => {});
     }
-  }, [open]);
+  }, [open, dbName]);
 
   const reloadAssemblyList = useCallback(() => {
     setLoadingAssemblyList(true);

@@ -992,7 +992,7 @@ export default function Dashboard({
                     const filled = Math.max(s.With_Error > 0 ? 1 : 0, Math.round((s.With_Error / maxErr) * TILES));
                     return (
                       <div
-                        key={s.StationOP}
+                        key={`${s.StationOP}_${s.StationID}`}
                         className="flex items-center gap-3 cursor-pointer group"
                         onClick={onViewBufferRecords}
                       >

@@ -47,6 +47,12 @@ BEGIN
 	DECLARE @processingTime DATETIME2(7);
 	--debug
 	DECLARE @perf TABLE (idX INT, ID INT, DurationMs INT);
+	DECLARE @RunId bigint = NULL;
+	DECLARE @Pending int;
+	DECLARE @ProcessedDelta int = 0;
+	DECLARE @ErrorDelta int = 0;
+	DECLARE @ParseError int;
+	DECLARE @NextProgressAt datetime2(7);
 	SET NOCOUNT ON;
 
 
@@ -58,6 +64,16 @@ BEGIN
 	WHERE PROCESSING_ERROR = 0 --AND PREPROCESSING = 1 --NV: commented out 3/7/2025
 	ORDER BY ID; --NV: Changed Timestamp to ID 3/7/2025
 
+	-- Flush about once per second to avoid a log write for every parsed record.
+	IF UPPER(APP_NAME()) LIKE N'SQLAGENT - TSQL JOBSTEP (JOB %'
+	   AND OBJECT_ID(N'dbo.NHC_SaveParseJobRun', N'P') IS NOT NULL
+	   AND @@TRANCOUNT = 0
+	BEGIN
+		SELECT @Pending = COUNT(*) FROM @buffer;
+		EXEC dbo.NHC_SaveParseJobRun @RunId OUTPUT, 0, 0, @Pending, 0;
+		SET @NextProgressAt = DATEADD(second, 1, SYSDATETIME());
+	END
+
 	-- debug: Snapshot for inspection
 	IF @ReturnDetails = 1 BEGIN
 	    SELECT idX, ID, [Timestamp], PLCID, StationOP, StationID, DataFunction FROM @buffer ORDER BY idX;
@@ -66,6 +82,7 @@ BEGIN
 	SET @idX = 1;
 	SET @processingTime = SYSDATETIME();
 
+	BEGIN TRY
 	WHILE EXISTS(SELECT * FROM @buffer WHERE idX=@idX) BEGIN
 
 		SELECT @ID=[ID], @TIMESTAMP=[Timestamp], @PLCID=[PLCID], @StationOP=[StationOP], @StationID=[StationID],
@@ -76,7 +93,23 @@ BEGIN
         DECLARE @iterStart DATETIME2(7) = SYSDATETIME();
 
 		EXEC _TA_PARSE_RESULT @ID, @TIMESTAMP, @PLCID, @StationOP, @StationID, @DataFunction,
-							  @Serial, @Status, @PLC_Status, @Model, @PN, @COUNTER, @DATA,@GUID;
+							  @Serial, @Status, @PLC_Status, @Model, @PN, @COUNTER, @DATA, @GUID,
+							  @Out_ParseError = @ParseError OUTPUT;
+
+		IF @RunId IS NOT NULL
+		BEGIN
+			SET @Pending -= 1;
+			SET @ProcessedDelta += 1;
+			IF @ParseError <> 0 SET @ErrorDelta += 1;
+
+			IF SYSDATETIME() >= @NextProgressAt
+			BEGIN
+				EXEC dbo.NHC_SaveParseJobRun @RunId OUTPUT, @ProcessedDelta, @ErrorDelta, @Pending, 0;
+				SET @ProcessedDelta = 0;
+				SET @ErrorDelta = 0;
+				SET @NextProgressAt = DATEADD(second, 1, SYSDATETIME());
+			END
+		END
 
 		  -- debug: measure duration and insert into perf table (place immediately AFTER the EXEC)
         DECLARE @iterDuration INT = DATEDIFF(MILLISECOND, @iterStart, SYSDATETIME());
@@ -86,6 +119,15 @@ BEGIN
 		SET @idX = @idX + 1;
 
 	END
+	END TRY
+	BEGIN CATCH
+		IF @RunId IS NOT NULL AND XACT_STATE() = 0
+			EXEC dbo.NHC_SaveParseJobRun @RunId OUTPUT, @ProcessedDelta, @ErrorDelta, @Pending, 0;
+		THROW;
+	END CATCH
+
+	IF @RunId IS NOT NULL
+		EXEC dbo.NHC_SaveParseJobRun @RunId OUTPUT, @ProcessedDelta, @ErrorDelta, @Pending, 1;
 	 -- debug: START ADD: output per-iteration timings and summary (place after the WHILE loop)
 	IF @ReturnDetails = 1 BEGIN
 	    SELECT p.idX, p.ID, p.DurationMs, b.[Timestamp], b.PLCID, b.StationID, b.DataFunction

@@ -16,6 +16,13 @@ _GLUED_TOKEN_RE = _re.compile(r'^([A-Za-z_](?:[A-Za-z0-9_\- ]*[A-Za-z0-9_\-])?)(
 
 def _repair_glued_tokens(raw: str) -> tuple[list[str], set[int]]:
     original = raw.split(',')
+    # A missing comma always drops the total token count from even (well-formed
+    # header,value pairs) to odd — if it's already even there's no comma to
+    # repair, and testing would false-positive on a legitimate header ending in
+    # a letter+digit with no space (e.g. "Pos_Robot_X P1", OP 1810), desyncing
+    # every pair after it. Same guard as trace_audit_router.py.
+    if len(original) % 2 == 0:
+        return [t.strip() for t in original], set()
     parts: list[str] = []
     repaired_idx: set[int] = set()
     for raw_token in original:

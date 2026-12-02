@@ -59,6 +59,63 @@ export interface DbConfig {
   availableDatabases: string;
 }
 
+export interface ServerCpuSample {
+  sampled_at: string;
+  host_percent: number;
+  sql_percent: number;
+}
+
+export interface ServerMemory {
+  total_kb: number;
+  available_kb: number;
+  sql_used_kb: number;
+  sql_memory_low: boolean;
+  grants_pending: number | null;
+}
+
+export interface DatabaseVolume {
+  mount: string;
+  total_bytes: number;
+  available_bytes: number;
+}
+
+export interface DatabaseIoFile {
+  file_id: number;
+  kind: 'data' | 'log';
+  reads: number;
+  read_stall_ms: number;
+  writes: number;
+  write_stall_ms: number;
+}
+
+export interface DatabaseRequest {
+  session_id: number;
+  request_id: number;
+  blocking_session_id: number;
+  command: string;
+  wait_type: string | null;
+  wait_ms: number;
+  elapsed_ms: number;
+  cpu_ms: number;
+}
+
+export interface ServerHealthSnapshot {
+  mode: 'sqlserver' | 'simulation';
+  sampled_at: string;
+  server: string | null;
+  database: string | null;
+  version: string | null;
+  log_reuse_wait: string | null;
+  performance_permission: string | null;
+  cpu: ServerCpuSample[] | null;
+  memory: ServerMemory | null;
+  data_space: { data_total_bytes: number | null; data_used_bytes: number | null } | null;
+  log_space: { total_bytes: number; used_bytes: number } | null;
+  volumes: DatabaseVolume[] | null;
+  io: { started_ticks: number; sampled_ticks: number; files: DatabaseIoFile[] } | null;
+  activity: { active_count: number; blocked_count: number; requests: DatabaseRequest[] } | null;
+}
+
 export interface ParseStep {
   status: 'OK' | 'FALLO' | 'OMITIDO' | 'PENDIENTE' | 'ERROR' | string;
   step_num: number;
@@ -820,10 +877,27 @@ export interface SchemaVariant {
 }
 
 export interface JobHistoryRecord {
+  instance_id: number;
   run_datetime: string;
   run_status: number;
   duration_seconds: number;
   message: string | null;
+  counts: ParseJobCounts | null;
+}
+
+export interface ParseJobCounts {
+  processed_count: number;
+  error_count: number;
+  pending_count: number;
+  finished: boolean;
+}
+
+export interface ParseJobProgress {
+  running: boolean;
+  job_enabled: boolean;
+  tracking_enabled: boolean;
+  latest_history_id: number | null;
+  counts: ParseJobCounts | null;
 }
 
 export interface JobStepHistoryRecord {

@@ -29,7 +29,29 @@ export const msalReady = msalInstance
     return { isRedirectReturn: false };
   });
 
+// Varias llamadas HTTP en paralelo (p. ej. Promise.all de refreshData) pueden quedarse
+// sin token al mismo tiempo. Sin esto, cada una dispara su propio acquireTokenRedirect
+// y, si ese redirect no llega a navegar (proxy corporativo, etc.), ninguna de las
+// llamadas en espera resuelve ni rechaza nunca — la UI queda colgada para siempre.
+let inFlightTokenRequest: Promise<string> | null = null;
+const ACQUIRE_TOKEN_TIMEOUT_MS = 20_000;
+
 export async function acquireAccessToken(): Promise<string> {
+  if (!inFlightTokenRequest) {
+    inFlightTokenRequest = acquireAccessTokenInternal().finally(() => {
+      inFlightTokenRequest = null;
+    });
+  }
+  const shared = inFlightTokenRequest;
+
+  const timeout = new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error('Tiempo de espera agotado renovando la sesión de Microsoft Entra ID. Recarga la página.')), ACQUIRE_TOKEN_TIMEOUT_MS);
+  });
+
+  return Promise.race([shared, timeout]);
+}
+
+async function acquireAccessTokenInternal(): Promise<string> {
   await msalReady;
   const account = msalInstance.getActiveAccount();
   if (!account) {

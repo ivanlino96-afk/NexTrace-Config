@@ -117,6 +117,26 @@ def get_recurso(use_case: RecursoUseCase = Depends(get_recurso_use_case)):
 
 ## Changelog
 
+### 2026-12-02 — Animación de dirección al abrir Login
+- **Archivos:** `frontend/src/presentation/views/IntroLoginView.tsx`, `frontend/public/eps_sbw_despiece.html`.
+- **Cambio:** Precarga el visor pausado y sincroniza el inicio del despiece con Get Started.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-02 — Transición de Get Started a Login
+- **Archivos:** `frontend/src/presentation/views/IntroLoginView.tsx`, `frontend/src/presentation/styles/index.css`.
+- **Cambio:** Coordina la entrada del formulario con la salida de la portada, conserva el tema y difiere la carga del visor 3D.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-01 — Avance e historial de Parse Results
+- **Archivos:** `backend/sql/parse_job_progress.sql`, `backend/scripts/install_parse_job_progress.py`, `backend/scripts/_sp_definition_legacy*.sql`, `backend/app/data/repositories/parse_job_repository.py`, `frontend/src/presentation/views/TraceAuditView.tsx` y capas de integración.
+- **Cambio:** Job Monitor muestra registros procesados, con error y pendientes del lote activo. SQL Server guarda el avance por ejecución.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-01 — Rendimiento del SQL Server conectado
+- **Archivos:** `frontend/src/presentation/views/SettingsView.tsx`, `frontend/src/presentation/views/ServerHealthView.tsx`, `frontend/src/presentation/viewmodels/useServerHealthViewModel.ts`, `backend/app/presentation/api/v1/endpoints.py`, `backend/app/data/repositories/server_health_repository.py` y capas de integración.
+- **Cambio:** Configuración muestra CPU, RAM, espacio, I/O y bloqueos mediante lecturas periódicas de la conexión activa.
+- **Impacto:** Visual / Funcional
+
 ### 2026-09-21 — KPI cards Monitor con tendencia real + cache backend
 - **Archivos:** `backend/app/data/database.py`, `domain/repositories.py`, `data/repositories/sql_repositories.py`, `usecases/hierarchy_usecases.py`, `presentation/schemas/hierarchy_schemas.py`, `presentation/api/v1/endpoints.py`; `frontend/src/domain/entities/index.ts`, `data/datasources/api.ts`, `domain/repositories/index.ts`, `data/repositories/index.ts`, `domain/usecases/index.ts`, `di.ts`, `presentation/viewmodels/useDashboardKpiViewModel.ts` (nuevo), `presentation/components/KpiCard.tsx` (nuevo), `presentation/views/DashboardView.tsx`
 - **Cambio:** Nuevo endpoint `POST /dashboard/kpi-snapshot` con cache JSON persistido (`dashboard_kpi_cache_<db>.json`, mismo patrón que `audit_cache_*`) para comparar snapshot actual vs anterior. Las 4 KPI cards del Monitor ahora usan componente compartido `KpiCard` con badge de tendencia (verde/rojo, única excepción de color autorizada fuera del style guide) + delta real. Fix bundled: agregados `activePctAll`/`mappedMachinesPctAll` sin filtrar (antes usaban `filteredOperations`, corrompía cache con cada tecla del buscador).
@@ -267,3 +287,8 @@ def get_recurso(use_case: RecursoUseCase = Depends(get_recurso_use_case)):
 - **Archivos:** `backend/app/core/config.py`, `backend/app/data/llm/anthropic_client.py`, `backend/app/usecases/mapping_agent_usecases.py` (nuevo), `backend/app/presentation/api/v1/trace_audit_router.py`, `backend/app/main.py`, `backend/.gitignore`
 - **Cambio:** Nuevo job en proceso (`mapping_scan_loop`, mismo patrón que `index_health_loop`) que corre una vez por día a hora configurable (`MAPPING_SCAN_HOUR`) escaneando las DBs listadas en `mapping_scan_targets.json`: detecta headers sin mapear por operación (reusa la lógica de `structure-timeline`, restringida a los últimos 90 días), clasifica cada uno vía Anthropic (`classify_mapping_header`, Numeric/X/Y automático; Component/Lote solo como candidato sugerido, nunca auto-asignado) y guarda el resultado en `mapping_proposals_<db>.json` — sin tocar `TA_LINE_OPERATION_MAP`. Dos endpoints de solo lectura/descarte: `GET /trace-audit/mapping-proposals`, `POST /trace-audit/mapping-proposals/dismiss` (un header descartado no vuelve a proponerse). Merge incremental entre corridas (no reclasifica lo ya resuelto), lock contra condición de carrera con los endpoints, y se salta la corrida completa si no hay `ANTHROPIC_API_KEY`. Pantalla de revisión y flujo de aprobación quedan para un plan aparte.
 - **Impacto:** Funcional / Arquitectónico
+
+### 2026-12-02 — Fix: Data Structure Timeline mostraba valores numéricos como headers sin mapear (OP 1810)
+- **Archivos:** `backend/app/presentation/api/v1/trace_audit_router.py`, `backend/app/core/variant_parse_worker.py`, `frontend/src/domain/dataStringParser.ts`
+- **Cambio:** `_GLUED_TOKEN_RE`/`GLUED_TOKEN_RE` partía headers reales tipo `Pos_Robot_X P1` (letra+dígito sin espacio, puntos de robot P1-P4) como si fueran header+valor pegados, aunque el DATA ya viniera bien separado por comas — el guard existente solo evitaba probar la regex en posición de VALOR, no verificaba que realmente faltara una coma. Agregado guard de paridad total: una coma faltante siempre vuelve impar el conteo de tokens, así que si ya es par no hay nada que reparar y se omite la regex.
+- **Impacto:** Funcional

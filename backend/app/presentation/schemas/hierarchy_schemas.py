@@ -1,5 +1,20 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, RootModel, field_validator
 from typing import List, Optional
+
+from ...domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry
+
+
+class ServerHealthResponse(RootModel[ServerHealth]):
+    pass
+
+
+class ParseJobProgressResponse(RootModel[ParseJobProgress]):
+    pass
+
+
+class ParseJobHistoryResponse(RootModel[ParseJobHistoryEntry]):
+    pass
+
 
 class CellCreate(BaseModel):
     name: str = Field(..., max_length=100, description="Nombre de la celda de producción")

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Query, status, Depends
+from fastapi import APIRouter, HTTPException, Query, status, Depends, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Optional, List
@@ -15,10 +15,12 @@ from multiprocessing import Manager
 
 from ....data.database import db_manager, get_db_session
 from ....data.repositories.sql_repositories import TraceRepositoryImpl, MappingAuditRepositoryImpl
-from ....usecases.hierarchy_usecases import TraceAuditUseCase, MappingAuditUseCase
+from ....data.repositories.parse_job_repository import ParseJobRepository
+from ....usecases.hierarchy_usecases import TraceAuditUseCase, MappingAuditUseCase, ParseJobUseCase
 from ....presentation.schemas.hierarchy_schemas import (
     TraceBufferRecord, SerialFlowNode, SerialFlowEdge, SerialFlowResponse,
     MappingAuditUpdateRequest, MappingAuditStateResponse,
+    ParseJobProgressResponse, ParseJobHistoryResponse,
 )
 from sqlalchemy.orm import Session
 from sqlalchemy import text
@@ -31,6 +33,10 @@ router = APIRouter()
 def get_trace_audit_usecase(session: Session = Depends(get_db_session)) -> TraceAuditUseCase:
     repo = TraceRepositoryImpl(session)
     return TraceAuditUseCase(repo)
+
+
+def get_parse_job_usecase(session: Session = Depends(get_db_session)) -> ParseJobUseCase:
+    return ParseJobUseCase(ParseJobRepository(session))
 
 
 # ── GET /buffer-records ────────────────────────────────────────────────────────
@@ -590,6 +596,13 @@ def _repair_glued_tokens(raw: str) -> tuple[list[str], set[int]]:
     (in `parts`) that came from a split token.
     """
     original = raw.split(',')
+    # A missing comma always drops the total token count from even (well-formed
+    # header,value pairs) to odd — so when it's already even there's no comma to
+    # repair. Skipping in that case avoids a false positive on a legitimate header
+    # that ends in a letter+digit with no space (e.g. "Pos_Robot_X P1", OP 1810),
+    # which would otherwise get misread as glued and desync every pair after it.
+    if len(original) % 2 == 0:
+        return [t.strip() for t in original], set()
     parts: list[str] = []
     repaired_idx: set[int] = set()
     for raw_token in original:
@@ -1936,39 +1949,33 @@ def check_job_exists(db_name: str = Query(None)):
 
 # ── GET /job-history ──────────────────────────────────────────────────────────
 
-@router.get("/job-history")
-def get_job_history(top: int = Query(200, ge=1, le=1000), db_name: str = Query(None)):
+@router.get("/parse-job-progress", response_model=ParseJobProgressResponse)
+def get_parse_job_progress(
+    response: Response,
+    db_name: str = Query(..., min_length=1, max_length=128),
+    use_case: ParseJobUseCase = Depends(get_parse_job_usecase),
+):
     _sim_check()
     try:
-        job_prefix = db_name.replace('_', ' ') if db_name else 'NexTrace CD6'
-        job_name = f"{job_prefix} - Parse Results"
-        conn = _get_pyodbc_conn()
-        cur = conn.cursor()
-        cur.execute("""
-            SELECT TOP (?)
-                DATEADD(s,
-                    (h.run_time / 10000) * 3600 +
-                    ((h.run_time % 10000) / 100) * 60 +
-                    (h.run_time % 100),
-                    CAST(CAST(h.run_date AS varchar(8)) AS datetime)
-                ) AS run_datetime,
-                h.run_status,
-                (h.run_duration / 10000) * 3600 +
-                ((h.run_duration % 10000) / 100) * 60 +
-                (h.run_duration % 100) AS duration_seconds,
-                h.message
-            FROM msdb.dbo.sysjobhistory h
-            JOIN msdb.dbo.sysjobs j ON j.job_id = h.job_id
-            WHERE j.name = ?
-              AND h.step_id = 0
-            ORDER BY h.run_date DESC, h.run_time DESC
-        """, top, job_name)
-        rows = _rows_to_dicts(cur)
-        conn.close()
-        for r in rows:
-            if r.get('run_datetime'):
-                r['run_datetime'] = str(r['run_datetime'])
-        return rows
+        response.headers["Cache-Control"] = "no-store"
+        return use_case.get_progress(db_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except Exception as exc:
+        handle_exception(exc)
+
+
+@router.get("/job-history", response_model=list[ParseJobHistoryResponse])
+def get_job_history(
+    response: Response,
+    top: int = Query(200, ge=1, le=1000),
+    db_name: str = Query("NexTrace_CD6", max_length=128),
+    use_case: ParseJobUseCase = Depends(get_parse_job_usecase),
+):
+    _sim_check()
+    try:
+        response.headers["Cache-Control"] = "no-store"
+        return use_case.get_history(db_name, top)
     except Exception as e:
         handle_exception(e)
 

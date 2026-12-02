@@ -1,20 +1,12 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { ArrowRight, Layers, MapPin, Wrench, Database, Sun, Moon } from 'lucide-react';
 import { BrowserAuthError } from '@azure/msal-browser';
 import LoginCard from '../components/LoginCard';
 import { useAuth } from '../context/AuthContext';
 
-const INTRO_DOTS = Array.from({ length: 1320 }, (_, i) => ({
-  id: i,
-  x: Math.random() * 100,
-  size: 1.5 + Math.random() * 2,
-  duration: 22 + Math.random() * 38,
-  delay: -(Math.random() * 48),
-  isAccent: Math.random() < 0.28,
-  colorDuration: 3.5 + Math.random() * 4.5,
-  colorDelay: -(Math.random() * 7),
-}));
+const HANDOFF_EASE = [0.22, 1, 0.36, 1] as const;
+const HANDOFF_DURATION = 0.46;
 
 function WorkflowMiniAnim({ animKey }: { animKey: number }) {
   return (
@@ -49,41 +41,57 @@ interface Props {
 
 export default function IntroLoginView({ onLogin }: Props) {
   // ── theme support — intro/login screens always default to light mode, independent of the app's global theme ──
-  const [introLight, setIntroLight] = useState(true);
-  const themeRef = useRef(introLight);
+  const [isLight, setIsLight] = useState(true);
+  const [phase, setPhase] = useState<'intro' | 'login'>('intro');
+  const [loginEntered, setLoginEntered] = useState(false);
+  const reducesMotion = Boolean(useReducedMotion());
+  const isIntro = phase === 'intro';
+  const handoff = { duration: reducesMotion ? 0 : HANDOFF_DURATION, ease: HANDOFF_EASE };
+  const introExit = { duration: reducesMotion ? 0 : 0.24, ease: HANDOFF_EASE };
+  const loginReady = loginEntered || reducesMotion;
+  const loginDockRef = useRef<HTMLDivElement>(null);
+  const steeringFrameRef = useRef<HTMLIFrameElement>(null);
+  const steeringRequestedRef = useRef(false);
+  const themeRef = useRef(isLight);
 
   useEffect(() => {
-    themeRef.current = introLight;
-  }, [introLight]);
+    themeRef.current = isLight;
+  }, [isLight]);
 
   // Apply dark class only while on this screen; remove it on unmount (main app is always light)
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.toggle('dark', !introLight);
+    root.classList.toggle('dark', !isLight);
     return () => { root.classList.remove('dark'); };
-  }, [introLight]);
+  }, [isLight]);
 
-  // ── phase ──
-  const [phase, setPhase] = useState<'intro' | 'login'>('intro');
+  useEffect(() => {
+    if (!isIntro && loginReady && document.activeElement === document.body) {
+      loginDockRef.current?.focus({ preventScroll: true });
+    }
+  }, [isIntro, loginReady]);
 
   // ── brand title measurement (transform-only animation) ──
   const brandRef = useRef<HTMLDivElement>(null);
   const [brandCenter, setBrandCenter] = useState({ x: 0, y: 0 });
 
   useLayoutEffect(() => {
-    if (!brandRef.current) return;
-    const { width, height } = brandRef.current.getBoundingClientRect();
-    setBrandCenter({
-      x: Math.round((window.innerWidth  - width)  / 2),
-      y: Math.round((window.innerHeight - height) / 2),
-    });
-  }, []);
+    const brand = brandRef.current;
+    if (!isIntro || !brand) return;
 
-  // ── cursor glow ──
-  const glowRef  = useRef<HTMLDivElement>(null);
-  const mousePos = useRef({ x: -400, y: -400 });
-  const glowPos  = useRef({ x: -400, y: -400 });
-  const rafRef   = useRef<number>(0);
+    const centerBrand = () => setBrandCenter({
+      x: Math.round((window.innerWidth - brand.offsetWidth) / 2),
+      y: Math.round((window.innerHeight - brand.offsetHeight) / 2),
+    });
+    const observer = new ResizeObserver(centerBrand);
+    observer.observe(brand);
+    window.addEventListener('resize', centerBrand);
+    centerBrand();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', centerBrand);
+    };
+  }, [isIntro]);
 
   // ── canvas interactive animation (Google Antigravity-style) ──
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -92,7 +100,7 @@ export default function IntroLoginView({ onLogin }: Props) {
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!isIntro || reducesMotion || !canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -387,25 +395,10 @@ export default function IntroLoginView({ onLogin }: Props) {
       window.removeEventListener('mousemove', handleMouseMove);
       cancelAnimationFrame(animationFrameId);
     };
-  }, []);
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => { mousePos.current = { x: e.clientX, y: e.clientY }; };
-    window.addEventListener('mousemove', onMove);
-    const tick = () => {
-      const gp = glowPos.current, mp = mousePos.current;
-      gp.x += (mp.x - gp.x) * 0.1;
-      gp.y += (mp.y - gp.y) * 0.1;
-      if (glowRef.current) glowRef.current.style.transform = `translate(${gp.x - 120}px, ${gp.y - 120}px)`;
-      rafRef.current = requestAnimationFrame(tick);
-    };
-    rafRef.current = requestAnimationFrame(tick);
-    return () => { window.removeEventListener('mousemove', onMove); cancelAnimationFrame(rafRef.current); };
-  }, []);
+  }, [isIntro, reducesMotion]);
 
   // ── assembly animation (3D viewer remount key) ──
   const [animKey, setAnimKey] = useState(0);
-  const [loginLight, setLoginLight] = useState(true);
 
   const replay = () => {
     setMsg('');
@@ -437,80 +430,68 @@ export default function IntroLoginView({ onLogin }: Props) {
   };
 
   const loginClass = [
-    'nhc-eps-login', 'anim',
+    'nhc-eps-login',
     isExiting ? 'exiting' : '',
-    loginLight ? 'light' : '',
+    isLight ? 'light' : '',
   ].filter(Boolean).join(' ');
 
-  // ── "Get Started" ──
-  const handleStart = () => setPhase('login');
+  const startSteering = () => {
+    steeringFrameRef.current?.contentWindow?.postMessage('nextrace:play-steering', window.location.origin);
+  };
+
+  const handleStart = () => {
+    steeringRequestedRef.current = true;
+    setPhase('login');
+    startSteering();
+  };
 
   return (
-    <div
-      className={`nhc-intro${isExiting ? ' exiting' : ''} ${!introLight && phase !== 'login' ? 'dark' : ''}`}
-      style={{ backgroundColor: phase === 'login' ? (loginLight ? '#ffffff' : '#17191d') : (introLight ? '#ffffff' : '#000000') }}
+    <motion.div
+      className={`nhc-intro${isExiting ? ' exiting' : ''}${isLight ? '' : ' dark'}`}
+      initial={false}
+      animate={{ backgroundColor: isLight ? '#ffffff' : isIntro ? '#000000' : '#17191d' }}
+      transition={handoff}
     >
-
-      {/* Theme Toggler Button in Top Right */}
-      {phase === 'intro' && (
-        <button
-          onClick={() => setIntroLight(v => !v)}
-          className="fixed top-8 right-8 z-50 p-3 rounded-full border transition-all active:scale-95 cursor-pointer shadow-xs"
-          style={{
-            background: introLight ? '#ffffff' : '#111827',
-            borderColor: introLight ? '#e2e8f0' : '#334155',
-            color: introLight ? '#64748b' : '#f59e0b'
-          }}
-          title={introLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
-        >
-          {introLight ? <Moon size={16} /> : <Sun size={16} />}
-        </button>
-      )}
-
-      {/* Login background toggle (dark / white grid) */}
-      {phase === 'login' && (
-        <button
-          onClick={() => setLoginLight(v => !v)}
-          className="fixed top-8 right-8 z-50 p-3 rounded-full border transition-all active:scale-95 cursor-pointer shadow-xs"
-          style={{
-            background: loginLight ? '#ffffff' : '#111827',
-            borderColor: loginLight ? '#e2e8f0' : '#334155',
-            color: loginLight ? '#64748b' : '#f59e0b'
-          }}
-          title={loginLight ? 'Dark background' : 'Light background'}
-        >
-          {loginLight ? <Moon size={16} /> : <Sun size={16} />}
-        </button>
-      )}
-
-      {/* Interactive Google Antigravity-style Particle Field */}
-      <motion.div
-        className="absolute inset-0 pointer-events-none overflow-hidden z-0"
-        aria-hidden="true"
-        animate={{ opacity: phase === 'login' ? 0 : 1 }}
-        transition={{ duration: 0.7, delay: phase === 'login' ? 0.15 : 0 }}
+      <button
+        type="button"
+        onClick={() => setIsLight(v => !v)}
+        className="fixed top-8 right-8 z-50 p-3 rounded-full border transition-colors active:scale-95 cursor-pointer shadow-xs"
+        style={{
+          background: isLight ? '#ffffff' : '#111827',
+          borderColor: isLight ? '#e2e8f0' : '#334155',
+          color: isLight ? '#64748b' : '#f59e0b'
+        }}
+        aria-label={isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
       >
-        <canvas
-          ref={canvasRef}
-          className="absolute inset-0 w-full h-full"
-        />
-      </motion.div>
+        {isLight ? <Moon size={16} /> : <Sun size={16} />}
+      </button>
 
-
-
+      <AnimatePresence>
+        {isIntro && !reducesMotion && (
+          <motion.div
+            key="intro-particles"
+            className="absolute inset-0 pointer-events-none overflow-hidden z-0"
+            aria-hidden="true"
+            exit={{ opacity: 0 }}
+            transition={handoff}
+          >
+            <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
+          </motion.div>
+        )}
+      </AnimatePresence>
       {/* ── TITLE — GPU-only animation: only x / y / scale ── */}
       <motion.div
         ref={brandRef}
         style={{ position: 'fixed', top: 0, left: 0, zIndex: 10, transformOrigin: 'top left' }}
         animate={{
-          x: phase === 'intro' ? brandCenter.x : 36,
-          y: phase === 'intro' ? brandCenter.y : 76,
-          scale: phase === 'intro' ? 1 : 0.38,
+          x: isIntro ? brandCenter.x : 36,
+          y: isIntro ? brandCenter.y : 76,
+          scale: isIntro ? 1 : 0.38,
           opacity: 1,
         }}
-        initial={{ x: 0, y: 0, scale: 1, opacity: 0 }}
-        transition={phase === 'login'
-          ? { type: 'spring', stiffness: 220, damping: 30, mass: 0.8 }
+        initial={reducesMotion ? false : { opacity: 0 }}
+        transition={!isIntro
+          ? handoff
           : {
               x: { duration: 0 },
               y: { duration: 0 },
@@ -523,14 +504,14 @@ export default function IntroLoginView({ onLogin }: Props) {
           className="intro-badge"
           style={{
             marginBottom: 16,
-            background: !introLight && phase !== 'login' ? '#111827' : '#ffffff',
-            borderColor: !introLight && phase !== 'login' ? '#334155' : '#e2e8f0',
-            color: !introLight && phase !== 'login' ? '#e2e8f0' : '#374151'
+            background: isLight ? '#ffffff' : '#111827',
+            borderColor: isLight ? '#e2e8f0' : '#334155',
+            color: isLight ? '#374151' : '#e2e8f0'
           }}
         >
           Manufacturing Platform · v2.0
         </div>
-        <h1 className="intro-title-main" style={{ color: !introLight && phase !== 'login' ? '#ffffff' : '#111827' }}>
+        <h1 className="intro-title-main" style={{ color: isLight ? '#111827' : '#ffffff' }}>
           NexTrace
         </h1>
         <p className="intro-title-sub" style={{ color: '#B5B5B5' }}>
@@ -540,25 +521,25 @@ export default function IntroLoginView({ onLogin }: Props) {
 
       {/* ── INTRO: description + button ── */}
       <AnimatePresence>
-        {phase === 'intro' && (
+        {isIntro && (
           <motion.div
             key="intro-cta"
             style={{ position: 'fixed', zIndex: 10, textAlign: 'center', top: '50%', left: '50%', x: '-50%' }}
-            initial={{ opacity: 0, y: 30 }}
+            initial={reducesMotion ? false : { opacity: 0, y: 30 }}
             animate={{ opacity: 1, y: 100 }}
-            exit={{ opacity: 0, y: 80, transition: { duration: 0.25 } }}
+            exit={{ opacity: 0, y: 92, transition: introExit }}
             transition={{ duration: 0.8, ease: [0.2, 0.85, 0.25, 1], delay: 0.2 }}
           >
-            <p className="intro-desc" style={{ color: introLight ? '#6b7280' : '#94a3b8', marginBottom: 40 }}>
+            <p className="intro-desc" style={{ color: isLight ? '#6b7280' : '#94a3b8', marginBottom: 40 }}>
               Genealogy and hierarchy management for NexTrace
             </p>
             <button
               className="intro-btn"
               onClick={handleStart}
               style={{
-                background: introLight ? '#111827' : '#ffffff',
-                color: introLight ? '#ffffff' : '#000000',
-                boxShadow: introLight ? '0 4px 20px -2px rgba(17,24,39,0.28)' : '0 4px 20px -2px rgba(255,255,255,0.1)'
+                background: isLight ? '#111827' : '#ffffff',
+                color: isLight ? '#ffffff' : '#000000',
+                boxShadow: isLight ? '0 4px 20px -2px rgba(17,24,39,0.28)' : '0 4px 20px -2px rgba(255,255,255,0.1)'
               }}
             >
               Get started <ArrowRight size={15} />
@@ -569,99 +550,85 @@ export default function IntroLoginView({ onLogin }: Props) {
 
       {/* ── Nexteer brand logo — bottom center, intro phase only ── */}
       <AnimatePresence>
-        {phase === 'intro' && (
+        {isIntro && (
           <motion.img
             key="intro-logo"
             src="/logo.png"
             alt="Nexteer Automotive"
             className="intro-brand-logo"
-            initial={{ opacity: 0 }}
+            initial={reducesMotion ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0, transition: { duration: 0.25 } }}
+            exit={{ opacity: 0, transition: introExit }}
             transition={{ duration: 0.8, delay: 0.5 }}
           />
         )}
       </AnimatePresence>
 
-      {/* ── LOGIN phase ── */}
-      <AnimatePresence>
-        {phase === 'login' && (
-          <motion.div
-            key="login-shell"
-            className={loginClass}
-            style={{ position: 'fixed', inset: 0, background: 'transparent', color: loginLight ? '#14181f' : '#e6e7e3', zIndex: 5 }}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.3 }}
-          >
-            {/* grid blueprint background */}
-            <div className="eps-grid" />
+      <motion.div
+        className={loginClass}
+        inert={isIntro}
+        aria-hidden={isIntro}
+        style={{ position: 'fixed', inset: 0, background: 'transparent', color: isLight ? '#14181f' : '#e6e7e3', zIndex: 5 }}
+        initial={false}
+        animate={{ opacity: isIntro ? 0 : 1 }}
+        transition={handoff}
+      >
+        <div className="eps-grid" />
+        <span className="eps-corner tl" /><span className="eps-corner tr" />
+        <span className="eps-corner bl" /><span className="eps-corner br" />
 
-            {/* corner decorations */}
-            <span className="eps-corner tl" /><span className="eps-corner tr" />
-            <span className="eps-corner bl" /><span className="eps-corner br" />
+        <div className="eps-stage">
+          <header style={{ visibility: 'hidden', padding: '30px 40px 0' }}>
+            <div className="eps-title">NexTrace Hierarchy Configurator</div>
+            <div className="eps-ref">Ref NHC-2.0<br />Assembly view</div>
+          </header>
 
-            <div className="eps-stage">
-              {/* header row — hidden; title is handled by the floating motion.div above */}
-              <header style={{ visibility: 'hidden', padding: '30px 40px 0' }}>
-                <div className="eps-title">NexTrace Hierarchy Configurator</div>
-                <div className="eps-ref">Ref NHC-2.0<br />Assembly view</div>
-              </header>
-
-              {/* body */}
-              <div className="eps-body">
-
-                {/* LEFT — form */}
-                <div className="eps-left">
-                  <div className="eps-glow" aria-hidden="true" />
-                  <div className="relative z-[1] flex flex-col items-center w-full">
-                  <motion.div
-                    className="eps-dock"
-                    initial={{ opacity: 0, y: 40 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.5, delay: 0.2, ease: [0.2, 0.85, 0.25, 1] }}
-                  >
-                    <WorkflowMiniAnim animKey={animKey} />
-
-                    <LoginCard
-                      onSignIn={handleMicrosoftSignIn}
-                      isSigningIn={isSigningIn}
-                      error={msg}
-                    />
-                  </motion.div>
-                  </div>
-                </div>
-
-                {/* RIGHT — EPS assembly */}
+          <div className="eps-body">
+            <div className="eps-left">
+              <div className="eps-glow" aria-hidden="true" />
+              <div className="relative z-[1] flex flex-col items-center w-full">
                 <motion.div
-                  className="eps-right"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.6, delay: 0.45 }}
+                  ref={loginDockRef}
+                  tabIndex={-1}
+                  inert={!loginReady}
+                  className="eps-dock"
+                  initial={false}
+                  animate={{ y: isIntro && !reducesMotion ? 16 : 0 }}
+                  onAnimationComplete={() => { if (!isIntro) setLoginEntered(true); }}
+                  transition={handoff}
                 >
-                  <div className="eps-rigwrap eps-rig-frame-wrap">
-                    <iframe
-                      key={animKey}
-                      src="/eps_sbw_despiece.html"
-                      title="Steer-by-wire steering rack — 3D assembly and disassembly"
-                      className="eps-rig-frame"
-                    />
-                  </div>
+                  {!isIntro && !reducesMotion && <WorkflowMiniAnim animKey={animKey} />}
+
+                  <LoginCard
+                    onSignIn={handleMicrosoftSignIn}
+                    isSigningIn={isSigningIn}
+                    error={msg}
+                  />
                 </motion.div>
-
               </div>
-
-              {/* footer */}
-              <footer>
-                <span>Assembly sequence</span>
-                <button className="eps-replay" onClick={replay}>Replay</button>
-              </footer>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
+            {/* Keep the loaded iframe in place so the first animation frame can overlap the login transition. */}
+            <div className="eps-right">
+              <div className="eps-rigwrap eps-rig-frame-wrap">
+                <iframe
+                  key={animKey}
+                  ref={steeringFrameRef}
+                  src="/eps_sbw_despiece.html?autoplay=0"
+                  title="Steer-by-wire steering rack — 3D assembly and disassembly"
+                  className="eps-rig-frame"
+                  onLoad={() => { if (steeringRequestedRef.current) startSteering(); }}
+                />
+              </div>
+            </div>
+          </div>
 
-    </div>
+          <footer>
+            <span>Assembly sequence</span>
+            <button className="eps-replay" onClick={replay}>Replay</button>
+          </footer>
+        </div>
+      </motion.div>
+    </motion.div>
   );
 }

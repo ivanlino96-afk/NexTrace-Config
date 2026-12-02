@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from typing import Optional, List
+from datetime import datetime
+from typing import Literal, Optional, List
 
 @dataclass
 class LineCell:
@@ -51,6 +52,122 @@ class DbConfig:
     status: str
     is_simulation: bool = True
     available_databases: str = "NexTrace_CD6"
+
+@dataclass
+class ServerCpuSample:
+    sampled_at: datetime
+    host_percent: int
+    sql_percent: int
+
+
+@dataclass
+class ServerMemory:
+    total_kb: int
+    available_kb: int
+    sql_used_kb: int
+    sql_memory_low: bool
+    grants_pending: int | None
+
+
+@dataclass
+class DatabaseFileSpace:
+    data_total_bytes: int | None
+    data_used_bytes: int | None
+
+
+@dataclass
+class DatabaseLogSpace:
+    total_bytes: int
+    used_bytes: int
+
+
+@dataclass
+class DatabaseVolume:
+    mount: str
+    total_bytes: int
+    available_bytes: int
+
+
+@dataclass
+class DatabaseIoFile:
+    file_id: int
+    kind: Literal["data", "log"]
+    reads: int
+    read_stall_ms: int
+    writes: int
+    write_stall_ms: int
+
+
+@dataclass
+class DatabaseIoSample:
+    started_ticks: int
+    sampled_ticks: int
+    files: list[DatabaseIoFile]
+
+
+@dataclass
+class DatabaseRequest:
+    session_id: int
+    request_id: int
+    blocking_session_id: int
+    command: str
+    wait_type: str | None
+    wait_ms: int
+    elapsed_ms: int
+    cpu_ms: int
+
+
+@dataclass
+class DatabaseActivity:
+    active_count: int
+    blocked_count: int
+    requests: list[DatabaseRequest]
+
+
+@dataclass
+class ServerHealth:
+    mode: Literal["sqlserver", "simulation"]
+    sampled_at: datetime
+    server: str | None = None
+    database: str | None = None
+    version: str | None = None
+    log_reuse_wait: str | None = None
+    performance_permission: str | None = None
+    cpu: list[ServerCpuSample] | None = None
+    memory: ServerMemory | None = None
+    data_space: DatabaseFileSpace | None = None
+    log_space: DatabaseLogSpace | None = None
+    volumes: list[DatabaseVolume] | None = None
+    io: DatabaseIoSample | None = None
+    activity: DatabaseActivity | None = None
+
+
+@dataclass
+class ParseJobCounts:
+    processed_count: int
+    error_count: int
+    pending_count: int
+    finished: bool
+
+
+@dataclass
+class ParseJobProgress:
+    running: bool
+    job_enabled: bool
+    tracking_enabled: bool
+    latest_history_id: int | None
+    counts: ParseJobCounts | None
+
+
+@dataclass
+class ParseJobHistoryEntry:
+    instance_id: int
+    run_datetime: datetime
+    run_status: int
+    duration_seconds: int
+    message: str | None
+    counts: ParseJobCounts | None
+
 
 @dataclass
 class GroupComponent:

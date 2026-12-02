@@ -6,6 +6,8 @@ import {
   LineGroup,
   LineOperation,
   DbConfig,
+  ServerHealthSnapshot,
+  ParseJobProgress,
   DashboardMetrics,
   DashboardKpiMetrics,
   DashboardKpiSnapshotDiff,
@@ -99,6 +101,10 @@ export class DbConfigRepositoryImpl implements IDbConfigRepository {
     return ApiService.getDbConfig();
   }
 
+  getServerHealth(signal: AbortSignal): Promise<ServerHealthSnapshot> {
+    return ApiService.getServerHealth(signal);
+  }
+
   async saveConfig(config: DbConfig): Promise<void> {
     return ApiService.saveDbConfig(config);
   }
@@ -115,6 +121,10 @@ export class DbConfigRepositoryImpl implements IDbConfigRepository {
 }
 
 export class TraceAuditRepositoryImpl implements ITraceAuditRepository {
+  getParseJobProgress(dbName: string, signal: AbortSignal): Promise<ParseJobProgress> {
+    return ApiService.getParseJobProgress(dbName, signal);
+  }
+
   async getStationsByError(): Promise<TraceBufferByStation[]> {
     return ApiService.getTraceBufferByStation();
   }

@@ -181,6 +181,7 @@ const clamp = (v,a,b)=>Math.min(b,Math.max(a,v));
 const smooth = (a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
 const V3 = (x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const waitsForLogin = window.parent !== window && new URLSearchParams(location.search).get('autoplay') === '0';
 
 // ---------- renderer / scene ----------
 const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true, powerPreference:'high-performance'});
@@ -686,16 +687,16 @@ chip('#mParts', on=>$('#parts').classList.toggle('on', on));
 $('#partsX').addEventListener('click', ()=>{ $('#parts').classList.remove('on'); $('#mParts').setAttribute('aria-pressed','false'); });
 $('#infoX').addEventListener('click', ()=>select(null));
 $('#mRotate').setAttribute('aria-pressed', S.autoRotate);
-if (!reduceMotion){ S.loop = true; $('#bLoop').setAttribute('aria-pressed','true'); $('#bLoop').classList.add('pri'); play(1); }
 addEventListener('keydown', e=>{ if (e.target.tagName==='INPUT') return; if (e.key===' '){ e.preventDefault(); S.playing=!S.playing; } if (e.key==='Escape') select(null); });
 
 // ---------- resize + loop ----------
 let W=1, H=1;
 function resize(){ const r = stage.getBoundingClientRect(); W = Math.max(1,r.width|0); H = Math.max(1,r.height|0); renderer.setSize(W,H,false); camera.aspect = W/H; camera.updateProjectionMatrix(); svg.setAttribute('viewBox',`0 0 ${W} ${H}`); }
 new ResizeObserver(resize).observe(stage); resize();
-let last = performance.now(), first = true;
+let last = performance.now(), first = true, started = false;
 function frame(now){
-  requestAnimationFrame(frame); const dt = Math.min(0.05, (now-last)/1000); last = now;
+  if (started) requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now-last)/1000); last = now;
   if (S.playing){ if (S.hold>0){ S.hold -= dt; } else { S.t = clamp(S.t + S.dir*S.speed*dt/DUR, 0, 1);
       if (S.t<=0 || S.t>=1){ if (S.loop){ S.hold = 1.4; S.dir = -S.dir; } else S.playing = false; } } }
   updateParts(); root.updateMatrixWorld(true); fitBox.setFromObject(root); updateCamera(dt); root.updateMatrixWorld(true);
@@ -707,7 +708,30 @@ function frame(now){
   renderer.render(scene, camera);
   if (first){ first=false; loadEl.classList.add('off'); }
 }
-requestAnimationFrame(frame);
+
+function startViewer(){
+  if (started) return;
+  started = true;
+  if (!reduceMotion) {
+    S.loop = true;
+    $('#bLoop').setAttribute('aria-pressed','true');
+    $('#bLoop').classList.add('pri');
+    play(1);
+  }
+  last = performance.now();
+  requestAnimationFrame(frame);
+}
+
+if (waitsForLogin) {
+  addEventListener('message', event => {
+    if (event.source === window.parent && event.origin === location.origin && event.data === 'nextrace:play-steering') {
+      startViewer();
+    }
+  });
+  frame(last);
+} else {
+  startViewer();
+}
 })();
 
 </script>

@@ -4,7 +4,7 @@ import {
   ShieldAlert, Wifi, Key, Save, Loader2, Server, Database, Sun, Palette,
   Plus, Trash2, ClipboardCheck, Link2, SlidersHorizontal, ArrowLeftRight, Layers, MapPin, Cpu, FlaskConical, BriefcaseBusiness, Search, Power,
   Users, Mail, X, Upload, UserPlus, Building2,
-  Flame, Coffee, FileText, Code2, Table2, CheckCircle2, Circle, AlertCircle, Sparkles,
+  Flame, Coffee, FileText, Code2, Table2, CheckCircle2, Circle, AlertCircle, Sparkles, Activity,
 } from 'lucide-react';
 import { DbConfig, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SqlAgentJob, PlantUser } from '../../domain/entities';
 import { ApiService } from '../../data/datasources/api';
@@ -25,8 +25,9 @@ import RecordPullDetailModal, { type FieldDef } from '../components/RecordPullDe
 import RecordPullGroupEditModal from '../components/RecordPullGroupEditModal';
 import RecordPullGroupHistoryModal from '../components/RecordPullGroupHistoryModal';
 import DangerConfirmModal from '../components/DangerConfirmModal';
+import ServerHealthView from './ServerHealthView';
 
-type SectionId = 'generals' | 'database' | 'relations' | 'record-pulls' | 'sql-jobs' | 'users';
+type SectionId = 'generals' | 'database' | 'server-health' | 'relations' | 'record-pulls' | 'sql-jobs' | 'users';
 
 
 interface DbConnectionSettingsProps {
@@ -394,6 +395,7 @@ export default function DbConnectionSettings({
   const SECTIONS: { id: SectionId; label: string; icon: React.ReactNode }[] = [
     { id: 'generals',     label: 'Generals',     icon: <SlidersHorizontal className="w-5 h-5" /> },
     { id: 'database',     label: 'Database',     icon: <Server className="w-5 h-5" /> },
+    { id: 'server-health', label: 'Rendimiento', icon: <Activity className="w-5 h-5" /> },
     { id: 'relations',    label: 'Relations',    icon: <ArrowLeftRight className="w-5 h-5" /> },
     { id: 'record-pulls', label: 'Record Pulls', icon: <Link2 className="w-5 h-5" /> },
     { id: 'sql-jobs',     label: 'SQL Jobs',     icon: <BriefcaseBusiness className="w-5 h-5" /> },
@@ -403,6 +405,7 @@ export default function DbConnectionSettings({
   const sectionTitles: Record<SectionId, string> = {
     generals:      'General Settings',
     database:      'Database Connection',
+    'server-health': 'Rendimiento de SQL Server',
     relations:     'Relation Mappings',
     'record-pulls':'Record Pull Sources',
     'sql-jobs':    'SQL Agent Jobs',
@@ -434,16 +437,18 @@ export default function DbConnectionSettings({
 
         {/* ── Main scrollable content ── */}
         <div className="flex-1 bg-slate-100 dark:bg-slate-950 p-6 md:p-12 overflow-y-auto custom-scrollbar transition-colors">
-          <div className="max-w-2xl mx-auto space-y-6">
+          <div className={`${activeSection === 'server-health' ? 'max-w-6xl' : 'max-w-2xl'} mx-auto space-y-6`}>
 
             {/* Header */}
             <div className="border-b border-slate-200 dark:border-slate-800 pb-5">
               <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-slate-50 mb-1">
                 {sectionTitles[activeSection]}
               </h1>
-              <p className="text-slate-400 dark:text-slate-500 text-xs font-bold uppercase tracking-wider">
-                Industrial PyODBC Configuration Panel • [{dbConfig?.database || 'NexTrace_CD6'}]
-              </p>
+              {activeSection !== 'server-health' && (
+                <p className="text-slate-400 dark:text-slate-500 text-xs font-bold uppercase tracking-wider">
+                  Industrial PyODBC Configuration Panel • [{dbConfig?.database || 'NexTrace_CD6'}]
+                </p>
+              )}
             </div>
 
             <AnimatePresence mode="wait">
@@ -750,6 +755,17 @@ export default function DbConnectionSettings({
                       </div>
                     </div>
                   )}
+                </motion.div>
+              )}
+
+              {activeSection === 'server-health' && (
+                <motion.div
+                  key="server-health"
+                  initial={{ opacity: 0, y: 15 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -15 }}
+                >
+                  <ServerHealthView key={JSON.stringify([dbConfig?.host, dbConfig?.port, dbConfig?.database, dbConfig?.user, dbConfig?.isSimulation])} />
                 </motion.div>
               )}
 

@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from typing import List, Optional
 from .entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponentsResult, WorkflowProject, Plant, Client, Area, AreaFlowNode, AreaFlowEdge
 from .fix_advisor_entities import FixCatalogEntry
+from .entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry
 
 class ICellRepository(ABC):
     @abstractmethod
@@ -106,6 +107,22 @@ class IDbConfigRepository(ABC):
 
     @abstractmethod
     def discover_databases(self, config: DbConfig) -> List[str]:
+        pass
+
+
+class IServerHealthRepository(ABC):
+    @abstractmethod
+    def get_snapshot(self) -> ServerHealth:
+        pass
+
+
+class IParseJobRepository(ABC):
+    @abstractmethod
+    def get_progress(self, db_name: str) -> ParseJobProgress:
+        pass
+
+    @abstractmethod
+    def get_history(self, db_name: str, top: int) -> list[ParseJobHistoryEntry]:
         pass
 
 
