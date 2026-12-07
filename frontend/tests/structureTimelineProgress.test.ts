@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { formatStructureScanProgress } from '../src/presentation/viewmodels/structureTimelineProgress';
+import { formatStructureScanProgress, shouldApplyScanProgressPoll } from '../src/presentation/viewmodels/structureTimelineProgress';
 
 assert.equal(
   formatStructureScanProgress(null),
@@ -17,3 +17,11 @@ assert.equal(
   formatStructureScanProgress({ processed: 0, total: 50, pct: 0, last_timestamp: null }),
   'Scanning —  · 0/50 (0%)',
 );
+
+// A progress poll started before the main scan request settled (succeeded or
+// failed) must still apply; one that resolves after must not reopen a
+// finished/errored Task Tray entry back to "running".
+assert.equal(shouldApplyScanProgressPoll({ cancelled: false, settled: false }), true);
+assert.equal(shouldApplyScanProgressPoll({ cancelled: false, settled: true }), false);
+assert.equal(shouldApplyScanProgressPoll({ cancelled: true, settled: false }), false);
+assert.equal(shouldApplyScanProgressPoll({ cancelled: true, settled: true }), false);

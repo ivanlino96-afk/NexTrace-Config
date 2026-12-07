@@ -34,7 +34,7 @@ import { useAssemblyStations } from '../viewmodels/useAssemblyStations';
 import { useIndividualRecordPullJobs } from '../viewmodels/useIndividualRecordPullJobs';
 import { useRecordPullPendingByStation } from '../viewmodels/useRecordPullPendingByStation';
 import { applyMappedHeaders, buildSegmentOptions } from '../viewmodels/structureTimelineRange';
-import { formatStructureScanProgress } from '../viewmodels/structureTimelineProgress';
+import { formatStructureScanProgress, shouldApplyScanProgressPoll } from '../viewmodels/structureTimelineProgress';
 import { useStructureMappedHeaders } from '../viewmodels/useStructureSegments';
 import StructureSegmentCard from '../components/StructureSegmentCard';
 import { runningDrainsByOp, type DrainActivityInput } from '../viewmodels/drainActivity';
@@ -3915,10 +3915,11 @@ function StructureTimelineModal({
       setPaused: pause.setPaused,
     });
     setProgress(null);
+    let settled = false;
     const progressTimer = setInterval(() => {
       ApiService.getStructureTimelineProgress(op, runId, dbName, controller.signal)
         .then(p => {
-          if (cancelled) return;
+          if (!shouldApplyScanProgressPoll({ cancelled, settled })) return;
           setProgress(p);
           taskTray.upsert({ ...task, status: 'running', detail: formatStructureScanProgress(p), setPaused: pause.setPaused });
         })
@@ -3934,6 +3935,7 @@ function StructureTimelineModal({
       });
     }, runId)
       .then(res => {
+        settled = true;
         clearInterval(progressTimer);
         if (cancelled) return;
         setData(res);
@@ -3946,6 +3948,7 @@ function StructureTimelineModal({
         });
       })
       .catch((e: unknown) => {
+        settled = true;
         clearInterval(progressTimer);
         if (cancelled) return;
         pause.release();
