@@ -192,8 +192,8 @@ export interface StationLiveStats {
 }
 
 export interface DrainDateRange {
-  from: string; // YYYY-MM-DD
-  to: string;   // YYYY-MM-DD, exclusivo
+  from: string; // Fecha o timestamp sin zona horaria
+  to: string;   // Límite exclusivo
 }
 
 export interface ActiveDrain {
@@ -203,21 +203,40 @@ export interface ActiveDrain {
   processed_total: number;
   errors_total: number;
   remaining: number;
+  initial_remaining?: number | null;
   error_breakdown?: ErrorBreakdownEntry[];
   date_from?: string | null;
   date_to?: string | null;
+  queued?: boolean;
+  starting?: boolean;
+  started_at?: number | null;
+  interrupted?: boolean;
+  paused?: boolean;
+  pause_requested?: boolean;
+  queue?: boolean;
+  chunk_size?: number;
+  cancel_requested?: boolean;
+  retry_attempt?: number | null;
+  msg?: string;
 }
 
 export interface DrainProgressEvent {
   processed_total: number;
   errors_total: number;
   remaining: number;
+  initial_remaining?: number | null;
   chunk_attempted?: number;
+  retry_attempt?: number;
+  queued?: boolean;
+  starting?: boolean;
+  started_at?: number | null;
   error_breakdown?: ErrorBreakdownEntry[];
   done?: boolean;
   cancelled?: boolean;
+  paused?: boolean;
   stalled?: boolean;
   error?: boolean;
+  recoverable?: boolean;
   msg?: string;
 }
 
@@ -280,6 +299,11 @@ export interface RecordPullGroupJobStatus {
   enabled: boolean;
 }
 
+export interface IndividualRecordPullJob extends RecordPullGroupJobStatus {
+  groupId: number;
+  recordsPerPull: string;
+}
+
 export interface RecordPullStation {
   ID: number;
   RecordPullGroupsID: number;
@@ -305,6 +329,7 @@ export interface SpDebugResult {
 export interface PendingCountByStation {
   StationID: string;
   Pending: number;
+  Total?: number;
 }
 
 export interface ManualPullResult {
@@ -502,10 +527,8 @@ export interface SerialFlowResponse {
 
 export interface StructureTimelineSegment {
   headers: string[];
-  first_year: number;
-  first_month: number;
-  last_year: number;
-  last_month: number;
+  first_timestamp: string | null;
+  last_timestamp: string | null;
   record_count: number;
   unmapped_headers: string[];
   new_headers_vs_previous: string[];
@@ -518,6 +541,19 @@ export interface StructureTimelineResponse {
   mapped_headers: string[];
   total_records: number;
   segments: StructureTimelineSegment[];
+}
+
+export interface StructureTimelineProgress {
+  processed: number;
+  total: number;
+  pct: number;
+  last_timestamp: string | null;
+}
+
+export interface MappedHeadersResponse {
+  station_op: number;
+  group_id: number | null;
+  mapped_headers: string[];
 }
 
 // ─── Area Flow (flujo entre Workflow Projects, por Cliente) ───────────────────
@@ -716,12 +752,13 @@ export interface TraceBufferByStation {
 }
 
 export interface ErrorVariantDetail {
-  variant: 'no_mapping' | 'missing_columns' | 'duplicate_columns' | 'no_headers' | 'trailing_empty_tokens' | 'empty_headers';
+  variant: 'no_mapping' | 'missing_columns' | 'duplicate_columns' | 'no_headers' | 'trailing_empty_tokens' | 'empty_headers' | 'mapping_review' | 'empty_measurement';
   message?: string | null;
   Records: number;
   dup_headers: string[];
   pattern_sql: string | null;
   sample_id: number;
+  station_id?: string | null;
   sample_message?: string | null;
   headers?: string[];
   date_from?: string | null;
@@ -729,10 +766,11 @@ export interface ErrorVariantDetail {
 }
 
 export interface ErrorVariantProgressEvent {
+  retryable?: boolean;
   progress: number;
   processed: number;
   total: number;
-  phase?: 'fetch' | 'merge' | 'cache' | 'finalize';
+  phase?: 'fetch' | 'merge' | 'cache' | 'mapping' | 'finalize';
   done?: boolean;
   result?: ErrorVariantDetail[];
   error?: string;

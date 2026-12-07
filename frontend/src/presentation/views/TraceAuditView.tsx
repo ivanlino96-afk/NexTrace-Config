@@ -7,7 +7,7 @@ import {
   Copy, Check, BarChart3, FileText, Clock,
   AlertTriangle, MoreHorizontal, ArrowUpRight, Table2, Activity,
   XCircle, Timer, TrendingUp, TrendingDown, Pencil, ArrowUpDown, Eye, EyeOff, List, Wrench, Minus,
-  Layers, X, Play, Wand2, Minimize2
+  Layers, X, Play, Wand2, Minimize2, Link2
 } from 'lucide-react';
 
 import { ApiService } from '../../data/datasources/api';
@@ -17,27 +17,41 @@ import {
   TraceMappingRow, TraceAuditGroup, TraceBufferDataSample,
   TraceBufferRecord, TraceErrorCodeSummary, JobHistoryRecord, JobStepHistoryRecord,
   IndexFragmentationRecord, AssemblyDef, ErrorVariantDetail, LookupQueryResult, LookupFilter, RecordPullSource,
-  LineCell, StructureTimelineResponse, StructureTimelineSegment, DrainDateRange
+  LineCell, StructureTimelineResponse, StructureTimelineSegment, StructureTimelineProgress, DrainDateRange, IndividualRecordPullJob
 } from '../../domain/entities';
 import { ERROR_CATALOG_MAP, TraceErrorEntry, CATEGORY_LABELS } from '../../domain/traceErrorCatalog';
+import { recordPullProgressPercent, recordPullStationKey } from '../../domain/recordPull';
 import {
   mergeKnownSplitHeaders, repairGluedTokensInParts, findKnownSplitHeaderPairs, SplitHeaderPair,
 } from '../../domain/dataStringParser';
 import { ToastType } from '../components/Toast';
 import FixAdvisorAgent from '../components/FixAdvisorAgent';
+import IndividualRecordPullJobEditModal from '../components/IndividualRecordPullJobEditModal';
 import IndividualRecordPullWizardModal from '../components/IndividualRecordPullWizardModal';
 import ParseJobProgressPanel from '../components/ParseJobProgressPanel';
 import { useParseJobProgress } from '../viewmodels/useParseJobProgress';
+import { useAssemblyStations } from '../viewmodels/useAssemblyStations';
+import { useIndividualRecordPullJobs } from '../viewmodels/useIndividualRecordPullJobs';
+import { useRecordPullPendingByStation } from '../viewmodels/useRecordPullPendingByStation';
+import { applyMappedHeaders, buildSegmentOptions } from '../viewmodels/structureTimelineRange';
+import { formatStructureScanProgress } from '../viewmodels/structureTimelineProgress';
+import { useStructureMappedHeaders } from '../viewmodels/useStructureSegments';
+import StructureSegmentCard from '../components/StructureSegmentCard';
+import { runningDrainsByOp, type DrainActivityInput } from '../viewmodels/drainActivity';
+import { buildEmptyHeaderRepairSql, buildHeaderStructureGuard, getEmptyHeaderRepairScope } from '../viewmodels/emptyHeaderRepair';
 import type { TaskTray } from '../viewmodels/useTaskTray';
+import { bindRemotePause, createAnalysisPause } from '../viewmodels/processPause';
 import { getMappingAuditStateUseCase, setMappingAuditReadyUseCase } from '../../di';
 
 interface Props {
   onToast: (msg: string, type: ToastType) => void;
   dbName: string;
   onRunParse?: (stationOp: number, stationId: string, dateRange?: DrainDateRange) => void;
+  drains?: DrainActivityInput[];
   taskTray: TaskTray;
   openWizard: (initialOp?: string) => void;
   registerLoadStations?: (fn: () => void) => void;
+  onConfirmSql: (sql: string, onConfirm: () => void) => void;
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -245,7 +259,8 @@ function buildTrimDataSql(
 
 function detectError12Variant(
   dataRows: TraceDataRow[],
-  result: TraceMappingAnalysis
+  result: TraceMappingAnalysis,
+  mappingRows: TraceMappingRow[] | null = null,
 ): 'no_mapping' | 'missing_columns' | 'duplicate_columns' | 'no_headers' | 'trailing_empty_tokens' | 'empty_headers' {
   const lastRealIdx = [...dataRows].map((r, i) => (r.header?.trim() ? i : -1)).filter(i => i >= 0).pop() ?? -1;
   // Empty headers embebidos tienen prioridad sobre trailing tokens
@@ -260,53 +275,8 @@ function detectError12Variant(
   // dataRows vacío (DATA NULL/'') también cae aquí: .every() en [] es vacuously true.
   if (dataRows.every(r => r.issue === 'Empty header' || r.issue === 'Numeric header')) return 'no_headers';
   if (dataRows.some(r => r.issue === 'Duplicate')) return 'duplicate_columns';
-  if (!result.group_id) return 'no_mapping';
+  if (!result.group_id || mappingRows?.length === 0) return 'no_mapping';
   return 'missing_columns';
-}
-
-function buildEmptyHeaderSql(
-  stationOp: number,
-  errorCode: number,
-  dbName: string,
-  action: 'delete' | 'rename',
-  newName: string,
-  dataFilterSql: string | null,
-): string {
-  // Wrap DATA with a leading comma so position-0 empty headers (DATA starts with ',value')
-  // become ',,value' and are matched uniformly alongside mid-string ',,value' pairs.
-  // SUBSTRING(..., 2, LEN) strips the leading comma afterward.
-  const wrapped = `',' + CAST(DATA AS NVARCHAR(MAX))`;
-  const filterLine = dataFilterSql ? `  AND  (${dataFilterSql})\n` : '';
-  const guard = `  AND  ${wrapped} LIKE '%,,%'\n${filterLine}`;
-  if (action === 'rename') {
-    const nEsc = newName.replace(/'/g, "''");
-    // STUFF replaces the second comma of ',,' (the empty header slot) with the new name.
-    // The value that follows the ',,' is never touched — it shifts right by LEN(newName)-1.
-    const stuffed = `STUFF(${wrapped}, CHARINDEX(',,', ${wrapped}) + 1, 1, '${nEsc}')`;
-    return (
-      `UPDATE [${dbName}].[dbo].[TA_BUFFER_TABLE] WITH (ROWLOCK)\n` +
-      `SET    DATA = SUBSTRING(${stuffed}, 2, LEN(${stuffed}))\n` +
-      `WHERE  StationOP        = ${stationOp}\n` +
-      `  AND  PROCESSING_ERROR = ${errorCode}\n` +
-      guard
-    );
-  }
-  // Delete: remove the empty-header pair (both the ',,' slot and its value up to the next ',').
-  // CASE handles the last pair (no trailing comma after the value).
-  const p = `CHARINDEX(',,', ${wrapped})`;
-  const q = `CHARINDEX(',', ${wrapped}, ${p} + 2)`;
-  const deleted =
-    `CASE WHEN ${q} > 0\n` +
-    `          THEN STUFF(${wrapped}, ${p}, ${q} - ${p}, '')\n` +
-    `          ELSE SUBSTRING(${wrapped}, 1, ${p} - 1)\n` +
-    `     END`;
-  return (
-    `UPDATE [${dbName}].[dbo].[TA_BUFFER_TABLE] WITH (ROWLOCK)\n` +
-    `SET    DATA = SUBSTRING(${deleted}, 2, LEN(${wrapped}))\n` +
-    `WHERE  StationOP        = ${stationOp}\n` +
-    `  AND  PROCESSING_ERROR = ${errorCode}\n` +
-    guard
-  );
 }
 
 // Para un grupo con cientos de miles de registros dispersos (IDs no contiguos),
@@ -661,20 +631,17 @@ function simulateDataFix(raw: string, edits: FixDataEdit[]): string {
   return result;
 }
 
-// Mirrors the REPLACE-based SQL logic for empty_headers — used in preview simulation.
-function simulateEmptyHeaderFix(raw: string, actions: { value: string; action: 'delete' | 'rename'; newName: string }[]): string {
-  // Wrap with leading comma so position-0 empty headers (',value') become ',,value'
-  // and are matched the same way as mid-string empty headers.
-  let result = ',' + raw;
-  for (const a of actions) {
-    const target = ',,' + a.value;
-    if (a.action === 'delete') {
-      result = result.split(target).join('');
-    } else if (a.action === 'rename' && a.newName.trim()) {
-      result = result.split(target).join(',' + a.newName.trim() + ',' + a.value);
-    }
+// Keep the preview aligned with the token positions used by the SQL repair.
+function simulateEmptyHeaderFix(raw: string, actions: EmptyHeaderAction[]): string {
+  const parts = raw.split(',');
+  const result: string[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const action = actions.find(item => item.pairIndex === i / 2);
+    if (action?.action === 'delete') continue;
+    result.push(action?.action === 'rename' && action.newName.trim() ? action.newName.trim() : parts[i]);
+    if (i + 1 < parts.length) result.push(parts[i + 1]);
   }
-  return result.startsWith(',') ? result.slice(1) : result;
+  return result.join(',');
 }
 
 // Generates a REPLACE-based UPDATE to rename a header token inside DATA strings.
@@ -718,6 +685,10 @@ function buildMappingHeaderRenameSql(
 
 type TabKey = 'dashboard' | 'audit' | 'mapping_config' | 'job_monitor';
 
+type RecordPullTarget =
+  | { mode: 'setup'; op: string; stationId: string }
+  | { mode: 'edit'; dbName: string; stationId: string; job: IndividualRecordPullJob };
+
 interface EditableMapRow {
   NAME_IN_HEADER: string;
   DISPLAY_NAME: string;
@@ -746,6 +717,7 @@ interface EmptyHeaderAction {
   value: string;
   action: 'delete' | 'rename';
   newName: string;
+  numeric: boolean;
 }
 
 interface AnalysisState {
@@ -773,6 +745,20 @@ interface AnalysisState {
   splitHeaderFixSql: string;
   splitHeaderPairs: SplitHeaderPair[];
   splitHeaderExecuted: boolean;
+  emptyHeaderRepair?: ReturnType<typeof getEmptyHeaderRepairScope>;
+  emptyMeasurementSql?: string;
+}
+
+function selectErrorVariant(entry: TraceActiveError, variant: ErrorVariantDetail): TraceActiveError {
+  return {
+    ...entry,
+    detected_variant: variant.variant,
+    dup_headers: variant.dup_headers,
+    sample_id: variant.sample_id,
+    Records: variant.Records,
+    headers: variant.headers ?? [],
+    data_filter_sql: variant.pattern_sql,
+  };
 }
 
 function initAnalysis(): AnalysisState {
@@ -1062,8 +1048,11 @@ export function SqlBox({ sql, onExec, onStop, loading, done, label, onSqlChange 
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, openWizard, registerLoadStations }: Props) {
+export default function TraceAuditView({ onToast, dbName, onRunParse, drains, taskTray, openWizard, registerLoadStations, onConfirmSql }: Props) {
+  const drainActivity = useMemo(() => runningDrainsByOp(drains ?? [], dbName), [drains, dbName]);
   const [tab, setTab] = useState<TabKey>('dashboard');
+  const { jobs: individualRecordPullJobs, refresh: refreshIndividualRecordPullJobs, updateJob: updateIndividualRecordPullJob } = useIndividualRecordPullJobs(dbName, tab === 'audit');
+  const { byStation: sourcePending, complete: sourceCountsComplete, loading: loadingSourcePending, unavailable: sourcePendingUnavailable, refresh: refreshSourcePending } = useRecordPullPendingByStation(dbName, tab === 'audit');
 
   // Tab 1 — Dashboard
   const [totals, setTotals] = useState<TraceBufferTotals | null>(null);
@@ -1124,10 +1113,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
   // Tab 2 — Mapping Audit: Structure Timeline (pre-scan de schema drift antes de drenar)
   const [structureTimelineOp, setStructureTimelineOp] = useState<string | null>(null);
   const [structureTimelineMinimized, setStructureTimelineMinimized] = useState(false);
-  // Tab 2 — Mapping Audit: Individual Record Pull Setup wizard (group + station + job)
-  const [recordPullWizardTarget, setRecordPullWizardTarget] = useState<{ op: string; stationId: string } | null>(null);
-  // Seed para abrir el Fix Error Wizard directo en un segmento del timeline — al
-  // cerrarse, se vuelve a montar el timeline (mismo stationOp) con datos frescos.
+  const [recordPullTarget, setRecordPullTarget] = useState<RecordPullTarget | null>(null);
   const [mapSeed, setMapSeed] = useState<{ op: string; recordId: number; headers: string[]; recordCount: number } | null>(null);
 
   // Tab 4 — Job Monitor
@@ -1444,9 +1430,13 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
     setSamples({});
     setAnalysis({});
     setSearchOp('');
+    setRecordPullTarget(null);
     if (tab === 'dashboard') {
       setTabInited(prev => ({ ...prev, dashboard: true }));
       loadTotals(); loadStations(); loadBufferRecords();
+    } else if (tab === 'audit') {
+      setTabInited(prev => ({ ...prev, audit: true }));
+      loadStations();
     } else if (tab === 'mapping_config') {
       setTabInited(prev => ({ ...prev, mapping_config: true }));
       loadGroupsForTab3();
@@ -1597,7 +1587,8 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
         newHeader: r.header,
       }));
 
-      const error12Variant = (code === 12) ? detectError12Variant(dataRows, result) : null;
+      const analyzedMapping = code === 12 && groupId ? await ApiService.getTraceMappingForGroup(groupId, dbName) : null;
+      const error12Variant = (code === 12) ? detectError12Variant(dataRows, result, analyzedMapping) : null;
       setAnalysis(prev => ({
         ...prev,
         [code]: {
@@ -2231,7 +2222,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                       />
                     </div>
                     <button
-                      onClick={() => loadStations()}
+                      onClick={() => { void loadStations(); refreshIndividualRecordPullJobs(); }}
                       disabled={loadingStations}
                       className="w-8 h-8 rounded-lg flex items-center justify-center text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50"
                       title="Refresh"
@@ -2293,7 +2284,25 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                             <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Station ID</th>
                             <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Errors</th>
                             <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">No errors</th>
-                            <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Oldest</th>
+                            <th scope="col" className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">
+                              <div className="flex items-center gap-2 whitespace-nowrap">
+                                <span title="Records still eligible for Record Pull after the group's LastRecID">Pending in source</span>
+                                <button
+                                  type="button"
+                                  onClick={refreshSourcePending}
+                                  disabled={loadingSourcePending || !dbName}
+                                  title="Refresh source counts"
+                                  aria-label="Refresh source counts"
+                                  className="flex h-6 w-6 items-center justify-center rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer disabled:cursor-default"
+                                >
+                                  <RefreshCw className={`w-3.5 h-3.5 ${loadingSourcePending ? 'animate-spin' : ''}`} />
+                                </button>
+                              </div>
+                            </th>
+                            <th scope="col" className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider whitespace-nowrap"
+                              title="Share of eligible source records at or before the Record Pull cursor">
+                              Transfer progress
+                            </th>
                             <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Most Recent</th>
                             <th className="px-4 py-3 text-[10px] font-semibold text-neutral-400 uppercase tracking-wider">Mapped</th>
                             <th className="px-4 py-3 w-8" />
@@ -2308,6 +2317,12 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                                 : s.With_Error > 0
                                   ? 'text-amber-600 bg-amber-50/70 dark:bg-amber-900/20'
                                   : 'text-neutral-400 bg-neutral-100 dark:bg-neutral-800 dark:text-neutral-500';
+                            const activity = drainActivity.get(s.StationOP);
+                            const recordPullJob = individualRecordPullJobs.get(s.StationID);
+                            const pendingGroups = sourcePending?.get(recordPullStationKey(s.StationID));
+                            const recordPullTitle = recordPullJob
+                              ? `Edit individual Record Pull · ${recordPullJob.job_name} (${recordPullJob.enabled ? 'enabled' : 'disabled'})`
+                              : 'Configure individual Record Pull (group + station + job)';
                             return (
                               <tr
                                 key={`${s.StationOP}_${s.StationID}`}
@@ -2318,7 +2333,18 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                                   <span className="font-mono text-[12px] text-neutral-600 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 px-2 py-0.5 rounded">{s.StationOP}</span>
                                 </td>
                                 <td className="px-4 py-3">
-                                  <span className="font-semibold text-neutral-800 dark:text-neutral-100">{s.StationID || '—'}</span>
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold text-neutral-800 dark:text-neutral-100">{s.StationID || '—'}</span>
+                                    {activity && (
+                                      <span
+                                        title={`${activity.count > 1 ? `${activity.count} drains` : 'Drain'} running · ${activity.remaining.toLocaleString()} records left`}
+                                        className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400"
+                                      >
+                                        <Zap className="w-3.5 h-3.5 animate-pulse fill-amber-400 text-amber-500" />
+                                        {activity.count > 1 && activity.count}
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="px-4 py-3">
                                   <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full ${badge}`}>
@@ -2338,8 +2364,39 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                                     {s.No_Error.toLocaleString()}
                                   </span>
                                 </td>
-                                <td className="px-4 py-3">
-                                  <span className="font-mono text-[11px] text-neutral-400">{s.Oldest?.slice(0, 10) ?? '—'}</span>
+                                <td className="px-4 py-3 whitespace-nowrap tabular-nums">
+                                  {pendingGroups ? pendingGroups.map(({ groupId, description, pending }) => (
+                                    <span key={groupId} className="block" title={`${description} · Group #${groupId}`}>
+                                      {pendingGroups.length > 1 && <span className="mr-1.5 text-neutral-500 dark:text-neutral-400">#{groupId}</span>}
+                                      {pending === null
+                                        ? <span className="text-neutral-500 dark:text-neutral-400">Unavailable</span>
+                                        : <span className="font-semibold">{pending.toLocaleString()}</span>}
+                                    </span>
+                                  )) : (
+                                    <span className="text-neutral-500 dark:text-neutral-400" title={
+                                      sourcePendingUnavailable ? 'Could not load Record Pull configuration' : undefined
+                                    }>
+                                      {loadingSourcePending ? 'Loading…' : sourcePendingUnavailable ? 'Unavailable' : sourceCountsComplete ? 'Not configured' : 'Not counted'}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 whitespace-nowrap tabular-nums">
+                                  {pendingGroups ? pendingGroups.map(group => {
+                                    const progress = recordPullProgressPercent(group);
+                                    const title = group.total != null && group.pending != null && progress != null
+                                      ? `${(group.total - group.pending).toLocaleString()} of ${group.total.toLocaleString()} eligible records through the Record Pull cursor`
+                                      : group.pending === 0 ? 'No pending records' : 'Source total unavailable';
+                                    return (
+                                      <span key={group.groupId} className="block" title={title}>
+                                        {pendingGroups.length > 1 && <span className="mr-1.5 text-neutral-500 dark:text-neutral-400">#{group.groupId}</span>}
+                                        {progress === null ? <span className="text-neutral-500 dark:text-neutral-400">—</span> : (
+                                          <span className={progress === 100 ? 'font-semibold text-emerald-700 dark:text-emerald-300' : 'font-semibold'}>
+                                            {progress.toLocaleString(undefined, { maximumFractionDigits: 1 })}%
+                                          </span>
+                                        )}
+                                      </span>
+                                    );
+                                  }) : <span className="text-neutral-500 dark:text-neutral-400">—</span>}
                                 </td>
                                 <td className="px-4 py-3">
                                   <span className="font-mono text-[11px] text-neutral-400">{s.Most_Recent?.slice(0, 10) ?? '—'}</span>
@@ -2386,12 +2443,19 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          setRecordPullWizardTarget({ op: s.StationOP, stationId: s.StationID });
+                                          setRecordPullTarget(recordPullJob
+                                            ? { mode: 'edit', dbName, stationId: s.StationID, job: recordPullJob }
+                                            : { mode: 'setup', op: s.StationOP, stationId: s.StationID });
                                         }}
-                                        title="Configure individual Record Pull (group + station + job)"
-                                        className="w-6 h-6 flex items-center justify-center rounded-lg text-neutral-400 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-900/20 dark:hover:text-indigo-400 transition-colors cursor-pointer"
+                                        title={recordPullTitle}
+                                        aria-label={recordPullTitle}
+                                        className={`w-6 h-6 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                          recordPullJob
+                                            ? 'bg-sky-100 text-sky-700 hover:bg-sky-200 dark:bg-sky-900/40 dark:text-sky-300 dark:hover:bg-sky-900/60'
+                                            : 'text-neutral-400 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-900/20 dark:hover:text-indigo-400'
+                                        }`}
                                       >
-                                        <Wand2 className="w-3.5 h-3.5" />
+                                        {recordPullJob ? <Pencil className="w-3.5 h-3.5" /> : <Wand2 className="w-3.5 h-3.5" />}
                                       </button>
                                     )}
                                     <ChevronRight className="w-3.5 h-3.5 text-neutral-300 group-hover:text-sky-500 transition-colors inline-block" />
@@ -3264,11 +3328,12 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
         }}
         onToast={onToast}
       />
-      {structureTimelineOp && !mapSeed && (
+      {structureTimelineOp && (
         <StructureTimelineModal
           stationOp={structureTimelineOp}
           dbName={dbName}
           minimized={structureTimelineMinimized}
+          suspended={mapSeed !== null}
           onMinimizeChange={setStructureTimelineMinimized}
           taskTray={taskTray}
           onClose={() => { setStructureTimelineOp(null); setStructureTimelineMinimized(false); }}
@@ -3279,12 +3344,22 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
         />
       )}
       <AnimatePresence>
-        {recordPullWizardTarget && (
+        {recordPullTarget?.mode === 'setup' && (
           <IndividualRecordPullWizardModal
-            stationOp={recordPullWizardTarget.op}
-            stationId={recordPullWizardTarget.stationId}
-            onClose={() => setRecordPullWizardTarget(null)}
-            onSuccess={() => setRecordPullWizardTarget(null)}
+            stationOp={recordPullTarget.op}
+            stationId={recordPullTarget.stationId}
+            onClose={() => setRecordPullTarget(null)}
+            onSuccess={refreshIndividualRecordPullJobs}
+            onToast={onToast}
+          />
+        )}
+        {recordPullTarget?.mode === 'edit' && recordPullTarget.dbName === dbName && (
+          <IndividualRecordPullJobEditModal
+            dbName={recordPullTarget.dbName}
+            stationId={recordPullTarget.stationId}
+            job={recordPullTarget.job}
+            onUpdated={job => updateIndividualRecordPullJob(recordPullTarget.stationId, job)}
+            onClose={() => setRecordPullTarget(null)}
             onToast={onToast}
           />
         )}
@@ -3295,7 +3370,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
           minimized={false}
           onMinimizeChange={() => {}}
           onClose={() => setMapSeed(null)}
-          onDone={() => { setMapSeed(null); loadStations(); }}
+          onDone={() => { setMapSeed(null); void loadStations(); }}
           onToast={onToast}
           initialOp={mapSeed.op}
           initialRecordId={mapSeed.recordId}
@@ -3304,6 +3379,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, taskTray, 
           dbName={dbName}
           taskTray={taskTray}
           taskId={`timeline-map-${mapSeed.recordId}`}
+          onConfirmSql={onConfirmSql}
         />
       )}
     </div>
@@ -3755,12 +3831,11 @@ function CreateJobWizardModal({
 // estructuras de DATA distintas existieron a lo largo del tiempo en una OP, y cuáles
 // headers de cada una todavía no están mapeados — antes de correr Parse Results/drenar.
 
-const _MONTH_ABBR = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
 function StructureTimelineModal({
   stationOp,
   dbName,
   minimized,
+  suspended,
   onMinimizeChange,
   taskTray,
   onClose,
@@ -3770,6 +3845,7 @@ function StructureTimelineModal({
   stationOp: string;
   dbName: string;
   minimized: boolean;
+  suspended: boolean;
   onMinimizeChange: (m: boolean) => void;
   taskTray: TaskTray;
   onClose: () => void;
@@ -3779,21 +3855,37 @@ function StructureTimelineModal({
   const opNum = parseInt(stationOp, 10);
   const taskId = `structure-timeline-${stationOp}`;
 
-  const segmentRange = (seg: StructureTimelineSegment): DrainDateRange => {
-    const from = `${seg.first_year}-${String(seg.first_month).padStart(2, '0')}-01`;
-    const toDate = new Date(seg.last_year, seg.last_month, 1); // month 1-12 como índice 0-based = mes siguiente
-    const to = `${toDate.getFullYear()}-${String(toDate.getMonth() + 1).padStart(2, '0')}-01`;
-    return { from, to };
-  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<StructureTimelineResponse | null>(null);
+  const [progress, setProgress] = useState<StructureTimelineProgress | null>(null);
+  const [timelineAttempt, setTimelineAttempt] = useState(0);
+  const timelineRun = useRef<{ scope: string; id: string } | null>(null);
+  const timelinePaused = taskTray.tasks.find(task => task.id === taskId)?.status === 'paused';
+  const wasSuspended = useRef(suspended);
+  const { mappedHeaders, refreshError, refreshMapped } = useStructureMappedHeaders(
+    Number.isNaN(opNum) ? null : { op: opNum, dbName },
+  );
+  const options = useMemo(() => {
+    if (!data) return [];
+    return buildSegmentOptions(mappedHeaders ? applyMappedHeaders(data.segments, mappedHeaders) : data.segments);
+  }, [data, mappedHeaders]);
+
+  useEffect(() => {
+    if (wasSuspended.current && !suspended) void refreshMapped();
+    wasSuspended.current = suspended;
+  }, [suspended, refreshMapped]);
+
+  const retryTimeline = () => setTimelineAttempt(attempt => attempt + 1);
+
+  useEffect(() => () => taskTray.remove(taskId), [taskId, dbName]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // El scan corre aunque el modal esté minimizado — el componente sigue montado,
   // solo cambia lo que se renderiza (ver return). Reaparece solo al reabrir desde
-  // el indicador de TaskTray, mismo patrón que FixErrorWizardModal/DrainProgressModal.
+  // el monitor de procesos, mismo patrón que FixErrorWizardModal.
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     const op = parseInt(stationOp, 10);
     if (isNaN(op)) {
       setError('Invalid StationOP');
@@ -3802,22 +3894,51 @@ function StructureTimelineModal({
     }
     setLoading(true);
     setError(null);
-    taskTray.start({
+    setData(null);
+    const scope = `${dbName}:${stationOp}`;
+    if (timelineRun.current?.scope !== scope) {
+      timelineRun.current = { scope, id: ApiService.createProcessRunId() };
+    }
+    const runId = timelineRun.current.id;
+    const pause = bindRemotePause(controller.signal, runId);
+    const task = {
       id: taskId,
       kind: 'structure-timeline',
       title: `Structure Timeline — OP ${stationOp}`,
+      pct: 0,
+    };
+    const publish = timelineAttempt === 0 ? taskTray.start : taskTray.upsert;
+    publish({
+      ...task,
       status: 'running',
-      pct: 15,
       detail: 'Scanning TA_BUFFER_TABLE…',
+      setPaused: pause.setPaused,
     });
-    ApiService.getStructureTimeline(op, dbName)
+    setProgress(null);
+    const progressTimer = setInterval(() => {
+      ApiService.getStructureTimelineProgress(op, runId, dbName, controller.signal)
+        .then(p => {
+          if (cancelled) return;
+          setProgress(p);
+          taskTray.upsert({ ...task, status: 'running', detail: formatStructureScanProgress(p), setPaused: pause.setPaused });
+        })
+        .catch(() => {});
+    }, 1500);
+    ApiService.getStructureTimeline(op, dbName, controller.signal, attempt => {
+      if (cancelled) return;
+      taskTray.upsert({
+        ...task,
+        status: 'running',
+        detail: `Connection lost · retry ${attempt}/2`,
+        setPaused: pause.setPaused,
+      });
+    }, runId)
       .then(res => {
+        clearInterval(progressTimer);
         if (cancelled) return;
         setData(res);
         taskTray.upsert({
-          id: taskId,
-          kind: 'structure-timeline',
-          title: `Structure Timeline — OP ${stationOp}`,
+          ...task,
           status: 'done',
           pct: 100,
           detail: `${res.segments.length} structure${res.segments.length === 1 ? '' : 's'} found`,
@@ -3825,41 +3946,23 @@ function StructureTimelineModal({
         });
       })
       .catch((e: unknown) => {
+        clearInterval(progressTimer);
         if (cancelled) return;
+        pause.release();
+        if (!ApiService.isConnectionFailure(e)) timelineRun.current = null;
         const msg = (e as Error).message || 'Error analyzing structure';
         setError(msg);
         taskTray.upsert({
-          id: taskId,
-          kind: 'structure-timeline',
-          title: `Structure Timeline — OP ${stationOp}`,
+          ...task,
           status: 'error',
-          pct: 0,
           detail: msg,
+          onRetry: retryTimeline,
           onDismiss: () => { taskTray.remove(taskId); onMinimizeChange(false); },
         });
       })
       .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; taskTray.remove(taskId); };
-  }, [stationOp, dbName]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Progreso simulado (el backend no reporta avance parcial de este scan) para que
-  // el círculo/tarjeta de TaskTray no se vea trabado en un número fijo mientras corre.
-  useEffect(() => {
-    if (!loading) return;
-    let pct = 15;
-    const interval = setInterval(() => {
-      pct = Math.min(90, pct + 5);
-      taskTray.upsert({
-        id: taskId,
-        kind: 'structure-timeline',
-        title: `Structure Timeline — OP ${stationOp}`,
-        status: 'running',
-        pct,
-        detail: 'Scanning TA_BUFFER_TABLE…',
-      });
-    }, 1500);
-    return () => clearInterval(interval);
-  }, [loading, stationOp]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { cancelled = true; controller.abort(); clearInterval(progressTimer); };
+  }, [stationOp, dbName, timelineAttempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Reabre el modal al hacer click en su indicador de la bandeja.
   useEffect(() => {
@@ -3873,6 +3976,8 @@ function StructureTimelineModal({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
+        style={{ visibility: suspended ? 'hidden' : undefined }}
+        aria-hidden={suspended || undefined}
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
         onClick={e => { if (e.target === e.currentTarget) onClose(); }}
       >
@@ -3891,7 +3996,7 @@ function StructureTimelineModal({
             <div className="min-w-0">
               <h2 className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Data Structure Timeline — OP {stationOp}</h2>
               <p className="text-[11px] text-neutral-400 mt-0.5">
-                {data ? `${data.total_records.toLocaleString()} records scanned · ${data.segments.length} structure${data.segments.length === 1 ? '' : 's'} found` : 'Scanning TA_BUFFER_TABLE…'}
+                {data ? `${data.total_records.toLocaleString()} records scanned · ${data.segments.length} structure${data.segments.length === 1 ? '' : 's'} found` : timelinePaused ? 'Paused' : 'Scanning TA_BUFFER_TABLE…'}
               </p>
             </div>
           </div>
@@ -3910,10 +4015,16 @@ function StructureTimelineModal({
         </div>
 
         <div className="overflow-y-auto flex-1 min-h-0 px-6 py-5">
+          {refreshError && (
+            <div role="status" className="mb-3 flex items-center justify-between gap-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+              <span>Could not refresh mapped columns. {refreshError}</span>
+              <button type="button" onClick={() => void refreshMapped()} className="shrink-0 font-bold underline">Retry</button>
+            </div>
+          )}
           {loading ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16">
-              <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
-              <span className="text-xs text-neutral-400 font-semibold">Scanning full history — this may take a moment on large backlogs…</span>
+              {!timelinePaused && <Loader2 className="w-6 h-6 animate-spin text-violet-400" />}
+              <span className="text-xs text-neutral-400 font-semibold">{timelinePaused ? 'Resume from the Process Monitor.' : formatStructureScanProgress(progress)}</span>
               <span className="text-[10px] text-neutral-300 dark:text-neutral-600">You can minimize this and keep working.</span>
             </div>
           ) : error ? (
@@ -3928,68 +4039,16 @@ function StructureTimelineModal({
             </div>
           ) : (
             <div className="space-y-3">
-              {data.segments.map((seg, i) => {
-                const range = seg.first_year === seg.last_year && seg.first_month === seg.last_month
-                  ? `${_MONTH_ABBR[seg.first_month]} ${seg.first_year}`
-                  : `${_MONTH_ABBR[seg.first_month]} ${seg.first_year} → ${_MONTH_ABBR[seg.last_month]} ${seg.last_year}`;
-                return (
-                  <div key={i} className="rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 bg-neutral-50/60 dark:bg-neutral-800/40">
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                      <div className="flex items-center gap-2">
-                        <Clock className="w-3.5 h-3.5 text-neutral-400" />
-                        <span className="text-xs font-bold text-neutral-800 dark:text-neutral-100">{range}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-semibold text-neutral-400">{seg.record_count.toLocaleString()} records · {seg.headers.length} headers</span>
-                        {seg.unmapped_headers.length > 0 ? (
-                          <>
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full text-rose-600 bg-rose-50 dark:bg-rose-900/30">
-                              <AlertCircle className="w-3 h-3" /> {seg.unmapped_headers.length} unmapped
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => onMapColumns(seg)}
-                              className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-violet-600 hover:bg-violet-700 text-white transition-colors cursor-pointer"
-                            >
-                              <Wrench className="w-3 h-3" /> Map these columns
-                            </button>
-                          </>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full text-emerald-700 bg-emerald-50 dark:bg-emerald-900/30">
-                            <CheckCircle2 className="w-3 h-3" /> fully mapped
-                          </span>
-                        )}
-                        {onRunParse && !isNaN(opNum) && (
-                          <button
-                            type="button"
-                            onClick={() => onRunParse(opNum, `OP ${stationOp}`, segmentRange(seg))}
-                            title="Drain only this date range into _TRACEABILITY"
-                            className="inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-sky-600 hover:bg-sky-700 text-white transition-colors cursor-pointer"
-                          >
-                            <Play className="w-3 h-3" /> Parse this range
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    {seg.new_headers_vs_previous.length > 0 && (
-                      <div className="mt-2.5 flex flex-wrap gap-1.5">
-                        <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wide mr-1">New vs previous:</span>
-                        {seg.new_headers_vs_previous.map(h => (
-                          <span key={h} className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">{h}</span>
-                        ))}
-                      </div>
-                    )}
-                    {seg.unmapped_headers.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wide mr-1">Unmapped:</span>
-                        {seg.unmapped_headers.map(h => (
-                          <span key={h} className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300">{h}</span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {options.map(({ segment, range }, i) => (
+                <Fragment key={i}>
+                  <StructureSegmentCard
+                    segment={segment}
+                    range={range}
+                    onMapColumns={onMapColumns}
+                    onParseRange={onRunParse && !isNaN(opNum) ? selected => onRunParse(opNum, `OP ${stationOp}`, selected) : undefined}
+                  />
+                </Fragment>
+              ))}
             </div>
           )}
         </div>
@@ -4011,11 +4070,13 @@ interface PipelineState {
 
 function AnalysisPipelineOverlay({
   state,
+  paused,
   onCancel,
   onRetry,
   onMinimize,
 }: {
   state: PipelineState;
+  paused: boolean;
   onCancel: () => void;
   onRetry: () => void;
   onMinimize: () => void;
@@ -4045,7 +4106,7 @@ function AnalysisPipelineOverlay({
           </button>
         )}
         <div className="relative w-28 h-28 flex items-center justify-center">
-          {!error && [0, 1].map(i => (
+          {!error && !paused && [0, 1].map(i => (
             <motion.span
               key={i}
               className="absolute inset-0 rounded-full border-2 border-sky-400/40"
@@ -4058,14 +4119,14 @@ function AnalysisPipelineOverlay({
               <XCircle className="w-9 h-9 text-rose-500" />
             ) : (
               <motion.div
-                animate={{ y: [0, -4, 0] }}
+                animate={{ y: paused ? 0 : [0, -4, 0] }}
                 transition={{ duration: 1.4, repeat: Infinity, ease: 'easeInOut' }}
               >
                 <Database className="w-9 h-9 text-sky-500" />
               </motion.div>
             )}
           </div>
-          {!error && [0, 1, 2].map(i => (
+          {!error && !paused && [0, 1, 2].map(i => (
             <motion.span
               key={i}
               className="absolute w-1.5 h-1.5 rounded-full bg-sky-400"
@@ -4084,9 +4145,9 @@ function AnalysisPipelineOverlay({
         ) : (
           <div className="flex flex-col items-center gap-1.5 text-center w-full">
             <p className="text-sm font-bold text-neutral-800 dark:text-neutral-100">
-              {phase === 'classify' ? 'Classifying error records…' : 'Analyzing error…'}
+              {paused ? 'Paused' : phase === 'classify' ? 'Classifying error records…' : 'Analyzing error…'}
             </p>
-            <p className="text-[12px] text-neutral-400">{label}</p>
+            <p className="text-[12px] text-neutral-400">{paused ? 'Resume from the Process Monitor.' : label}</p>
             <div className="w-full h-2 rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden mt-2">
               <motion.div
                 className="h-full rounded-full bg-sky-500"
@@ -4128,6 +4189,7 @@ export function FixErrorWizardModal({
   onMinimizeChange,
   onClose,
   onDone,
+  onOperationChange,
   onToast,
   initialOp = '',
   initialErrorCode,
@@ -4137,12 +4199,14 @@ export function FixErrorWizardModal({
   dbName,
   taskTray,
   taskId,
+  onConfirmSql,
 }: {
   open: boolean;
   minimized: boolean;
   onMinimizeChange: (m: boolean) => void;
   onClose: () => void;
   onDone: () => void;
+  onOperationChange?: (op: number) => void;
   onToast: (msg: string, type: ToastType) => void;
   initialOp?: string;
   initialErrorCode?: number;
@@ -4154,6 +4218,7 @@ export function FixErrorWizardModal({
   dbName: string;
   taskTray: TaskTray;
   taskId: string;
+  onConfirmSql: (sql: string, onConfirm: () => void) => void;
 }) {
   // Deep-link desde el popup de Drain ("Fix now" en un error en vivo): auto-carga
   // los errores de initialOp y simula un click en el grupo de initialErrorCode, una
@@ -4167,10 +4232,13 @@ export function FixErrorWizardModal({
   const [errors, setErrors] = useState<TraceActiveError[]>([]);
   const [loadingErrors, setLoadingErrors] = useState(false);
   const [selectedError, setSelectedError] = useState<TraceActiveError | null>(null);
-  const [variantsByCode, setVariantsByCode] = useState<Record<number, ErrorVariantDetail[]>>({});
+  const [classifiedVariants, setClassifiedVariants] = useState<Record<string, Record<number, ErrorVariantDetail[]>>>({});
+  const classificationScope = JSON.stringify([dbName.toLowerCase(), activeOp]);
   const [loadingVariantsCode, setLoadingVariantsCode] = useState<number | null>(null);
   const [pipelineState, setPipelineState] = useState<{ phase: 'classify' | 'analyze'; pct: number; label: string; error: string | null } | null>(null);
   const pipelineRetryRef = useRef<(() => void) | null>(null);
+  const pipelinePauseRef = useRef<((paused: boolean) => Promise<void>) | undefined>(undefined);
+  const pipelinePaused = taskTray.tasks.find(task => task.id === taskId)?.status === 'paused';
 
   // Publica el progreso del pipeline (classify/analyze) en la bandeja compartida de
   // procesos en segundo plano, para poder minimizarlo (ver AnalysisPipelineOverlay).
@@ -4182,9 +4250,13 @@ export function FixErrorWizardModal({
       status: state.error ? 'error' : 'running',
       pct: state.pct,
       detail: state.error ?? state.label,
+      onRetry: state.error ? () => pipelineRetryRef.current?.() : undefined,
+      setPaused: state.error ? undefined : pipelinePauseRef.current,
       onStop: () => {
         abortMapRef.current.get('pipeline')?.abort();
         abortMapRef.current.delete('pipeline');
+        setLoadingVariantsCode(null);
+        setFixValidLoading(false);
         setPipelineState(null);
         taskTray.remove(taskId);
         onMinimizeChange(false);
@@ -4210,6 +4282,8 @@ export function FixErrorWizardModal({
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const finishPipelineTask = (success: boolean) => {
+    pipelineRetryRef.current = null;
+    pipelinePauseRef.current = undefined;
     if (success) {
       taskTray.upsert({
         id: taskId,
@@ -4238,12 +4312,12 @@ export function FixErrorWizardModal({
   const [dupDataLoading, setDupDataLoading] = useState(false);
   const [fixValidation, setFixValidation] = useState<{ total: number; matching_pattern: number | null; all_match: boolean } | null>(null);
   const [fixValidLoading, setFixValidLoading] = useState(false);
+  const [fixValidationError, setFixValidationError] = useState<string | null>(null);
   const [variantValidation, setVariantValidation] = useState<{ loading: boolean; count: number | null; sampleIds: number[]; message: string } | null>(null);
   const [emptyHeaderActions, setEmptyHeaderActions] = useState<EmptyHeaderAction[]>([]);
   const [dupPreviewConfirmed, setDupPreviewConfirmed] = useState(false);
   const [dupPreviewExpanded, setDupPreviewExpanded] = useState(false);
   const [ehSamples, setEhSamples] = useState<TraceBufferDataSample[]>([]);
-  const [ehSamplesLoading, setEhSamplesLoading] = useState(false);
   const [ehPreviewConfirmed, setEhPreviewConfirmed] = useState(false);
   const [ehPreviewExpanded, setEhPreviewExpanded] = useState(false);
   const [ehStepExecuted, setEhStepExecuted] = useState<Record<number, boolean>>({});
@@ -4265,6 +4339,7 @@ export function FixErrorWizardModal({
   const [e11AppendValue, setE11AppendValue] = useState('');
   const [e11AppendDone, setE11AppendDone] = useState(false);
   const [stationInfo, setStationInfo] = useState<TraceStationInfo[]>([]);
+  const assemblyStations = useAssemblyStations(dbName, activeOp, analysis?.result?.group_id ?? null, stationInfo);
   // Ref to block runAnalysisPipeline if fetchErrors was called in the same event loop tick
   const fetchingRef = useRef(false);
   const [excludedHeaders, setExcludedHeaders] = useState<Set<string>>(new Set());
@@ -4307,7 +4382,7 @@ export function FixErrorWizardModal({
       setErrors([]);
       setLoadingErrors(false);
       setSelectedError(null);
-      setVariantsByCode({});
+      setClassifiedVariants({});
       setLoadingVariantsCode(null);
       setExpandedCodes(new Set());
       setAnalysis(null);
@@ -4319,11 +4394,11 @@ export function FixErrorWizardModal({
       setDupDataLoading(false);
       setFixValidation(null);
       setFixValidLoading(false);
+      setFixValidationError(null);
       setEmptyHeaderActions([]);
       setDupPreviewConfirmed(false);
       setDupPreviewExpanded(false);
       setEhSamples([]);
-      setEhSamplesLoading(false);
       setEhPreviewConfirmed(false);
       setEhPreviewExpanded(false);
       setEhStepExecuted({});
@@ -4394,13 +4469,13 @@ export function FixErrorWizardModal({
     if (isNaN(op)) { onToast('Enter a valid numeric StationOP.', 'error'); return; }
     fetchingRef.current = true;
     setActiveOp(op);
+    onOperationChange?.(op);
     setLoadingErrors(true);
     setErrors([]);
     setStationInfo([]);
     setSelectedError(null);
-    setVariantsByCode({});
     setLoadingVariantsCode(null);
-    setExpandedCodes(new Set());
+    if (op !== activeOp) setExpandedCodes(new Set());
     setStep(1);
     setAnalysis(null);
     abortMapRef.current.get('pipeline')?.abort();
@@ -4411,6 +4486,9 @@ export function FixErrorWizardModal({
     setVariantValidation(null);
     setExcludedHeaders(new Set());
     setRemoveSelectedPositions(new Set());
+    setEhPreviewConfirmed(false);
+    setEhStepExecuted({});
+    setEhSamples([]);
     try {
       const [e, info] = await Promise.all([
         ApiService.getTraceActiveErrors(op),
@@ -4446,22 +4524,30 @@ export function FixErrorWizardModal({
 
   // Fase B del pipeline: analiza un error ya resuelto (variante conocida) con progreso real
   // por pasos completados. basePct/pctSpan permiten re-escalar cuando corre después de Fase A.
-  const runAnalysisPipeline = async (errorEntry: TraceActiveError, basePct: number, pctSpan: number) => {
+  const runAnalysisPipeline = async (errorEntry: TraceActiveError, basePct: number, pctSpan: number, reconnecting = false) => {
     if (activeOp === null) return;
-    if (fetchingRef.current) return;
+    if (fetchingRef.current || (reconnecting && abortMapRef.current.has('pipeline'))) return;
 
     abortMapRef.current.get('pipeline')?.abort();
     const ctrl = new AbortController();
     abortMapRef.current.set('pipeline', ctrl);
     const signal = ctrl.signal;
+    const pause = createAnalysisPause(signal);
+    pipelinePauseRef.current = pause.setPaused;
+    pipelineRetryRef.current = () => { void runAnalysisPipeline(errorEntry, basePct, pctSpan, true); };
+    setFixValidation(null);
+    setFixValidLoading(false);
+    setFixValidationError(null);
 
-    taskTray.start({
+    const publish = reconnecting ? taskTray.upsert : taskTray.start;
+    publish({
       id: taskId,
       kind: 'classify',
       title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
       status: 'running',
       pct: basePct,
       detail: 'Starting analysis…',
+      setPaused: pause.setPaused,
       onStop: () => {
         ctrl.abort();
         abortMapRef.current.delete('pipeline');
@@ -4473,6 +4559,17 @@ export function FixErrorWizardModal({
 
     setExcludedHeaders(new Set());
     setRemoveSelectedPositions(new Set());
+    setEhPreviewConfirmed(false);
+    setEhPreviewExpanded(false);
+    setEhStepExecuted({});
+    setEhSamples([]);
+    setSqlOverrides(prev => {
+      const next = { ...prev };
+      delete next.eh_update;
+      delete next.eh_insert;
+      delete next.eh_reset;
+      return next;
+    });
 
     const code = errorEntry.Error_Code;
     const catalogEntry = ERROR_CATALOG_MAP.get(code) ?? null;
@@ -4491,28 +4588,68 @@ export function FixErrorWizardModal({
 
     let processed = 0;
     let total = 1;
+    let lastPct = basePct;
+    let analysisReady = false;
     const report = (label: string) => {
       const frac = Math.min(processed / Math.max(total, 1), 1);
-      const next = { phase: 'analyze' as const, pct: basePct + frac * pctSpan, label, error: null };
-      setPipelineState(next);
+      lastPct = Math.min(99, Math.max(lastPct, basePct + frac * pctSpan));
+      const next = { phase: 'analyze' as const, pct: lastPct, label, error: null };
+      if (!analysisReady) setPipelineState(next);
       publishPipelineTask(next);
     };
+    const openAnalysis = () => {
+      analysisReady = true;
+      setPipelineState(null);
+      setStep(2);
+    };
     report('Starting analysis…');
+    const onConnectionRetry = (attempt: number) => report(`Connection lost · retry ${attempt}/2`);
+    const atCheckpoint = async <T,>(request: () => Promise<T>) => {
+      await pause.checkpoint();
+      const result = await request();
+      await pause.checkpoint();
+      return result;
+    };
+    const requestAnalysis = <T,>(request: () => Promise<T>) =>
+      ApiService.retryConnection(() => atCheckpoint(request), signal, onConnectionRetry);
+    const validate = async (dataFilterSql: string | null, patternSql: string | null) => {
+      setFixValidLoading(true);
+      report('Validating fix pattern…');
+      try {
+        const result = await requestAnalysis(() => ApiService.validateFix({
+          station_op: activeOp,
+          error_code: code,
+          db_name: dbName,
+          data_filter_sql: dataFilterSql,
+          pattern_sql: patternSql,
+        }, signal));
+        setFixValidation(result);
+      } finally {
+        if (abortMapRef.current.get('pipeline') === ctrl) setFixValidLoading(false);
+      }
+    };
 
     try {
+      if (errorEntry.detected_variant === 'empty_measurement') {
+        const filter = errorEntry.data_filter_sql;
+        if (dbName.toLowerCase() !== 'nextrace_cd6' || activeOp !== 1920 || code !== 12 || !filter) {
+          throw new Error('Could not verify the scope for this empty measurement repair.');
+        }
+        const emptyMeasurementSql = `UPDATE [NexTrace_CD6].[dbo].[TA_BUFFER_TABLE] WITH (ROWLOCK)\nSET DATA = '', [Counter] = 0, PROCESSING_ERROR = 0\nWHERE StationOP = 1920 AND PROCESSING_ERROR = 12\n  AND (${filter});`;
+        setAnalysis({ ...initAnalysis(), catalogEntry, emptyMeasurementSql });
+        openAnalysis();
+        await validate(filter, null);
+        finish();
+        return;
+      }
+
       // Fast path for non-mapping errors: single validate-fix call
       if (catalogEntry && catalogEntry.category !== 'mapping') {
-        total = 1;
         const dfs = errorEntry.data_filter_sql ?? null;
         const resetSql = buildResetSql(activeOp, code, dbName, dfs, errorEntry.Records);
-        report('Validating fix pattern…');
-        setFixValidLoading(true);
-        setFixValidation(null);
-        const r = await ApiService.validateFix({ station_op: activeOp, error_code: code, data_filter_sql: dfs, pattern_sql: null }, signal);
-        setFixValidation(r);
-        setFixValidLoading(false);
         setAnalysis({ ...initAnalysis(), catalogEntry, resetSql, loading: false });
-        setStep(2);
+        openAnalysis();
+        await validate(dfs, null);
         finish();
         return;
       }
@@ -4525,7 +4662,7 @@ export function FixErrorWizardModal({
       if (needsSignature) {
         report('Resolving error signature…');
         try {
-          const variants = await ApiService.getTraceErrorSignature(activeOp, code, signal);
+          const variants = await requestAnalysis(() => ApiService.getTraceErrorSignature(activeOp, code, signal));
           dataFilterSql = variants[0]?.data_filter_sql ?? null;
           const seen = new Set<string>();
           const deduped = variants.filter(v => {
@@ -4544,33 +4681,26 @@ export function FixErrorWizardModal({
             return [...rest, ...enriched].sort((a, b) => b.Records - a.Records);
           });
         } catch (e) {
-          if ((e as Error).name === 'AbortError') throw e;
+          if ((e as Error).name === 'AbortError' || ApiService.isConnectionFailure(e)) throw e;
         }
         processed++;
       }
 
-      const triggerFixValidation = (patternSql: string | null) => {
-        if (activeOp === null) return;
-        setFixValidLoading(true);
-        setFixValidation(null);
-        ApiService.validateFix({
-          station_op: activeOp,
-          error_code: code,
-          data_filter_sql: dataFilterSql,
-          pattern_sql: patternSql,
-        }, signal)
-          .then(r => setFixValidation(r))
-          .catch(() => {})
-          .finally(() => setFixValidLoading(false));
-      };
-
       report('Fetching raw record…');
-      const recordId = errorEntry.sample_id ?? errorEntry.Oldest_ID;
-      const rawRes = await ApiService.getTraceDataRaw(recordId, signal);
+      let recordId = errorEntry.sample_id ?? errorEntry.Oldest_ID;
+      let rawRes = await requestAnalysis(() => ApiService.getTraceDataRaw(recordId, signal, dbName));
+      if (!rawRes.found || !rawRes.data) {
+        const candidates = await requestAnalysis(() => ApiService.getTraceBufferDataSamples(activeOp, code, dataFilterSql, signal, dbName));
+        const sample = candidates.find(candidate => candidate.data) ?? candidates[0];
+        if (!sample) throw new Error('No matching sample remains in this database. Reload the error variants and try again.');
+        recordId = sample.ID;
+        rawRes = { data: sample.data, found: true };
+        setSelectedError(previous => previous ? { ...previous, sample_id: sample.ID } : previous);
+      }
       processed++;
       report('Analyzing mapping…');
       const raw = rawRes.data;
-      const result = await ApiService.analyzeTraceMapping(recordId, signal);
+      const result = await requestAnalysis(() => ApiService.analyzeTraceMapping(recordId, signal, dbName));
       processed++;
       const onlyInData = result.diff.filter(d => d.Status === 'Only in data!');
       const groupId = result.group_id;
@@ -4582,9 +4712,9 @@ export function FixErrorWizardModal({
       let nextOffset = 0;
       if (groupId && onlyInData.length > 0) {
         try {
-          const nxt = await ApiService.getTraceNextPosition(groupId, signal);
+          const nxt = await requestAnalysis(() => ApiService.getTraceNextPosition(groupId, signal));
           nextOffset = nxt.next_position;
-        } catch (e) { if ((e as Error).name === 'AbortError') throw e; }
+        } catch (e) { if ((e as Error).name === 'AbortError' || ApiService.isConnectionFailure(e)) throw e; }
         processed++;
       }
       report('Loading current mapping…');
@@ -4592,12 +4722,9 @@ export function FixErrorWizardModal({
       let mappingRows: TraceMappingRow[] = [];
       const sampleRecords: TraceErrorSample[] = [];
       if (groupId) {
-        try {
-          mappingRows = await ApiService.getTraceMappingForGroup(groupId, dbName, signal);
-        } catch (e) { if ((e as Error).name === 'AbortError') throw e; }
+        mappingRows = await requestAnalysis(() => ApiService.getTraceMappingForGroup(groupId, dbName, signal));
         processed++;
       }
-      report('Validating fix pattern…');
 
       // Known mapped headers let parseDataString recognize a header name the
       // station split with an extra comma (e.g. "SPARE 1" -> "SPARE","1") instead
@@ -4606,7 +4733,7 @@ export function FixErrorWizardModal({
       const dataRows = parseDataString(raw, mappedHeaderSet);
       const splitHeaderPairs = findKnownSplitHeaderPairs(raw, mappedHeaderSet);
 
-      const error12Variant = (code === 12) ? detectError12Variant(dataRows, result) : null;
+      const error12Variant = (code === 12) ? detectError12Variant(dataRows, result, groupId ? mappingRows : null) : null;
       setStep3NoHeadersMode(error12Variant === 'no_headers' && dataRows.length === 0 ? 'clear_data' : 'manual_columns');
 
       // Compute trailing empty token count for the trailing_empty_tokens variant
@@ -4668,6 +4795,30 @@ export function FixErrorWizardModal({
       const splitHeaderFixSql = splitHeaderPairs.length > 0
         ? buildSplitHeaderFixSql(splitHeaderPairs, activeOp, code, dbName)
         : '';
+      const emptyHeaderRows = dataRows.filter(r => r.issue === 'Empty header');
+      const emptyHeaderRepair = error12Variant === 'empty_headers'
+        ? getEmptyHeaderRepairScope(recordId, errorEntry.data_filter_sql, raw, dataRows)
+        : null;
+      if (error12Variant === 'empty_headers') {
+        setEmptyHeaderActions(emptyHeaderRows.map(r => ({
+          pairIndex: r.pos,
+          value: r.value,
+          action: 'rename',
+          newName: '',
+          numeric: false,
+        })));
+        if (emptyHeaderRepair && groupId && (result.station_op === null || result.station_op === activeOp)) {
+          report('Loading matching repair samples…');
+          const filter = `(${emptyHeaderRepair.filter}) AND (${buildHeaderStructureGuard(emptyHeaderRepair.headers)})`;
+          try {
+            const samples = await atCheckpoint(() => ApiService.getTraceBufferDataSamples(activeOp, code, filter, signal, dbName));
+            signal.throwIfAborted();
+            setEhSamples(samples);
+          } catch (error) {
+            if (signal.aborted) throw error;
+          }
+        }
+      }
       setAnalysis({
         loading: false, result, rawData: raw, dataRows, error: null,
         insertSql, resetSql, nextOffset: startPos, editRows, fixEdits,
@@ -4676,45 +4827,36 @@ export function FixErrorWizardModal({
         catalogEntry, error12Variant, trailingCommaCount, mappingRows, sampleRecords,
         glueFixSql, glueExecuted: false,
         splitHeaderFixSql, splitHeaderPairs, splitHeaderExecuted: false,
+        emptyHeaderRepair,
       });
       if (error12Variant === 'duplicate_columns') {
         setDupDataLoading(true);
-        ApiService.getTraceBufferDataSamples(activeOp, code, undefined, signal)
+        atCheckpoint(() => ApiService.getTraceBufferDataSamples(activeOp, code, undefined, signal))
           .then(rows => setDupDataSamples(rows.slice(0, 5)))
           .catch(() => {})
           .finally(() => setDupDataLoading(false));
       }
-      const emptyHeaderRows = dataRows.filter(r => r.issue === 'Empty header');
-      if (error12Variant === 'empty_headers') {
-        setEmptyHeaderActions(emptyHeaderRows.map(r => ({
-          pairIndex: r.pos,
-          value: r.value ?? '',
-          action: 'delete' as const,
-          newName: '',
-        })));
-        setEhSamplesLoading(true);
-        ApiService.getTraceBufferDataSamples(activeOp!, code, dataFilterSql, signal)
-          .then(s => setEhSamples(s))
-          .catch(() => {})
-          .finally(() => setEhSamplesLoading(false));
-      }
-      triggerFixValidation(
+      openAnalysis();
+      await validate(dataFilterSql,
         error12Variant === 'duplicate_columns'
           ? buildFixGuardSql(deriveFixOps(raw, activeFixes))
           : buildPatternSql(error12Variant, emptyHeaderRows)
       );
-      setStep(2);
       finish();
     } catch (err: unknown) {
+      if (abortMapRef.current.get('pipeline') !== ctrl) return;
+      abortMapRef.current.delete('pipeline');
+      setFixValidLoading(false);
       if ((err as Error).name === 'AbortError') {
         // Cancelado externamente (Stop / cambio de estación / cierre del wizard) —
         // quien lo canceló ya limpió la bandeja; aquí solo soltamos el estado local.
-        abortMapRef.current.delete('pipeline');
         setPipelineState(null);
         return;
       }
-      setPipelineState({ phase: 'analyze', pct: basePct, label: '', error: (err as Error).message });
-      publishPipelineTask({ phase: 'analyze', pct: basePct, label: '', error: (err as Error).message });
+      const failed = { phase: 'analyze' as const, pct: lastPct, label: '', error: (err as Error).message };
+      if (analysisReady) setFixValidationError(failed.error);
+      else setPipelineState(failed);
+      publishPipelineTask(failed);
     }
   };
 
@@ -4818,6 +4960,10 @@ export function FixErrorWizardModal({
   };
 
   const execSqlWizard = async (key: string, sql: string, onDone: () => void) => {
+    if (step !== 1 && fixValidLoading) {
+      onToast('Wait for record validation to finish.', 'info');
+      return;
+    }
     abortMapRef.current.get(key)?.abort();
     const ctrl = new AbortController();
     abortMapRef.current.set(key, ctrl);
@@ -4882,8 +5028,23 @@ export function FixErrorWizardModal({
     { num: 3, label: 'Fix' },
   ];
 
+  const backToErrors = () => {
+    setStep(1);
+    setSelectedError(null);
+    setAnalysis(null);
+    setFixValidation(null);
+    setExcludedHeaders(new Set());
+    setRemoveSelectedPositions(new Set());
+  };
+
+  const finishFix = () => {
+    onDone();
+    if (initialRecordId === undefined) backToErrors();
+  };
+
   // Agrupar errors por Error_Code para el nuevo diseño de Active Errors
   const errorGroups = useMemo(() => {
+    const variantsByCode = classifiedVariants[classificationScope] ?? {};
     const map = new Map<number, TraceActiveError[]>();
     for (const err of errors) {
       const list = map.get(err.Error_Code) ?? [];
@@ -4907,7 +5068,7 @@ export function FixErrorWizardModal({
     }).sort((a, b) =>
       (a.dateFrom ?? '').localeCompare(b.dateFrom ?? '') || a.code - b.code
     );
-  }, [errors, variantsByCode]);
+  }, [errors, classifiedVariants, classificationScope]);
 
   // Una vez cargados los errores de initialOp, simula el click en el grupo de
   // initialErrorCode — mismo efecto que el usuario clickeando el header a mano
@@ -5003,6 +5164,23 @@ export function FixErrorWizardModal({
                   );
                 })}
               </div>
+              <AnimatePresence>
+                {step !== 1 && assemblyStations.length > 0 && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 15 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -15 }}
+                    transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+                    className="mt-5 flex w-fit items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300"
+                  >
+                    <Link2 className="h-4 w-4 shrink-0" />
+                    <span className="text-xs font-semibold">
+                      This station assembles another component
+                      <span className="ml-2 font-mono text-[11px] font-normal">{assemblyStations.join(', ')}</span>
+                    </span>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
 
             {/* Content */}
@@ -5297,86 +5475,122 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                             trailing_empty_tokens:{ label: 'Trailing Commas',  color: 'bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300', dot: 'bg-yellow-400' },
                             no_headers:           { label: 'No Headers',       color: 'bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300', dot: 'bg-purple-400' },
                             no_mapping:           { label: 'No Mapping',       color: 'bg-slate-100 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400',    dot: 'bg-slate-400' },
+                            mapping_review:       { label: 'Review Mapping',   color: 'bg-slate-100 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400',    dot: 'bg-slate-400' },
                           };
                           return errorGroups.map(group => {
                             const ce = ERROR_CATALOG_MAP.get(group.code);
                             const isLoadingThisGroup = loadingVariantsCode === group.code;
                             const isExpanded = expandedCodes.has(group.code);
                             const showVariantCards = isExpanded && group.allVariants.length > 1;
-                            const isGroupSelected = !showVariantCards && selectedError?.Error_Code === group.code && !selectedError?.detected_variant;
+                            const isGroupSelected = !showVariantCards && selectedError?.Error_Code === group.code;
 
-                            const selectGroupDirectly = (basePct = 0, pctSpan = 100) => {
-                              const entry: TraceActiveError = { ...group.entries[0], detected_variant: null, dup_headers: [] };
+                            const selectGroupDirectly = (variant: ErrorVariantDetail | undefined, basePct = 0, pctSpan = 100) => {
+                              const parent = group.entries[0];
+                              const entry: TraceActiveError = variant
+                                ? selectErrorVariant(parent, variant)
+                                : { ...parent, Records: 0, detected_variant: null, dup_headers: [] };
                               setSelectedError(entry);
-                              pipelineRetryRef.current = () => { void runAnalysisPipeline(entry, basePct, pctSpan); };
                               void runAnalysisPipeline(entry, basePct, pctSpan);
                             };
 
-                            const handleGroupHeaderClick = () => {
-                              if (isLoadingThisGroup) return;
-                              if (!group.variantsLoaded) {
+                            const handleGroupHeaderClick = (retryRunId?: string, previousPct = 0) => {
+                              if (retryRunId ? abortMapRef.current.has('pipeline') : isLoadingThisGroup) return;
+                              if (retryRunId || !group.variantsLoaded) {
                                 setLoadingVariantsCode(group.code);
                                 abortMapRef.current.get('pipeline')?.abort();
                                 const ctrl = new AbortController();
                                 abortMapRef.current.set('pipeline', ctrl);
-                                const startState = { phase: 'classify' as const, pct: 0, label: 'Starting…', error: null };
+                                const runId = retryRunId ?? ApiService.createProcessRunId();
+                                const pause = bindRemotePause(ctrl.signal, runId);
+                                pipelinePauseRef.current = pause.setPaused;
+                                let lastPct = previousPct;
+                                const startState = { phase: 'classify' as const, pct: lastPct, label: 'Starting…', error: null };
                                 setPipelineState(startState);
-                                taskTray.start({
+                                const publish = retryRunId ? taskTray.upsert : taskTray.start;
+                                publish({
                                   id: taskId,
                                   kind: 'classify',
                                   title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
                                   status: 'running',
-                                  pct: 0,
+                                  pct: lastPct,
                                   detail: startState.label,
+                                  setPaused: pause.setPaused,
                                   onStop: () => {
                                     ctrl.abort();
                                     abortMapRef.current.delete('pipeline');
+                                    setLoadingVariantsCode(null);
                                     setPipelineState(null);
                                     taskTray.remove(taskId);
                                     onMinimizeChange(false);
                                   },
                                 });
-                                pipelineRetryRef.current = handleGroupHeaderClick;
+                                pipelineRetryRef.current = () => handleGroupHeaderClick(runId, lastPct);
                                 ApiService.streamErrorVariants(
                                   activeOp ?? 0,
                                   group.code,
                                   ev => {
+                                    if (ctrl.signal.aborted || ev.error || ev.done) return;
                                     const label = ev.phase === 'finalize'
                                       ? `Finalizing ${ev.processed.toLocaleString()} / ${ev.total.toLocaleString()} groups…`
+                                      : ev.phase === 'mapping'
+                                      ? 'Checking station mappings…'
                                       : ev.phase === 'cache'
                                       ? 'Saving classification cache…'
                                       : ev.phase === 'merge'
                                       ? 'Merging worker results…'
                                       : `Classifying ${ev.processed.toLocaleString()} / ${ev.total.toLocaleString()} records…`;
+                                    const pct = Math.min(100, Math.max(0, ev.progress));
+                                    const stagePct = ev.phase === 'finalize' ? 63 + pct * 0.06
+                                      : ev.phase === 'mapping' ? 61
+                                      : ev.phase === 'merge' || ev.phase === 'cache' ? 58
+                                      : pct * 0.55;
                                     const next = {
                                       phase: 'classify' as const,
-                                      pct: Math.min(100, (ev.processed / Math.max(ev.total, 1)) * 100),
+                                      pct: lastPct = Math.max(lastPct, stagePct),
                                       label,
                                       error: null,
                                     };
                                     setPipelineState(next);
                                     publishPipelineTask(next);
                                   },
-                                  ctrl.signal
+                                  ctrl.signal,
+                                  attempt => {
+                                    const next = { phase: 'classify' as const, pct: lastPct, label: `Connection lost · retry ${attempt}/2`, error: null };
+                                    setPipelineState(next);
+                                    publishPipelineTask(next);
+                                  },
+                                  runId,
+                                  dbName,
                                 )
                                   .then(variants => {
+                                    if (ctrl.signal.aborted) return;
                                     abortMapRef.current.delete('pipeline');
-                                    setVariantsByCode(prev => ({ ...prev, [group.code]: variants }));
+                                    setLoadingVariantsCode(null);
+                                    setClassifiedVariants(prev => ({
+                                      ...prev,
+                                      [classificationScope]: { ...prev[classificationScope], [group.code]: variants },
+                                    }));
                                     if (variants.length > 1) {
                                       setPipelineState(null);
                                       finishPipelineTask(true);
                                       setExpandedCodes(prev => new Set(prev).add(group.code));
                                     } else {
-                                      selectGroupDirectly(70, 30);
+                                      selectGroupDirectly(variants[0], 70, 30);
                                     }
                                   })
                                   .catch(err => {
+                                    pause.release();
+                                    if (abortMapRef.current.get('pipeline') !== ctrl) return;
+                                    abortMapRef.current.delete('pipeline');
+                                    setLoadingVariantsCode(null);
                                     if ((err as Error).name === 'AbortError') { setPipelineState(null); return; }
-                                    const errState = { phase: 'classify' as const, pct: 0, label: '', error: (err as Error).message };
+                                    if (!ApiService.isConnectionFailure(err)) {
+                                      pipelineRetryRef.current = () => handleGroupHeaderClick(ApiService.createProcessRunId(), lastPct);
+                                    }
+                                    const errState = { phase: 'classify' as const, pct: lastPct, label: '', error: (err as Error).message };
                                     setPipelineState(errState);
                                     publishPipelineTask(errState);
-                                  })
-                                  .finally(() => setLoadingVariantsCode(null));
+                                  });
                                 return;
                               }
                               if (group.allVariants.length > 1) {
@@ -5387,7 +5601,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                 });
                                 return;
                               }
-                              selectGroupDirectly();
+                              selectGroupDirectly(group.allVariants[0]);
                             };
 
                             return (
@@ -5395,7 +5609,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                 {/* Header compacto del error */}
                                 <div
                                   ref={el => { if (el) groupHeaderRefs.current.set(group.code, el); }}
-                                  onClick={handleGroupHeaderClick}
+                                  onClick={() => handleGroupHeaderClick()}
                                   className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border-2 transition-all
                                     ${isLoadingThisGroup ? 'cursor-wait animate-pulse border-sky-300 bg-sky-50/60 dark:border-sky-800 dark:bg-sky-950/20' : 'cursor-pointer hover:border-slate-200 dark:hover:border-neutral-700 active:scale-[0.99]'}
                                     ${!isLoadingThisGroup && isGroupSelected ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/20' : ''}
@@ -5447,7 +5661,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                             const resetSql = buildResetSql(activeOp ?? 0, group.code, dbName, null, group.totalRecords);
                                             void execSqlWizard(`reset_all_${group.code}`, resetSql, () => {
                                               if (selectedError?.Error_Code === group.code) setSelectedError(null);
-                                              void fetchErrors();
+                                              void fetchErrors(activeOp?.toString());
                                             });
                                           }}
                                           className="ml-auto flex items-center gap-1.5 bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-3 py-1.5 text-[10px] font-bold transition-all active:scale-95 shadow-md cursor-pointer"
@@ -5477,6 +5691,16 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                       const dotColor = v.message ? 'bg-amber-400' : 'bg-slate-400';
                                       const spanishDesc = (() => {
                                         const m = v.message ?? '';
+                                        if (group.code === 12) return ({
+                                          no_mapping: 'No mapping configured for this station',
+                                          missing_columns: 'Columns missing from the mapping',
+                                          mapping_review: 'Mapping differs between stations; analyze the sample',
+                                          empty_headers: 'Empty headers in the DATA string',
+                                          empty_measurement: 'Empty measurement — can be reprocessed without DATA',
+                                          no_headers: 'No recognizable headers in DATA',
+                                          duplicate_columns: 'Duplicate headers in DATA',
+                                          trailing_empty_tokens: 'Extra empty tokens at the end of DATA',
+                                        })[v.variant];
                                         if (!m) return 'No error message recorded';
                                         if (group.code === 11) return 'Malformed DATA string — odd header/value token count';
                                         if (m.toUpperCase().startsWith('UNKNOWN COLUMN')) return 'Columns not recognized in the NexTrace mapping';
@@ -5488,26 +5712,21 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                       return (
                                         <button
                                           key={`${group.code}_${v.pattern_sql ?? v.sample_id}`}
+                                          disabled={!v.pattern_sql}
+                                          title={!v.pattern_sql ? 'This variant cannot be isolated safely. Reclassify or inspect a smaller range.' : undefined}
                                           onClick={() => {
-                                            const entry: TraceActiveError = {
-                                              ...parentEntry,
-                                              detected_variant: v.variant,
-                                              dup_headers: v.dup_headers,
-                                              sample_id: v.sample_id,
-                                              Records: v.Records,
-                                              data_filter_sql: v.pattern_sql,
-                                            };
+                                            const entry = selectErrorVariant(parentEntry, v);
                                             setSelectedError(entry);
                                             pipelineRetryRef.current = () => { void runAnalysisPipeline(entry, 0, 100); };
                                             void runAnalysisPipeline(entry, 0, 100);
-                                            if (activeOp !== null) {
+                                            if (activeOp !== null && v.variant !== 'empty_measurement') {
                                               setVariantValidation({ loading: true, count: null, sampleIds: [], message: v.message ?? '' });
-                                              ApiService.validateErrorMessageVariant(activeOp, group.code, v.message ?? '')
-                                                .then(res => setVariantValidation({ loading: false, count: res.count, sampleIds: res.sample_ids, message: v.message ?? '' }))
+                                              ApiService.validateFix({ station_op: activeOp, error_code: group.code, data_filter_sql: v.pattern_sql, pattern_sql: null })
+                                                .then(res => setVariantValidation({ loading: false, count: res.total, sampleIds: [v.sample_id], message: v.message ?? '' }))
                                                 .catch(() => setVariantValidation(prev => prev ? { ...prev, loading: false } : null));
                                             }
                                           }}
-                                          className={`w-full text-left flex items-center gap-3 px-4 py-3 rounded-xl border-2 transition-all cursor-pointer ${
+                                          className={`w-full text-left flex items-center gap-3 px-4 py-3 rounded-xl border-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                                             isVarSelected
                                               ? 'border-sky-400 bg-sky-50 dark:bg-sky-950/20'
                                               : 'border-slate-100 dark:border-neutral-800 hover:border-slate-200 dark:hover:border-neutral-700 bg-white dark:bg-neutral-900'
@@ -5516,7 +5735,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                           <div className={`w-2.5 h-2.5 rounded-full shrink-0 mt-0.5 ${dotColor}`} />
                                           <div className="flex-1 min-w-0">
                                             <div className="flex items-center gap-2 flex-wrap">
-                                              <span className="text-[12px] font-bold text-slate-700 dark:text-neutral-200">
+                                              <span title="Count at the time of classification" className="text-[12px] font-bold text-slate-700 dark:text-neutral-200">
                                                 {v.Records.toLocaleString()} records
                                               </span>
                                               <span className="text-[10px] font-medium text-slate-500 dark:text-neutral-400">
@@ -5524,6 +5743,9 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                               </span>
                                             </div>
                                             <p className="text-[10px] font-mono text-slate-400 dark:text-neutral-500 mt-0.5 truncate">{msgLabel}</p>
+                                            {v.station_id && <p className="text-[10px] font-mono text-slate-400 dark:text-neutral-500 mt-0.5">Station: {v.station_id}</p>}
+                                            {v.headers && v.headers.length > 0 && <p className="text-[10px] text-slate-400 dark:text-neutral-500 mt-0.5 truncate">Headers: {v.headers.map(header => header || '(empty)').join(' · ')}</p>}
+                                            {!v.pattern_sql && <p className="text-[10px] text-amber-600 mt-0.5">Cannot safely isolate this variant; reclassify or inspect a smaller range.</p>}
                                             {(v.date_from || v.date_to) && (
                                               <p className="text-[10px] text-slate-400 dark:text-neutral-500 mt-0.5 tabular-nums">
                                                 {v.date_from?.slice(0, 10) ?? '—'} → {v.date_to?.slice(0, 10) ?? '—'}
@@ -5599,6 +5821,20 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                           </p>
                         </div>
                       </div>
+                    )}
+                    {(fixValidLoading || fixValidationError) && (
+                      <div role="status" className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                        {fixValidLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <AlertTriangle className="h-4 w-4 text-amber-500" />}
+                        <span>{fixValidLoading ? 'Validating records…' : fixValidationError}</span>
+                        {!fixValidLoading && fixValidationError && (
+                          <button type="button" onClick={() => pipelineRetryRef.current?.()} className="font-semibold text-sky-700 hover:underline dark:text-sky-400">Retry</button>
+                        )}
+                      </div>
+                    )}
+                    {analysis?.emptyMeasurementSql && (
+                      <p className="text-sm text-slate-600 dark:text-slate-300">
+                        {selectedError?.headers?.[0]} has an empty value. The selected records can be queued for parsing without measurements.
+                      </p>
                     )}
 
                     {/* Error 12 — sub-variant detection result */}
@@ -6424,7 +6660,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                   ? v.matching_pattern !== null
                                     ? `${v.matching_pattern.toLocaleString()} / ${v.total.toLocaleString()} records confirmed (${pct}%)`
                                     : `${v.total.toLocaleString()} record${v.total !== 1 ? 's' : ''} will be processed`
-                                  : 'Validation not available'
+                                  : fixValidationError || 'Validation not available'
                               }
                             </p>
                             <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
@@ -6438,10 +6674,29 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               }
                             </p>
                           </div>
+                          {!fixValidLoading && fixValidationError && (
+                            <button type="button" onClick={() => pipelineRetryRef.current?.()} className="font-semibold text-xs text-sky-700 hover:underline dark:text-sky-400">Retry</button>
+                          )}
                         </div>
                       );
                     })()}
 
+                    {analysis?.emptyMeasurementSql && fixValidation?.all_match && !fixValidLoading && (
+                      <SqlBox
+                        sql={analysis.emptyMeasurementSql}
+                        label="Clear empty measurement and queue for parsing"
+                        loading={!!execLoading['empty_measurement']}
+                        done={analysis.fixExecuted}
+                        onStop={() => abortMapRef.current.get('empty_measurement')?.abort()}
+                        onExec={() => {
+                          const sql = analysis.emptyMeasurementSql;
+                          if (!sql) return;
+                          onConfirmSql(sql, () => { void execSqlWizard('empty_measurement', sql, () =>
+                            setAnalysis(prev => prev ? { ...prev, fixExecuted: true } : prev),
+                          ); });
+                        }}
+                      />
+                    )}
                     {/* Error 12 duplicate fix */}
                     {analysis?.error12Variant === 'duplicate_columns' && analysis && selectedError && (() => {
                       const activeFixes = analysis.fixEdits.filter(f =>
@@ -7405,8 +7660,33 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                     {/* ── empty_headers fix ─────────────────────────────────── */}
                     {analysis && selectedError && analysis.error12Variant === 'empty_headers' && (() => {
                       const emptyRows = emptyHeaderActions;
-                      const hasRenames = emptyRows.some(a => a.action === 'rename' && a.newName.trim());
+                      const names = emptyRows.filter(a => a.action === 'rename').map(a => a.newName.trim());
+                      const existingNames = new Set((analysis.mappingRows ?? []).map(row => row.NAME_IN_HEADER?.toLowerCase()));
+                      const missingRenames = emptyRows.filter(a => a.action === 'rename' && a.newName.trim() && !existingNames.has(a.newName.trim().toLowerCase()));
+                      const hasRenames = missingRenames.length > 0;
+                      const repairScope = analysis.emptyHeaderRepair;
+                      const sampleOp = analysis.result?.station_op;
+                      let previewError = '';
+                      if (sampleOp != null && sampleOp !== activeOp) {
+                        previewError = `The analyzed record belongs to OP ${sampleOp}. Select that operation to repair it.`;
+                      } else if (!analysis.result?.group_id) {
+                        previewError = 'The analyzed record has no mapping group.';
+                      } else if (!repairScope) {
+                        previewError = 'The raw DATA does not match the analyzed header/value pairs. Review its structure before repairing.';
+                      } else if (!ehSamples.length) {
+                        previewError = 'No matching repair samples were loaded. Return to Select Operation and analyze the variant again.';
+                      } else if (!names.length || names.some(name => !name || name.includes(','))) {
+                        previewError = 'Enter a name without commas for each header you are renaming.';
+                      } else if (new Set(names.map(name => name.toLowerCase())).size !== names.length) {
+                        previewError = 'Use a different name for each missing header.';
+                      }
+                      const allUpdatesDone = !!ehStepExecuted[0];
                       const dbNameSafe = dbName;
+                      const repairedHeaders = repairScope?.headers.flatMap((header, index) => {
+                        const action = emptyRows.find(item => item.pairIndex === index);
+                        return action?.action === 'delete' ? [] : [action?.action === 'rename' ? action.newName.trim() : header];
+                      }) ?? [];
+                      const affectedPositions = new Set(emptyRows.map(action => action.pairIndex));
 
                       return (
                         <div className="space-y-5">
@@ -7415,7 +7695,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               Action per unnamed pair
                             </p>
                             <p className="text-[12px] text-slate-500 dark:text-neutral-400">
-                              For each empty header, choose whether to <strong>remove</strong> the pair from the DATA string or <strong>rename</strong> the header.
+                              Name each header to preserve its value. Mark Numeric only for measurements; keep barcodes as text. The repair applies only to records matching this exact header structure.
                             </p>
                           </div>
 
@@ -7433,6 +7713,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                   <th className="px-3 py-2 text-left font-semibold text-neutral-500 dark:text-neutral-400">Current Value</th>
                                   <th className="px-3 py-2 text-left font-semibold text-neutral-500 dark:text-neutral-400 w-36">Action</th>
                                   <th className="px-3 py-2 text-left font-semibold text-neutral-500 dark:text-neutral-400">New Name</th>
+                                  <th className="px-3 py-2 text-left font-semibold text-neutral-500 dark:text-neutral-400">Numeric</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -7443,6 +7724,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                     <td className="px-3 py-2">
                                       <select
                                         value={a.action}
+                                        disabled={ehPreviewConfirmed}
                                         onChange={e => setEmptyHeaderActions(prev => prev.map((x, i) => i === idx ? { ...x, action: e.target.value as 'delete' | 'rename', newName: '' } : x))}
                                         className="w-full px-2 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px] font-mono text-neutral-800 dark:text-neutral-100 focus:outline-none focus:ring-1 focus:ring-sky-400"
                                       >
@@ -7455,7 +7737,8 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                         <input
                                           type="text"
                                           value={a.newName}
-                                          onChange={e => setEmptyHeaderActions(prev => prev.map((x, i) => i === idx ? { ...x, newName: e.target.value.replace(/\s/g, '_') } : x))}
+                                          disabled={ehPreviewConfirmed}
+                                          onChange={e => setEmptyHeaderActions(prev => prev.map((x, i) => i === idx ? { ...x, newName: e.target.value } : x))}
                                           placeholder="e.g. TORQUE_NM"
                                           style={{ textTransform: 'none' }}
                                           className="w-full px-2 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[11px] font-mono normal-case text-neutral-800 dark:text-neutral-100 placeholder:text-neutral-300 dark:placeholder:text-neutral-600 focus:outline-none focus:ring-1 focus:ring-sky-400"
@@ -7464,6 +7747,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                         <span className="text-[10px] italic text-rose-400 dark:text-rose-500">Value '{a.value}' will be discarded</span>
                                       )}
                                     </td>
+                                    <td className="px-3 py-2"><input type="checkbox" checked={a.numeric} disabled={ehPreviewConfirmed || a.action !== 'rename'} onChange={e => setEmptyHeaderActions(prev => prev.map((x, i) => i === idx ? { ...x, numeric: e.target.checked } : x))} aria-label={`Numeric for pair ${a.pairIndex + 1}`} /></td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -7486,11 +7770,8 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                     <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
                                   </div>
                                   <p className="text-[11px] font-bold uppercase tracking-widest text-amber-600 dark:text-amber-400">
-                                    Preview — {ehSamples.length > 0 ? `${ehSamples.length} sample record${ehSamples.length > 1 ? 's' : ''}` : 'Simulation'}
+                                    Preview — {ehSamples.length} sample record{ehSamples.length !== 1 ? 's' : ''}
                                   </p>
-                                  {ehSamplesLoading && (
-                                    <svg className="w-3.5 h-3.5 text-amber-400 animate-spin ml-auto" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/></svg>
-                                  )}
                                 </div>
                                 <p className="text-[11px] text-amber-700 dark:text-amber-400/80">
                                   Check that the change looks correct before running the UPDATE. Pairs highlighted in amber are the ones that will be modified.
@@ -7508,7 +7789,6 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                           for (let i = 0; i < p.length - 1; i += 2) r.push([p[i]?.trim() ?? '', p[i+1]?.trim() ?? '']);
                                           return r;
                                         })();
-                                        const affectedValues = new Set(emptyRows.map(a => a.value));
                                         return (
                                           <div key={sample.ID} className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
                                             <div className="px-2.5 py-1.5 bg-neutral-50 dark:bg-neutral-800/60 border-b border-neutral-200 dark:border-neutral-800">
@@ -7525,7 +7805,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                                 </thead>
                                                 <tbody>
                                                   {samplePairs.map(([h, v], pIdx) => {
-                                                    const isEmpty = h === '' && affectedValues.has(v);
+                                                    const isEmpty = affectedPositions.has(pIdx);
                                                     return (
                                                       <tr key={pIdx} className={isEmpty ? 'bg-amber-50/70 dark:bg-amber-950/20' : ''}>
                                                         <td className="px-2 py-1 font-mono text-neutral-400 border-b border-neutral-100 dark:border-neutral-800/50">{pIdx}</td>
@@ -7600,14 +7880,9 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                       })}
                                     </div>
                                   </div>
-                                ) : !ehSamplesLoading ? (
-                                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-3">
-                                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                                      Could not load sample records. Check the connection and try again.
-                                    </p>
-                                  </div>
                                 ) : null}
 
+                                {previewError && <p role="status" className="text-[11px] text-amber-700 dark:text-amber-400">{previewError}</p>}
                                 <div className="flex items-center justify-between pt-1">
                                   {ehSamples.length > 1 ? (
                                     <button
@@ -7622,7 +7897,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                   ) : <span />}
                                   <button
                                     onClick={() => setEhPreviewConfirmed(true)}
-                                    disabled={ehSamplesLoading}
+                                    disabled={!!previewError}
                                     className="bg-[#0B192C] hover:bg-slate-800 disabled:opacity-40 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
                                   >
                                     <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
@@ -7634,38 +7909,23 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                           )}
 
                           {/* UPDATE SQLs — shown after preview confirmed */}
-                          {ehPreviewConfirmed && (
+                          {ehPreviewConfirmed && repairScope && (
                             <>
-                              {emptyRows.map((a, idx) => {
-                                const sql = buildEmptyHeaderSql(
-                                  activeOp!, selectedError.Error_Code, dbNameSafe,
-                                  a.action, a.newName, selectedError.data_filter_sql ?? null
-                                );
-                                const key = `eh_update_${idx}`;
-                                const isRename = a.action === 'rename' && a.newName.trim();
-                                const label = isRename
-                                  ? `Step ${idx + 1} — Rename Pair ${a.pos + 1} → "${a.newName}"`
-                                  : `Step ${idx + 1} — Remove Pair ${a.pos + 1}`;
-                                return (
-                                  <Fragment key={key}>
-                                    <SqlBox
-                                      sql={sqlOverrides[key] ?? sql}
-                                      onExec={() => execSqlWizard(key, sqlOverrides[key] ?? sql, () =>
-                                        setEhStepExecuted(prev => ({ ...prev, [idx]: true }))
-                                      )}
-                                      onStop={() => abortMapRef.current.get(key)?.abort()}
-                                      loading={!!execLoading[key]}
-                                      done={ehStepExecuted[idx] ?? false}
-                                      label={label}
-                                      onSqlChange={s => setSqlOverrides(p => ({ ...p, [key]: s }))}
-                                    />
-                                  </Fragment>
-                                );
-                              })}
+                              {(() => {
+                                const key = 'eh_update';
+                                const sql = buildEmptyHeaderRepairSql(dbNameSafe, activeOp!, selectedError.Error_Code,
+                                  repairScope.filter, repairScope.headers, emptyRows);
+                                return <SqlBox sql={sqlOverrides[key] ?? sql}
+                                  onExec={() => execSqlWizard(key, sqlOverrides[key] ?? sql, () => setEhStepExecuted({ 0: true }))}
+                                  onStop={() => abortMapRef.current.get(key)?.abort()}
+                                  loading={!!execLoading[key]} done={allUpdatesDone}
+                                  label="Step 1 — Repair matching DATA structure"
+                                  onSqlChange={s => setSqlOverrides(p => ({ ...p, [key]: s }))} />;
+                              })()}
 
                               {/* INSERT for renamed columns */}
-                              {hasRenames && (() => {
-                                const renames = emptyRows.filter(a => a.action === 'rename' && a.newName.trim());
+                              {allUpdatesDone && hasRenames && (() => {
+                                const renames = missingRenames;
                                 const groupId = analysis.result?.group_id ?? analysis.result?.operation_id ?? null;
                                 const existingMax = Math.max(...(analysis.mappingRows ?? []).map(r => r.POSITION ?? 0), 0);
                                 const insertRows: EditableMapRow[] = renames.map((a) => ({
@@ -7673,15 +7933,18 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                   DISPLAY_NAME: a.newName.trim(),
                                   TYPE: '', FTC: false, FTQ_Error: false, FTQ_ErrorGroup: '',
                                   FTQ_TestOrder: '', Report: false, AssemblyName: '',
-                                  Numeric: true, Multiplier: '1.0', UOMCode: '', Y_Axis: true, X_Axis: true,
+                                  Numeric: a.numeric, Multiplier: '1.0', UOMCode: '', Y_Axis: true, X_Axis: true,
                                 }));
                                 const insertSql = buildInsertSql(groupId, insertRows, existingMax + 1, dbNameSafe);
                                 return (
                                   <SqlBox
                                     sql={sqlOverrides['eh_insert'] ?? insertSql}
-                                    onExec={() => execSqlWizard('insert', sqlOverrides['eh_insert'] ?? insertSql, () =>
-                                      setAnalysis(prev => prev ? { ...prev, sqlExecuted: true } : prev)
-                                    )}
+                                    onExec={() => {
+                                      const sql = sqlOverrides['eh_insert'] ?? insertSql;
+                                      onConfirmSql(sql, () => { void execSqlWizard('insert', sql, () =>
+                                        setAnalysis(prev => prev ? { ...prev, sqlExecuted: true } : prev)
+                                      ); });
+                                    }}
                                     onStop={() => abortMapRef.current.get('insert')?.abort()}
                                     loading={!!execLoading['insert']}
                                     done={analysis.sqlExecuted}
@@ -7692,10 +7955,12 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               })()}
 
                               {/* Reset PROCESSING_ERROR */}
-                              {analysis.resetSql && (
-                                <SqlBox
-                                  sql={sqlOverrides['eh_reset'] ?? analysis.resetSql}
-                                  onExec={() => execSqlWizard('reset', sqlOverrides['eh_reset'] ?? analysis.resetSql, () =>
+                              {allUpdatesDone && (!hasRenames || analysis.sqlExecuted) && analysis.resetSql && (() => {
+                                const sql = sqlOverrides['eh_reset'] ?? buildResetSql(activeOp!, selectedError.Error_Code, dbNameSafe,
+                                  `(${repairScope.filter}) AND (${buildHeaderStructureGuard(repairedHeaders)})`);
+                                return <SqlBox
+                                  sql={sql}
+                                  onExec={() => execSqlWizard('reset', sql, () =>
                                     setAnalysis(prev => prev ? { ...prev, resetExecuted: true } : prev)
                                   )}
                                   onStop={() => abortMapRef.current.get('reset')?.abort()}
@@ -7703,8 +7968,8 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                   done={analysis.resetExecuted}
                                   label="Last step — Reset PROCESSING_ERROR"
                                   onSqlChange={s => setSqlOverrides(p => ({ ...p, 'eh_reset': s }))}
-                                />
-                              )}
+                                />;
+                              })()}
                             </>
                           )}
                         </div>
@@ -7847,7 +8112,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
               <button
                 onClick={() => {
                   if (step === 1) onClose();
-                  else if (step === 2) { setStep(1); setExcludedHeaders(new Set()); setRemoveSelectedPositions(new Set()); }
+                  else if (step === 2) backToErrors();
                   else setStep(2);
                 }}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 text-[12px] font-semibold text-slate-600 dark:text-neutral-300 hover:bg-slate-50 dark:hover:bg-neutral-800 transition-all cursor-pointer"
@@ -7867,14 +8132,14 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                     ? (
                       <button
                         onClick={() => setStep(3)}
-                        disabled={selectedError?.Error_Code === 12 && !analysis?.error12Variant}
+                        disabled={selectedError?.Error_Code === 12 && !analysis?.error12Variant && !analysis?.emptyMeasurementSql}
                         className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#0B192C] hover:bg-sky-600 text-white text-[12px] font-bold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-md"
                       >
                         Continue to Fix →
                       </button>
                     ) : (
                       <button
-                        onClick={onDone}
+                        onClick={finishFix}
                         className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold transition-all active:scale-95 cursor-pointer shadow-md"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" /> Done
@@ -7884,18 +8149,13 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                 {step === 3 && (
                   <>
                     <button
-                      onClick={() => {
-                        setStep(1);
-                        setSelectedError(null);
-                        setAnalysis(null);
-                        setFixValidation(null);
-                      }}
+                      onClick={backToErrors}
                       className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 text-[12px] font-semibold text-slate-600 dark:text-neutral-300 hover:bg-slate-50 dark:hover:bg-neutral-800 transition-all active:scale-95 cursor-pointer"
                     >
                       ← Back to errors
                     </button>
                     <button
-                      onClick={onDone}
+                      onClick={finishFix}
                       className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold transition-all active:scale-95 cursor-pointer shadow-md"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" /> Done
@@ -8219,9 +8479,11 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
             {pipelineState && taskTray.expandedId === taskId && (
               <AnalysisPipelineOverlay
                 state={pipelineState}
+                paused={pipelinePaused}
                 onCancel={() => {
                   abortMapRef.current.get('pipeline')?.abort();
                   abortMapRef.current.delete('pipeline');
+                  setLoadingVariantsCode(null);
                   setPipelineState(null);
                   taskTray.remove(taskId);
                 }}

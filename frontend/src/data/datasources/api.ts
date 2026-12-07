@@ -1,21 +1,118 @@
-import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupUpdate, RecordPullGroupJobHistory, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, StationLiveStats, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, ErrorVariantProgressEvent, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceBufferFullRecord, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, IndexHealthSnapshot, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse, StructureTimelineResponse, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus, DrainProgressEvent, ActiveDrain, DrainDateRange } from '../../domain/entities';
+import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupUpdate, RecordPullGroupJobHistory, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, StationLiveStats, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, ErrorVariantProgressEvent, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceBufferFullRecord, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, IndexHealthSnapshot, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse, MappedHeadersResponse, StructureTimelineResponse, StructureTimelineProgress, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus, DrainProgressEvent, ActiveDrain, DrainDateRange } from '../../domain/entities';
 import { acquireAccessToken } from '../../config/msalInstance';
 import type { ServerHealthSnapshot, ParseJobProgress } from '../../domain/entities';
 
 const API_BASE_URL = '/api/v1';
 
+class ConnectionFailure extends Error {}
+
 export class ApiService {
-  private static async request<T>(path: string, options?: RequestInit): Promise<T> {
+  static createProcessRunId(): string {
+    return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
+  static isConnectionFailure(error: unknown): boolean {
+    return error instanceof TypeError
+      || error instanceof ConnectionFailure
+      || (error instanceof DOMException && error.name === 'NetworkError')
+      || (typeof navigator !== 'undefined' && navigator.onLine === false);
+  }
+
+  static async retryConnection<T>(
+    operation: () => Promise<T>,
+    signal?: AbortSignal,
+    onRetry?: (attempt: number) => void,
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      try {
+        const result = await operation();
+        signal?.throwIfAborted();
+        return result;
+      } catch (error) {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (!this.isConnectionFailure(error) || attempt >= 2) throw error;
+        onRetry?.(attempt + 1);
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', abort);
+            resolve();
+          }, attempt === 0 ? 2000 : 5000);
+          const abort = () => {
+            clearTimeout(timer);
+            reject(new DOMException('Aborted', 'AbortError'));
+          };
+          signal?.addEventListener('abort', abort, { once: true });
+          if (signal?.aborted) abort();
+        });
+      }
+    }
+  }
+
+  private static async readProcessStream<T extends { done?: boolean }>(
+    response: Response, onProgress: (event: T) => void,
+  ): Promise<T> {
+    if (!response.body) throw new ConnectionFailure('Process stream is unavailable');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        const inactivity = new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new ConnectionFailure('Process heartbeat was lost')), 15_000);
+        });
+        const { done, value } = await Promise.race([reader.read(), inactivity]).finally(() => clearTimeout(deadline));
+        if (done) throw new ConnectionFailure('Process connection closed before completion');
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          const event: T = JSON.parse(line.slice(6));
+          onProgress(event);
+          if (event.done) return event;
+        }
+      }
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  }
+
+  private static async request<T>(path: string, options?: RequestInit & { timeoutMs?: number }): Promise<T> {
+    const { timeoutMs, signal: callerSignal, ...fetchOptions } = options || {};
     const url = `${API_BASE_URL}${path}`;
     const token = await acquireAccessToken();
-    const response = await fetch(url, {
-      ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        ...(options?.headers || {}),
-      },
-    });
+
+    let signal = callerSignal;
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    if (timeoutMs) {
+      const timeoutCtrl = new AbortController();
+      timeoutId = setTimeout(() => { timedOut = true; timeoutCtrl.abort(); }, timeoutMs);
+      callerSignal?.addEventListener('abort', () => timeoutCtrl.abort());
+      signal = timeoutCtrl.signal;
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        ...fetchOptions,
+        signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          ...(fetchOptions.headers || {}),
+        },
+      });
+    } catch (err) {
+      if (timedOut) {
+        throw new Error('La operación tardó demasiado (SQL Server posiblemente bloqueado) y fue cancelada. Intenta de nuevo.');
+      }
+      throw err;
+    } finally {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+    }
 
     if (!response.ok) {
       let errorMessage = `HTTP error! status: ${response.status}`;
@@ -26,6 +123,7 @@ export class ApiService {
       } catch {
         // use default
       }
+      if ([502, 503, 504].includes(response.status)) throw new ConnectionFailure(errorMessage);
       throw new Error(errorMessage);
     }
 
@@ -208,6 +306,7 @@ export class ApiService {
     return this.request<void>('/config', {
       method: 'POST',
       body: JSON.stringify(config),
+      timeoutMs: 15000,
     });
   }
 
@@ -338,9 +437,26 @@ export class ApiService {
     return this.request<SerialFlowResponse>(`/trace-audit/serial-flow/${encodeURIComponent(stationId)}${qs ? `?${qs}` : ''}`);
   }
 
-  static getStructureTimeline(stationOp: number, dbName?: string): Promise<StructureTimelineResponse> {
-    const qs = dbName ? `?dbName=${encodeURIComponent(dbName)}` : '';
-    return this.request<StructureTimelineResponse>(`/trace-audit/structure-timeline/${stationOp}${qs}`);
+  static getMappedHeaders(stationOp: number, dbName?: string, signal?: AbortSignal): Promise<MappedHeadersResponse> {
+    const params = new URLSearchParams();
+    if (dbName) params.set('dbName', dbName);
+    return this.request<MappedHeadersResponse>(`/trace-audit/mapped-headers/${stationOp}?${params}`, { signal, cache: 'no-store' });
+  }
+
+  static getStructureTimeline(stationOp: number, dbName?: string, signal?: AbortSignal, onRetry?: (attempt: number) => void, runId = ApiService.createProcessRunId()): Promise<StructureTimelineResponse> {
+    const params = new URLSearchParams({ run_id: runId });
+    if (dbName) params.set('dbName', dbName);
+    return this.retryConnection(
+      () => this.request<StructureTimelineResponse>(`/trace-audit/structure-timeline/${stationOp}?${params}`, { signal }),
+      signal,
+      onRetry,
+    );
+  }
+
+  static getStructureTimelineProgress(stationOp: number, runId: string, dbName?: string, signal?: AbortSignal): Promise<StructureTimelineProgress> {
+    const params = new URLSearchParams({ run_id: runId });
+    if (dbName) params.set('dbName', dbName);
+    return this.request<StructureTimelineProgress>(`/trace-audit/structure-timeline/${stationOp}/progress?${params}`, { signal });
   }
 
   // Area Flow (flujo entre Workflow Projects, por Cliente)
@@ -435,8 +551,8 @@ export class ApiService {
       .then(r => r.server_name);
   }
 
-  static getRecordPullDestinations(): Promise<RecordPullDestination[]> {
-    return this.request<{ destinations: RecordPullDestination[] }>('/config/record-pull-destinations')
+  static getRecordPullDestinations(signal?: AbortSignal): Promise<RecordPullDestination[]> {
+    return this.request<{ destinations: RecordPullDestination[] }>('/config/record-pull-destinations', { signal })
       .then(r => r.destinations);
   }
 
@@ -498,8 +614,8 @@ export class ApiService {
   }
 
   // Record Pull Groups
-  static getRecordPullGroups(): Promise<RecordPullGroup[]> {
-    return this.request<{ groups: RecordPullGroup[] }>('/config/record-pull-groups')
+  static getRecordPullGroups(signal?: AbortSignal): Promise<RecordPullGroup[]> {
+    return this.request<{ groups: RecordPullGroup[] }>('/config/record-pull-groups', { signal })
       .then(r => r.groups);
   }
 
@@ -521,8 +637,8 @@ export class ApiService {
   }
 
   // Record Pull Stations
-  static getRecordPullStations(): Promise<RecordPullStation[]> {
-    return this.request<{ stations: RecordPullStation[] }>('/config/record-pull-stations')
+  static getRecordPullStations(signal?: AbortSignal): Promise<RecordPullStation[]> {
+    return this.request<{ stations: RecordPullStation[] }>('/config/record-pull-stations', { signal })
       .then(r => r.stations);
   }
 
@@ -548,13 +664,15 @@ export class ApiService {
     });
   }
 
-  static getRecordPullPendingCounts(groupId: number, signal?: AbortSignal): Promise<PendingCountByStation[]> {
+  static getRecordPullPendingCounts(groupId: number, signal?: AbortSignal, includeTotal = false): Promise<PendingCountByStation[]> {
+    const query = includeTotal ? '?include_total=true' : '';
     return this.request<{ columns: string[]; rows: Record<string, string | null>[] }>(
-      `/config/record-pull-groups/${groupId}/pending-counts`,
+      `/config/record-pull-groups/${groupId}/pending-counts${query}`,
       { signal },
     ).then(r => r.rows.map(row => ({
       StationID: row.StationID ?? '',
       Pending: Number(row.Pending ?? 0),
+      Total: row.Total == null ? undefined : Number(row.Total),
     })));
   }
 
@@ -666,7 +784,32 @@ export class ApiService {
     onProgress: (ev: DrainProgressEvent) => void,
     chunkSize = 500,
     signal?: AbortSignal,
-    dateRange?: DrainDateRange
+    dateRange?: DrainDateRange,
+    onRetry?: (attempt: number) => void,
+    queue = false,
+    recover = false,
+    reconnect = false,
+    retryId?: string,
+  ): Promise<DrainProgressEvent> {
+    return this.retryConnection(
+      () => this.drainStationOnce(stationOp, dbName, runId, onProgress, chunkSize, signal, dateRange, queue, recover, reconnect, retryId),
+      signal,
+      onRetry,
+    );
+  }
+
+  private static async drainStationOnce(
+    stationOp: number,
+    dbName: string,
+    runId: string,
+    onProgress: (ev: DrainProgressEvent) => void,
+    chunkSize: number,
+    signal?: AbortSignal,
+    dateRange?: DrainDateRange,
+    queue = false,
+    recover = false,
+    reconnect = false,
+    retryId?: string,
   ): Promise<DrainProgressEvent> {
     const token = await acquireAccessToken();
     const params = new URLSearchParams({
@@ -679,6 +822,10 @@ export class ApiService {
       params.set('date_from', dateRange.from);
       params.set('date_to', dateRange.to);
     }
+    if (queue) params.set('queue', 'true');
+    if (recover) params.set('recover', 'true');
+    if (reconnect) params.set('reconnect', 'true');
+    if (retryId) params.set('retry_id', retryId);
     const response = await fetch(`${API_BASE_URL}/parse/drain-station?${params.toString()}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal,
@@ -691,34 +838,39 @@ export class ApiService {
       } catch {
         // use default
       }
+      if ([502, 503, 504].includes(response.status)) throw new ConnectionFailure(msg);
       throw new Error(msg);
     }
 
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let finalEvent: DrainProgressEvent = { processed_total: 0, errors_total: 0, remaining: 0 };
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const ev: DrainProgressEvent = JSON.parse(line.slice(6));
-        onProgress(ev);
-        finalEvent = ev;
-      }
-    }
-    return finalEvent;
+    return this.readProcessStream(response, onProgress);
   }
 
   static cancelDrainStation(runId: string): Promise<{ ok: boolean }> {
     return this.request('/parse/drain-station/cancel', {
       method: 'POST',
       body: JSON.stringify({ run_id: runId }),
+    });
+  }
+
+  static pauseDrainStation(runId: string): Promise<{ ok: boolean }> {
+    return this.request('/parse/drain-station/pause', {
+      method: 'POST',
+      body: JSON.stringify({ run_id: runId }),
+      timeoutMs: 10_000,
+    });
+  }
+
+  static setAuditProcessPaused(runId: string, paused: boolean): Promise<{ ok: boolean }> {
+    return this.request('/trace-audit/process-pause', {
+      method: 'POST',
+      body: JSON.stringify({ run_id: runId, paused }),
+      timeoutMs: 10_000,
+    });
+  }
+
+  static discardDrainRecovery(runId: string): Promise<{ ok: boolean }> {
+    return this.request('/parse/drain-station/discard-recovery', {
+      method: 'POST', body: JSON.stringify({ run_id: runId }),
     });
   }
 
@@ -898,36 +1050,45 @@ export class ApiService {
     stationOp: number,
     errorCode: number,
     onProgress: (ev: ErrorVariantProgressEvent) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onRetry?: (attempt: number) => void,
+    runId = ApiService.createProcessRunId(),
+    dbName?: string,
+  ): Promise<ErrorVariantDetail[]> {
+    return this.retryConnection(
+      () => this.streamErrorVariantsOnce(stationOp, errorCode, runId, onProgress, signal, dbName),
+      signal,
+      onRetry,
+    );
+  }
+
+  private static async streamErrorVariantsOnce(
+    stationOp: number,
+    errorCode: number,
+    runId: string,
+    onProgress: (ev: ErrorVariantProgressEvent) => void,
+    signal?: AbortSignal,
+    dbName?: string,
   ): Promise<ErrorVariantDetail[]> {
     const token = await acquireAccessToken();
-    const response = await fetch(`${API_BASE_URL}/trace-audit/error-variants-stream/${stationOp}/${errorCode}`, {
+    const params = new URLSearchParams({ run_id: runId });
+    if (dbName) params.set('dbName', dbName);
+    const response = await fetch(`${API_BASE_URL}/trace-audit/error-variants-stream/${stationOp}/${errorCode}?${params}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal,
     });
-    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let finalResult: ErrorVariantDetail[] = [];
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const ev: ErrorVariantProgressEvent = JSON.parse(line.slice(6));
-        onProgress(ev);
-        if (ev.done) {
-          finalResult = ev.result ?? [];
-        }
-      }
+    if (!response.ok) {
+      const message = `HTTP error! status: ${response.status}`;
+      if ([502, 503, 504].includes(response.status)) throw new ConnectionFailure(message);
+      throw new Error(message);
     }
-    return finalResult;
+
+    const final = await this.readProcessStream(response, onProgress);
+    if (final.error) {
+      if (final.retryable) throw new ConnectionFailure(final.error);
+      throw new Error(final.error);
+    }
+    return final.result ?? [];
   }
 
   static validateErrorMessageVariant(
@@ -954,16 +1115,25 @@ export class ApiService {
     return this.request(`/trace-audit/error-signature/${stationOp}/${errorCode}`, { signal });
   }
 
-  static analyzeTraceMapping(recordId: number, signal?: AbortSignal): Promise<TraceMappingAnalysis> {
-    return this.request<TraceMappingAnalysis>('/trace-audit/analyze-mapping', {
+  static async analyzeTraceMapping(recordId: number, signal?: AbortSignal, dbName?: string): Promise<TraceMappingAnalysis> {
+    const result = await this.request<Omit<TraceMappingAnalysis, 'station_op'> & { station_op: number | string | null }>('/trace-audit/analyze-mapping', {
       method: 'POST',
-      body: JSON.stringify({ record_id: recordId }),
+      body: JSON.stringify({ record_id: recordId, db_name: dbName }),
       signal,
+      timeoutMs: 25000,
     });
+    // _TA_CreateMapping returns StationOP as varchar, while the wizard selects a numeric OP.
+    const rawStationOp = result.station_op;
+    const stationOp = rawStationOp == null || String(rawStationOp).trim() === '' ? null : Number(rawStationOp);
+    if (stationOp !== null && !Number.isSafeInteger(stationOp)) {
+      throw new Error('Mapping analysis returned an invalid StationOP.');
+    }
+    return { ...result, station_op: stationOp };
   }
 
-  static getTraceDataRaw(recordId: number, signal?: AbortSignal): Promise<{ data: string }> {
-    return this.request<{ data: string }>(`/trace-audit/data-raw/${recordId}`, { signal });
+  static getTraceDataRaw(recordId: number, signal?: AbortSignal, dbName?: string): Promise<{ data: string; found: boolean }> {
+    const query = dbName ? `?db_name=${encodeURIComponent(dbName)}` : '';
+    return this.request<{ data: string; found: boolean }>(`/trace-audit/data-raw/${recordId}${query}`, { signal });
   }
 
   static getBufferRecordFull(recordId: number, signal?: AbortSignal): Promise<TraceBufferFullRecord> {
@@ -982,10 +1152,11 @@ export class ApiService {
     errorCode: number,
     dataFilterSql?: string | null,
     signal?: AbortSignal,
+    dbName?: string,
   ): Promise<TraceBufferDataSample[]> {
     return this.request<TraceBufferDataSample[]>('/trace-audit/error-samples-data', {
       method: 'POST',
-      body: JSON.stringify({ station_op: stationOp, error_code: errorCode, data_filter_sql: dataFilterSql ?? null }),
+      body: JSON.stringify({ station_op: stationOp, error_code: errorCode, data_filter_sql: dataFilterSql ?? null, db_name: dbName }),
       signal,
     });
   }
@@ -1029,6 +1200,7 @@ export class ApiService {
   static validateFix(params: {
     station_op: number;
     error_code: number;
+    db_name?: string;
     data_filter_sql?: string | null;
     pattern_sql?: string | null;
   }, signal?: AbortSignal): Promise<{ total: number; matching_pattern: number | null; all_match: boolean }> {
