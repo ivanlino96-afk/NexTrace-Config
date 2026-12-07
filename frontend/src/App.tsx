@@ -19,15 +19,15 @@ import StringReadModal from './presentation/components/StringReadModal';
 import LookIdModal from './presentation/components/LookIdModal';
 import SqlBlockingAnalyzerModal from './presentation/components/SqlBlockingAnalyzerModal';
 import RunParseModal from './presentation/components/RunParseModal';
-import DrainProgressModal from './presentation/components/DrainProgressModal';
-import TaskTray from './presentation/components/TaskTray';
+import DrainChoiceModal from './presentation/components/DrainChoiceModal';
+import ProcessMonitor from './presentation/components/ProcessMonitor';
 import MappingEditModal from './presentation/components/MappingEditModal';
 
 import MappingWizardView from './presentation/views/MappingWizardView';
 import IntroLoginView from './presentation/views/IntroLoginView';
 import WorkflowView from './presentation/views/WorkflowView';
 import AreaFlowView from './presentation/views/AreaFlowView';
-import TraceAuditView, { FixErrorWizardModal } from './presentation/views/TraceAuditView';
+import TraceAuditView, { FixErrorWizardModal, StructureTimelineModal } from './presentation/views/TraceAuditView';
 import LookupToolView from './presentation/views/LookupToolView';
 import { useAppViewModel } from './presentation/viewmodels/useAppViewModel';
 import { useWizardViewModel } from './presentation/viewmodels/useWizardViewModel';
@@ -187,7 +187,11 @@ export default function App() {
   const [blockingAnalyzerOpen, setBlockingAnalyzerOpen] = useState(false);
   const taskTray = useTaskTray();
   const drainManager = useDrainManager(activeDb, taskTray, appVm.showToast);
-  const wizard = useWizardSessions(taskTray);
+  const wizard = useWizardSessions(taskTray, activeDb);
+  const [drainMappingId, setDrainMappingId] = useState<string | null>(null);
+  const [structureTimelineOp, setStructureTimelineOp] = useState<string | null>(null);
+  const [structureTimelineMinimized, setStructureTimelineMinimized] = useState(false);
+  const [structureTimelineMappingId, setStructureTimelineMappingId] = useState<string | null>(null);
   const loadStationsRef = useRef<(() => void) | null>(null);
   const [showCodePreview, setShowCodePreview] = useState(true);
 
@@ -338,7 +342,7 @@ export default function App() {
       className="h-dvh overflow-hidden bg-[#F9FAFB] dark:bg-slate-950 flex flex-row font-sans select-none antialiased transition-colors"
     >
       {/* ── Persistent full-height sidebar ── */}
-      <nav className="sidebar-main hidden lg:flex flex-col w-15 border-r border-slate-800/60 py-4 items-center gap-1 shrink-0 z-50">
+      <nav className="sidebar-main hidden lg:flex flex-col w-15 border-r py-4 items-center gap-1 shrink-0 z-50">
         {/* Brand icon */}
         <button
           type="button"
@@ -827,9 +831,12 @@ export default function App() {
                   onToast={appVm.showToast}
                   dbName={activeDb}
                   onRunParse={(op, stationId, dateRange) => drainManager.requestStart(op, stationId || `OP ${op}`, dateRange)}
+                  onOpenStructureTimeline={(op) => { setStructureTimelineOp(op); setStructureTimelineMinimized(false); }}
+                  drains={drainManager.drains}
                   taskTray={taskTray}
                   openWizard={wizard.openWizard}
                   registerLoadStations={(fn) => { loadStationsRef.current = fn; }}
+                  onConfirmSql={(query, onConfirm) => setConfirmModal({ isOpen: true, query, onConfirm })}
                 />
               </motion.div>
             ) : appVm.activeView === 'workflow' ? (
@@ -1125,38 +1132,50 @@ export default function App() {
       </div>
 
       {/* Standard Animated Toasts */}
-      <Toast
-        message={appVm.toast.message}
-        type={appVm.toast.type}
-        isVisible={appVm.toast.isVisible}
-        onClose={appVm.hideToast}
+      <Toast notification={appVm.toast} />
+
+      <DrainChoiceModal
+        station={drainManager.choiceStation}
+        suspended={drainManager.gateStation !== null || (drainMappingId !== null && wizard.wizardSessions.some(s => s.id === drainMappingId))}
+        checkingGate={drainManager.checkingGate}
+        drains={drainManager.drains}
+        onChoose={drainManager.confirmChoice}
+        onMapColumns={segment => {
+          const station = drainManager.choiceStation;
+          if (!station) return;
+          setDrainMappingId(wizard.openWizard(String(station.op), undefined, {
+            recordId: segment.sample_id, headers: segment.headers, recordCount: segment.record_count,
+          }));
+        }}
+        onClose={drainManager.cancelChoice}
       />
 
       <RunParseModal
         isOpen={drainManager.gateStation !== null}
         stationOP={drainManager.gateStation?.op ?? 0}
         stationName={drainManager.gateStation?.name ?? ''}
-        jobName={drainManager.jobName}
+        jobName={drainManager.gateStation ? `${drainManager.gateStation.dbName.replace(/_/g, ' ')} - Parse Results` : drainManager.jobName}
+        queue={drainManager.gateStation?.queue}
         togglingJob={drainManager.togglingJob}
         onConfirm={drainManager.confirmDisableAndStart}
         onCancel={drainManager.cancelGate}
       />
 
-      <DrainProgressModal
-        session={drainManager.drains.find(d => d.runId === taskTray.expandedId) ?? null}
-        jobName={drainManager.jobName}
-        togglingJob={drainManager.togglingJob}
-        onMinimize={() => taskTray.expandedId && taskTray.minimize(taskTray.expandedId)}
-        onStop={() => taskTray.expandedId && drainManager.stop(taskTray.expandedId)}
-        onForceKill={() => taskTray.expandedId && drainManager.forceKill(taskTray.expandedId)}
-        onDismiss={() => taskTray.expandedId && drainManager.dismiss(taskTray.expandedId)}
-        onReenableJob={drainManager.reenableJob}
-        onFixError={(stationOp, errorCode) => {
-          if (taskTray.expandedId) taskTray.minimize(taskTray.expandedId);
-          wizard.openWizard(String(stationOp), errorCode);
-        }}
-        onRefreshLiveStats={drainManager.refreshLiveStats}
-      />
+      {structureTimelineOp && (
+        <StructureTimelineModal
+          stationOp={structureTimelineOp}
+          dbName={activeDb}
+          minimized={structureTimelineMinimized}
+          suspended={structureTimelineMappingId !== null && wizard.wizardSessions.some(s => s.id === structureTimelineMappingId)}
+          onMinimizeChange={setStructureTimelineMinimized}
+          taskTray={taskTray}
+          onClose={() => { setStructureTimelineOp(null); setStructureTimelineMinimized(false); }}
+          onMapColumns={(seg) => setStructureTimelineMappingId(wizard.openWizard(structureTimelineOp ?? '', undefined, {
+            recordId: seg.sample_id, headers: seg.headers, recordCount: seg.record_count,
+          }))}
+          onRunParse={(op, stationId, dateRange) => drainManager.requestStart(op, stationId || `OP ${op}`, dateRange)}
+        />
+      )}
 
       {wizard.wizardSessions.map(s => (
         <FixErrorWizardModal
@@ -1165,19 +1184,34 @@ export default function App() {
           minimized={s.minimized}
           onMinimizeChange={(m) => wizard.setWizardMinimizedById(s.id, m)}
           onClose={() => wizard.closeWizardSession(s.id)}
-          onDone={() => { wizard.closeWizardSession(s.id); loadStationsRef.current?.(); }}
+          onDone={() => {
+            if (s.seed) wizard.closeWizardSession(s.id);
+            loadStationsRef.current?.();
+          }}
+          onOperationChange={(op) => wizard.setWizardOperation(s.id, op)}
           onToast={appVm.showToast}
           initialOp={s.initialOp}
           initialErrorCode={s.initialErrorCode}
+          initialRecordId={s.seed?.recordId}
+          initialSegmentHeaders={s.seed?.headers}
+          initialRecordCount={s.seed?.recordCount}
           dbName={activeDb}
           taskTray={taskTray}
           taskId={`wizard-${s.id}`}
+          onConfirmSql={(query, onConfirm) => setConfirmModal({ isOpen: true, query, onConfirm })}
         />
       ))}
 
-      <TaskTray
-        tasks={taskTray.tasks.filter(t => t.id !== taskTray.expandedId)}
+      <ProcessMonitor
+        tasks={taskTray.tasks}
+        drains={drainManager.drains}
         onExpand={taskTray.expand}
+        activeDb={activeDb}
+        togglingJob={drainManager.togglingJob}
+        onForceKill={drainManager.forceKill}
+        onReenableJob={drainManager.reenableJob}
+        onFixError={(stationOp, errorCode) => wizard.openWizard(String(stationOp), errorCode)}
+        onRefreshLiveStats={drainManager.refreshLiveStats}
       />
 
       <MappingEditModal

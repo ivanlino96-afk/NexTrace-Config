@@ -47,6 +47,7 @@ interface Props {
   onToast: (msg: string, type: ToastType) => void;
   dbName: string;
   onRunParse?: (stationOp: number, stationId: string, dateRange?: DrainDateRange) => void;
+  onOpenStructureTimeline: (stationOp: string) => void;
   drains?: DrainActivityInput[];
   taskTray: TaskTray;
   openWizard: (initialOp?: string) => void;
@@ -1048,7 +1049,7 @@ export function SqlBox({ sql, onExec, onStop, loading, done, label, onSqlChange 
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export default function TraceAuditView({ onToast, dbName, onRunParse, drains, taskTray, openWizard, registerLoadStations, onConfirmSql }: Props) {
+export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStructureTimeline, drains, taskTray, openWizard, registerLoadStations, onConfirmSql }: Props) {
   const drainActivity = useMemo(() => runningDrainsByOp(drains ?? [], dbName), [drains, dbName]);
   const [tab, setTab] = useState<TabKey>('dashboard');
   const { jobs: individualRecordPullJobs, refresh: refreshIndividualRecordPullJobs, updateJob: updateIndividualRecordPullJob } = useIndividualRecordPullJobs(dbName, tab === 'audit');
@@ -1110,11 +1111,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, drains, ta
   const [analysis, setAnalysis] = useState<Record<number, AnalysisState>>({});
   const [execLoading, setExecLoading] = useState<Record<string, boolean>>({});
 
-  // Tab 2 — Mapping Audit: Structure Timeline (pre-scan de schema drift antes de drenar)
-  const [structureTimelineOp, setStructureTimelineOp] = useState<string | null>(null);
-  const [structureTimelineMinimized, setStructureTimelineMinimized] = useState(false);
   const [recordPullTarget, setRecordPullTarget] = useState<RecordPullTarget | null>(null);
-  const [mapSeed, setMapSeed] = useState<{ op: string; recordId: number; headers: string[]; recordCount: number } | null>(null);
 
   // Tab 4 — Job Monitor
   const [jobExists, setJobExists] = useState<boolean | null>(null);
@@ -2416,8 +2413,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, drains, ta
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        setStructureTimelineOp(s.StationOP);
-                                        setStructureTimelineMinimized(false);
+                                        onOpenStructureTimeline(s.StationOP);
                                       }}
                                       title="Analyze DATA structure over time (before draining)"
                                       className="w-6 h-6 flex items-center justify-center rounded-lg text-neutral-400 hover:bg-violet-50 hover:text-violet-600 dark:hover:bg-violet-900/20 dark:hover:text-violet-400 transition-colors cursor-pointer"
@@ -3328,21 +3324,6 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, drains, ta
         }}
         onToast={onToast}
       />
-      {structureTimelineOp && (
-        <StructureTimelineModal
-          stationOp={structureTimelineOp}
-          dbName={dbName}
-          minimized={structureTimelineMinimized}
-          suspended={mapSeed !== null}
-          onMinimizeChange={setStructureTimelineMinimized}
-          taskTray={taskTray}
-          onClose={() => { setStructureTimelineOp(null); setStructureTimelineMinimized(false); }}
-          onMapColumns={(seg) => setMapSeed({
-            op: structureTimelineOp, recordId: seg.sample_id, headers: seg.headers, recordCount: seg.record_count,
-          })}
-          onRunParse={onRunParse}
-        />
-      )}
       <AnimatePresence>
         {recordPullTarget?.mode === 'setup' && (
           <IndividualRecordPullWizardModal
@@ -3364,24 +3345,6 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, drains, ta
           />
         )}
       </AnimatePresence>
-      {mapSeed && (
-        <FixErrorWizardModal
-          open={true}
-          minimized={false}
-          onMinimizeChange={() => {}}
-          onClose={() => setMapSeed(null)}
-          onDone={() => { setMapSeed(null); void loadStations(); }}
-          onToast={onToast}
-          initialOp={mapSeed.op}
-          initialRecordId={mapSeed.recordId}
-          initialSegmentHeaders={mapSeed.headers}
-          initialRecordCount={mapSeed.recordCount}
-          dbName={dbName}
-          taskTray={taskTray}
-          taskId={`timeline-map-${mapSeed.recordId}`}
-          onConfirmSql={onConfirmSql}
-        />
-      )}
     </div>
   );
 }
@@ -3831,7 +3794,7 @@ function CreateJobWizardModal({
 // estructuras de DATA distintas existieron a lo largo del tiempo en una OP, y cuáles
 // headers de cada una todavía no están mapeados — antes de correr Parse Results/drenar.
 
-function StructureTimelineModal({
+export function StructureTimelineModal({
   stationOp,
   dbName,
   minimized,
