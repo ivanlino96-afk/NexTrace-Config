@@ -553,7 +553,8 @@ def _calculate_structure_timeline(
             progress_cb(0, total_count, None)
 
         cur.execute("""
-            SELECT ID, [Timestamp], CAST(DATA AS NVARCHAR(MAX))
+            SELECT ID, [Timestamp],
+                   CHECKSUM(TRANSLATE(ISNULL(CAST(DATA AS NVARCHAR(MAX)), ''), '0123456789', '##########'))
             FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK)
             WHERE StationOP = ?
             ORDER BY [Timestamp], ID
@@ -561,35 +562,49 @@ def _calculate_structure_timeline(
         """, station_op)
         segments: list[dict] = []
         total_records = 0
-        previous_signature = None
+        previous_fingerprint = None
         while True:
             if pause is not None:
                 pause.checkpoint()
             rows = cur.fetchmany(1000)
             if not rows:
                 break
-            for record_id, timestamp, data in rows:
-                tokens, _ = _repair_glued_tokens(data or '')
-                headers = tokens[0:len(tokens) - 1:2]
-                signature = tuple(headers)
+            for record_id, timestamp, fingerprint in rows:
                 total_records += 1
-                if segments and signature == previous_signature:
+                if segments and fingerprint == previous_fingerprint:
                     segments[-1]['record_count'] += 1
                     segments[-1]['last_timestamp'] = timestamp
                     continue
-                previous_headers = set(segments[-1]['headers']) if segments else set()
                 segments.append({
-                    'headers': headers,
+                    'sample_id': record_id,
                     'first_timestamp': timestamp,
                     'last_timestamp': timestamp,
                     'record_count': 1,
-                    'sample_id': record_id,
-                    'unmapped_headers': sorted(set(headers) - mapped_headers - {''}),
-                    'new_headers_vs_previous': sorted(set(headers) - previous_headers) if segments else [],
                 })
-                previous_signature = signature
+                previous_fingerprint = fingerprint
             if progress_cb is not None:
                 progress_cb(total_records, total_count, timestamp)
+
+        CHUNK = 1000
+        data_by_id: dict[int, str] = {}
+        for start in range(0, len(segments), CHUNK):
+            chunk_ids = [seg['sample_id'] for seg in segments[start:start + CHUNK]]
+            placeholders = ','.join('?' for _ in chunk_ids)
+            cur.execute(
+                f"SELECT ID, CAST(DATA AS NVARCHAR(MAX)) FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) WHERE ID IN ({placeholders})",
+                chunk_ids,
+            )
+            for row_id, row_data in cur.fetchall():
+                data_by_id[row_id] = row_data
+
+        previous_headers: set[str] = set()
+        for i, seg in enumerate(segments):
+            tokens, _ = _repair_glued_tokens(data_by_id.get(seg['sample_id']) or '')
+            headers = tokens[0:len(tokens) - 1:2]
+            seg['headers'] = headers
+            seg['unmapped_headers'] = sorted(set(headers) - mapped_headers - {''})
+            seg['new_headers_vs_previous'] = sorted(set(headers) - previous_headers) if i > 0 else []
+            previous_headers = set(headers)
 
         return {
             "station_op": station_op,
