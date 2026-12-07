@@ -831,7 +831,7 @@ export default function App() {
                   onToast={appVm.showToast}
                   dbName={activeDb}
                   onRunParse={(op, stationId, dateRange) => drainManager.requestStart(op, stationId || `OP ${op}`, dateRange)}
-                  onOpenStructureTimeline={(op) => { setStructureTimelineOp(op); setStructureTimelineMinimized(false); }}
+                  onOpenStructureTimeline={(op) => { setStructureTimelineOp(op); setStructureTimelineMinimized(false); setStructureTimelineMappingId(null); }}
                   drains={drainManager.drains}
                   taskTray={taskTray}
                   openWizard={wizard.openWizard}
@@ -1169,7 +1169,7 @@ export default function App() {
           suspended={structureTimelineMappingId !== null && wizard.wizardSessions.some(s => s.id === structureTimelineMappingId)}
           onMinimizeChange={setStructureTimelineMinimized}
           taskTray={taskTray}
-          onClose={() => { setStructureTimelineOp(null); setStructureTimelineMinimized(false); }}
+          onClose={() => { setStructureTimelineOp(null); setStructureTimelineMinimized(false); setStructureTimelineMappingId(null); }}
           onMapColumns={(seg) => setStructureTimelineMappingId(wizard.openWizard(structureTimelineOp ?? '', undefined, {
             recordId: seg.sample_id, headers: seg.headers, recordCount: seg.record_count,
           }))}
