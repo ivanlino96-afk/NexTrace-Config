@@ -552,9 +552,69 @@ def _calculate_structure_timeline(
         if progress_cb is not None:
             progress_cb(0, total_count, None)
 
-        cur.execute("""
+        cur.execute("SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS INT)")
+        major_version = cur.fetchone()[0] or 0
+
+        if major_version < 14:  # TRANSLATE() requires SQL Server 2017+ (major version 14)
+            cur.execute("""
+                SELECT ID, [Timestamp], CAST(DATA AS NVARCHAR(MAX))
+                FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK)
+                WHERE StationOP = ?
+                ORDER BY [Timestamp], ID
+                OPTION (MAXDOP 4)
+            """, station_op)
+            segments: list[dict] = []
+            total_records = 0
+            previous_signature = None
+            while True:
+                if pause is not None:
+                    pause.checkpoint()
+                rows = cur.fetchmany(1000)
+                if not rows:
+                    break
+                for record_id, timestamp, data in rows:
+                    tokens, _ = _repair_glued_tokens(data or '')
+                    headers = tokens[0:len(tokens) - 1:2]
+                    signature = tuple(headers)
+                    total_records += 1
+                    if segments and signature == previous_signature:
+                        segments[-1]['record_count'] += 1
+                        segments[-1]['last_timestamp'] = timestamp
+                        continue
+                    previous_headers = set(segments[-1]['headers']) if segments else set()
+                    segments.append({
+                        'headers': headers,
+                        'first_timestamp': timestamp,
+                        'last_timestamp': timestamp,
+                        'record_count': 1,
+                        'sample_id': record_id,
+                        'unmapped_headers': sorted(set(headers) - mapped_headers - {''}),
+                        'new_headers_vs_previous': sorted(set(headers) - previous_headers) if segments else [],
+                    })
+                    previous_signature = signature
+                if progress_cb is not None:
+                    progress_cb(total_records, total_count, timestamp)
+
+            return {
+                "station_op": station_op,
+                "group_id": group_id,
+                "mapped_headers": sorted(mapped_headers),
+                "total_records": total_records,
+                "segments": segments,
+            }
+
+        # Fast path (SQL Server 2017+): transfer a cheap fingerprint instead of the
+        # full DATA text, fetching DATA only for suspected segment boundaries
+        # (chunked). The fingerprint strips digits and numeric punctuation before
+        # hashing, so values (almost always numeric) don't affect it — but it can
+        # still occasionally over-split (e.g. a free-text value differs between two
+        # rows that share the same headers), so the real headers parsed below are
+        # what decide the final segments: adjacent entries with identical headers
+        # are merged back together regardless of what the fingerprint said.
+        _FP_STRIP_CHARS = '0123456789.-+'
+        cur.execute(f"""
             SELECT ID, [Timestamp],
-                   CHECKSUM(TRANSLATE(ISNULL(CAST(DATA AS NVARCHAR(MAX)), ''), '0123456789', '##########'))
+                   CHECKSUM(REPLACE(TRANSLATE(ISNULL(CAST(DATA AS NVARCHAR(MAX)), ''), '{_FP_STRIP_CHARS}', '{'#' * len(_FP_STRIP_CHARS)}'), '#', ''))
             FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK)
             WHERE StationOP = ?
             ORDER BY [Timestamp], ID
@@ -588,6 +648,8 @@ def _calculate_structure_timeline(
         CHUNK = 1000
         data_by_id: dict[int, str] = {}
         for start in range(0, len(segments), CHUNK):
+            if pause is not None:
+                pause.checkpoint()
             chunk_ids = [seg['sample_id'] for seg in segments[start:start + CHUNK]]
             placeholders = ','.join('?' for _ in chunk_ids)
             cur.execute(
@@ -597,21 +659,35 @@ def _calculate_structure_timeline(
             for row_id, row_data in cur.fetchall():
                 data_by_id[row_id] = row_data
 
-        previous_headers: set[str] = set()
-        for i, seg in enumerate(segments):
+        merged_segments: list[dict] = []
+        for seg in segments:
             tokens, _ = _repair_glued_tokens(data_by_id.get(seg['sample_id']) or '')
             headers = tokens[0:len(tokens) - 1:2]
-            seg['headers'] = headers
-            seg['unmapped_headers'] = sorted(set(headers) - mapped_headers - {''})
-            seg['new_headers_vs_previous'] = sorted(set(headers) - previous_headers) if i > 0 else []
-            previous_headers = set(headers)
+            if merged_segments and headers == merged_segments[-1]['headers']:
+                prev = merged_segments[-1]
+                prev['record_count'] += seg['record_count']
+                prev['last_timestamp'] = seg['last_timestamp']
+                continue
+            merged_segments.append({
+                'headers': headers,
+                'first_timestamp': seg['first_timestamp'],
+                'last_timestamp': seg['last_timestamp'],
+                'record_count': seg['record_count'],
+                'sample_id': seg['sample_id'],
+                'unmapped_headers': sorted(set(headers) - mapped_headers - {''}),
+            })
+
+        previous_headers: set[str] = set()
+        for i, seg in enumerate(merged_segments):
+            seg['new_headers_vs_previous'] = sorted(set(seg['headers']) - previous_headers) if i > 0 else []
+            previous_headers = set(seg['headers'])
 
         return {
             "station_op": station_op,
             "group_id": group_id,
             "mapped_headers": sorted(mapped_headers),
             "total_records": total_records,
-            "segments": segments,
+            "segments": merged_segments,
         }
     except Exception as e:
         handle_exception(e)
