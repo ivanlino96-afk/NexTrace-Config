@@ -6,7 +6,7 @@ import {
   Download, RefreshCw, Loader2, Database, Zap, Settings, Settings2,
   Copy, Check, BarChart3, FileText, Clock,
   AlertTriangle, MoreHorizontal, ArrowUpRight, Table2, Activity,
-  XCircle, Timer, TrendingUp, TrendingDown, Pencil, ArrowUpDown, Eye, EyeOff, List, Wrench, Minus,
+  XCircle, Timer, TrendingUp, TrendingDown, Pencil, ArrowUpDown, Eye, EyeOff, List, Wrench, Minus, Plus,
   Layers, X, Play, Wand2, Minimize2, Link2
 } from 'lucide-react';
 
@@ -52,12 +52,28 @@ interface Props {
   taskTray: TaskTray;
   openWizard: (initialOp?: string) => void;
   registerLoadStations?: (fn: () => void) => void;
-  onConfirmSql: (sql: string, onConfirm: () => void) => void;
+  onConfirmSql: (sql: string, onConfirm: () => Promise<void>) => void;
+}
+
+interface IndexFragmentationReading {
+  database: string;
+  rows: IndexFragmentationRecord[];
+  error?: string;
+}
+
+interface ParseJobStatus {
+  database: string;
+  exists: boolean;
+  name?: string;
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
 const BUFFER_RECORDS_TOP = 500;
+
+function formatJobDuration(seconds: number): string {
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
 
 // ── Glosario de tablas del SP _TA_PARSE_RESULT_NHC ───────────────────────────
 
@@ -707,6 +723,12 @@ interface EditableMapRow {
   X_Axis: boolean;
 }
 
+const EMPTY_NEW_HEADER: EditableMapRow = {
+  NAME_IN_HEADER: '', DISPLAY_NAME: '', TYPE: '', FTC: false, FTQ_Error: false,
+  FTQ_ErrorGroup: '', FTQ_TestOrder: '', Report: false, AssemblyName: '',
+  Numeric: false, Multiplier: '1.0', UOMCode: '', Y_Axis: false, X_Axis: false,
+};
+
 interface FixDataEdit {
   pos: number;
   delete: boolean;
@@ -1114,8 +1136,10 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
   const [recordPullTarget, setRecordPullTarget] = useState<RecordPullTarget | null>(null);
 
   // Tab 4 — Job Monitor
-  const [jobExists, setJobExists] = useState<boolean | null>(null);
-  const [jobName, setJobName] = useState<string>('');
+  const [jobStatus, setJobStatus] = useState<ParseJobStatus | null>(null);
+  const selectedJobStatus = jobStatus?.database === dbName ? jobStatus : null;
+  const jobExists = selectedJobStatus?.exists ?? null;
+  const jobName = selectedJobStatus?.name;
   const [showCreateJobWizard, setShowCreateJobWizard] = useState(false);
   const [jobHistory, setJobHistory] = useState<JobHistoryRecord[]>([]);
   const [jobStepHistory, setJobStepHistory] = useState<JobStepHistoryRecord[]>([]);
@@ -1124,8 +1148,10 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
   const [jobChartRange, setJobChartRange] = useState<60 | 100 | 200>(60);
   const [jobChartHoverIdx, setJobChartHoverIdx] = useState<number | null>(null);
   const jobChartSvgRef = useRef<SVGSVGElement>(null);
-  const [indexFrag, setIndexFrag] = useState<IndexFragmentationRecord[]>([]);
+  const [indexFragReading, setIndexFragReading] = useState<IndexFragmentationReading | null>(null);
   const [loadingFrag, setLoadingFrag] = useState(false);
+  const indexFragRequest = useRef<AbortController | null>(null);
+  const prevDbNameRef = useRef(dbName);
   const [showGlosario, setShowGlosario] = useState(false);
   const [rebuildConfirm, setRebuildConfirm] = useState<{ tabla: string; indice: string } | null>(null);
   const [rebuilding, setRebuilding] = useState<Set<string>>(new Set());
@@ -1141,6 +1167,8 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
   const [mappingRows, setMappingRows] = useState<TraceMappingRow[]>([]);
+  const [showAddHeader, setShowAddHeader] = useState(false);
+  const [newHeader, setNewHeader] = useState<EditableMapRow>(EMPTY_NEW_HEADER);
   const [loadingMapping, setLoadingMapping] = useState(false);
   const [mappingFilter, setMappingFilter] = useState('');
 
@@ -1198,14 +1226,23 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
   }, [onToast]);
 
   const loadIndexFrag = useCallback(async () => {
+    if (prevDbNameRef.current !== dbName) return;
+    indexFragRequest.current?.abort();
+    const request = new AbortController();
+    indexFragRequest.current = request;
     setLoadingFrag(true);
     try {
-      const data = await ApiService.getIndexFragmentation();
-      setIndexFrag(data);
-    } catch { /* non-critical */ } finally {
-      setLoadingFrag(false);
+      const rows = await ApiService.getIndexFragmentation(dbName, request.signal);
+      if (!request.signal.aborted) setIndexFragReading({ database: dbName, rows });
+    } catch (e: unknown) {
+      if (!request.signal.aborted) {
+        const error = e instanceof Error ? e.message : 'Unable to load index fragmentation.';
+        setIndexFragReading({ database: dbName, rows: [], error });
+      }
+    } finally {
+      if (!request.signal.aborted) setLoadingFrag(false);
     }
-  }, []);
+  }, [dbName]);
 
   const loadAgentJobNames = useCallback(async () => {
     try {
@@ -1248,14 +1285,13 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
     try {
       await ApiService.rebuildIndex(tabla, indice);
       onToast(`Index ${indice} rebuilt`, 'success');
-      const data = await ApiService.getIndexFragmentation();
-      setIndexFrag(data);
+      await loadIndexFrag();
     } catch (e: unknown) {
       onToast((e as Error).message, 'error');
     } finally {
       setRebuilding(prev => { const n = new Set(prev); n.delete(key); return n; });
     }
-  }, [onToast]);
+  }, [loadIndexFrag, onToast]);
 
   const executeReorganize = useCallback(async (tabla: string, indice: string) => {
     const key = `${tabla}::${indice}`;
@@ -1264,14 +1300,13 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
     try {
       await ApiService.reorganizeIndex(tabla, indice);
       onToast(`Index ${indice} reorganized`, 'success');
-      const data = await ApiService.getIndexFragmentation();
-      setIndexFrag(data);
+      await loadIndexFrag();
     } catch (e: unknown) {
       onToast((e as Error).message, 'error');
     } finally {
       setReorganizing(prev => { const n = new Set(prev); n.delete(key); return n; });
     }
-  }, [onToast]);
+  }, [loadIndexFrag, onToast]);
 
   const loadJobHistory = useCallback(async (showLoading = true) => {
     jobRequest.current?.abort();
@@ -1299,27 +1334,27 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
     jobRequest.current?.abort();
     const request = new AbortController();
     jobRequest.current = request;
-    setJobExists(null);
+    setJobStatus(null);
     setJobHistory([]);
     setJobStepHistory([]);
     setLoadingJob(false);
     try {
       const res = await ApiService.checkJobExists(dbName, request.signal);
       if (request.signal.aborted) return;
-      setJobExists(res.exists);
-      setJobName(res.job_name);
+      setJobStatus({ database: dbName, exists: res.exists, name: res.job_name });
       if (res.exists) await loadJobHistory();
     } catch (e: unknown) {
       if (request.signal.aborted) return;
       onToast((e as Error).message, 'error');
-      setJobExists(false);
+      setJobStatus({ database: dbName, exists: false });
     }
   }, [dbName, loadJobHistory, onToast]);
 
   useEffect(() => () => jobRequest.current?.abort(), [dbName]);
+  useEffect(() => () => indexFragRequest.current?.abort(), [dbName]);
 
   const refreshJobHistory = useCallback(() => loadJobHistory(false), [loadJobHistory]);
-  const jobReading = useParseJobProgress(dbName, tab === 'job_monitor' && jobExists === true, refreshJobHistory);
+  const jobReading = useParseJobProgress(dbName, tab === 'job_monitor' && jobExists === true && !loadingJob, refreshJobHistory);
 
   const newestTimestamp = useMemo(() => {
     return bufferRecords.reduce<string | null>((max, r) => {
@@ -1404,7 +1439,6 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
   }, []);
 
   // Re-load when active database changes
-  const prevDbNameRef = useRef(dbName);
   useEffect(() => {
     if (dbName === prevDbNameRef.current) return;
     prevDbNameRef.current = dbName;
@@ -1414,11 +1448,15 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
     setStations([]);
     setBufferRecords([]);
     setErrorCodeSummary([]);
-    setJobExists(null);
-    setJobName('');
+    setJobStatus(null);
+    setShowCreateJobWizard(false);
     setJobHistory([]);
     setJobStepHistory([]);
-    setIndexFrag([]);
+    setIndexFragReading(null);
+    setLoadingFrag(false);
+    setRebuildConfirm(null);
+    setReorganizeConfirm(null);
+    setIndexJobModal(null);
     setAgentJobNames(new Set());
     setGroups([]);
     setActiveOp(null);
@@ -1693,6 +1731,20 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
     URL.revokeObjectURL(url);
   };
 
+  const handleAddHeader = () => {
+    if (!newHeader.NAME_IN_HEADER.trim()) {
+      onToast('Header name is required.', 'error');
+      return;
+    }
+    const nextPos = mappingRows.length > 0 ? Math.max(...mappingRows.map(r => r.POSITION ?? 0)) + 1 : 1;
+    const sql = buildInsertSql(selectedGroupId, [newHeader], nextPos, dbName);
+    onConfirmSql(sql, () => execSql('add_header', sql, () => {
+      setShowAddHeader(false);
+      setNewHeader(EMPTY_NEW_HEADER);
+      void loadMapping();
+    }));
+  };
+
   // ── Render ───────────────────────────────────────────────────────────────────
 
   const TABS: { key: TabKey; label: string; icon: ReactNode }[] = [
@@ -1714,6 +1766,10 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
       .filter(s => s.value > 0)
       .map(s => ({ ...s, pct: pct(s.value) }));
   }, [totals]);
+
+  const lastJobRun = jobExists === true && !loadingJob ? jobHistory[0] : undefined;
+  const currentIndexFrag = indexFragReading?.database === dbName ? indexFragReading : null;
+  const indexFrag = currentIndexFrag?.rows ?? [];
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-neutral-50 dark:bg-neutral-950">
@@ -2514,6 +2570,13 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
                     <Download className="w-3.5 h-3.5" /> Export CSV
                   </button>
                 )}
+                <button
+                  onClick={() => setShowAddHeader(v => !v)}
+                  disabled={selectedGroupId === null}
+                  className="bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:hover:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 rounded-lg px-4 py-2.5 text-[12px] font-medium transition-colors flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Header
+                </button>
               </div>
 
               {/* Filter */}
@@ -2527,6 +2590,73 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
                     onChange={e => setMappingFilter(e.target.value)}
                     className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-[13px] text-neutral-800 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-50 dark:focus:ring-blue-900/20 transition-all"
                   />
+                </div>
+              )}
+
+              {showAddHeader && selectedGroupId !== null && (
+                <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 p-4 space-y-3">
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                    <input
+                      type="text" placeholder="Header name (required)" value={newHeader.NAME_IN_HEADER}
+                      onChange={e => setNewHeader(h => ({ ...h, NAME_IN_HEADER: e.target.value }))}
+                      className="rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-[13px] text-neutral-800 dark:text-neutral-100 px-3 py-2 focus:outline-none focus:border-blue-400"
+                    />
+                    <input
+                      type="text" placeholder="Display name" value={newHeader.DISPLAY_NAME}
+                      onChange={e => setNewHeader(h => ({ ...h, DISPLAY_NAME: e.target.value }))}
+                      className="rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-[13px] text-neutral-800 dark:text-neutral-100 px-3 py-2 focus:outline-none focus:border-blue-400"
+                    />
+                    <input
+                      type="text" placeholder="Type" value={newHeader.TYPE}
+                      onChange={e => setNewHeader(h => ({ ...h, TYPE: e.target.value }))}
+                      className="rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-[13px] text-neutral-800 dark:text-neutral-100 px-3 py-2 focus:outline-none focus:border-blue-400"
+                    />
+                    <input
+                      type="text" placeholder="Multiplier" value={newHeader.Multiplier}
+                      onChange={e => setNewHeader(h => ({ ...h, Multiplier: e.target.value }))}
+                      className="rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-[13px] text-neutral-800 dark:text-neutral-100 px-3 py-2 focus:outline-none focus:border-blue-400"
+                    />
+                    <input
+                      type="text" placeholder="UOM code" value={newHeader.UOMCode}
+                      onChange={e => setNewHeader(h => ({ ...h, UOMCode: e.target.value }))}
+                      className="rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-[13px] text-neutral-800 dark:text-neutral-100 px-3 py-2 focus:outline-none focus:border-blue-400"
+                    />
+                    <input
+                      type="text" placeholder="Assembly name" value={newHeader.AssemblyName}
+                      onChange={e => setNewHeader(h => ({ ...h, AssemblyName: e.target.value }))}
+                      className="rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-[13px] text-neutral-800 dark:text-neutral-100 px-3 py-2 focus:outline-none focus:border-blue-400"
+                    />
+                  </div>
+                  <div className="flex items-center gap-4 text-[12px] text-neutral-600 dark:text-neutral-400">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={newHeader.FTC} onChange={e => setNewHeader(h => ({ ...h, FTC: e.target.checked }))} /> FTC
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={newHeader.FTQ_Error} onChange={e => setNewHeader(h => ({ ...h, FTQ_Error: e.target.checked }))} /> FTQ
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={newHeader.Report} onChange={e => setNewHeader(h => ({ ...h, Report: e.target.checked }))} /> Report
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={newHeader.Numeric} onChange={e => setNewHeader(h => ({ ...h, Numeric: e.target.checked }))} /> Numeric
+                    </label>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      onClick={() => { setShowAddHeader(false); setNewHeader(EMPTY_NEW_HEADER); }}
+                      className="px-4 py-2 text-[12px] font-medium text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleAddHeader}
+                      disabled={execLoading['add_header']}
+                      className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2 text-[13px] font-semibold shadow-sm transition-all active:scale-95 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      {execLoading['add_header'] ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                      Add
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -2653,92 +2783,84 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
                 <div className="flex items-center justify-center h-32">
                   <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
                 </div>
-              ) : jobHistory.length === 0 ? (
+              ) : !lastJobRun ? (
                 <div className="flex flex-col items-center justify-center h-40 gap-3 text-neutral-400 dark:text-neutral-600">
                   <Activity className="w-8 h-8 opacity-40" />
                   <p className="text-[12px] font-medium">No data. Load records.</p>
                 </div>
               ) : (() => {
-                const last = jobHistory[0];
                 const last50 = jobHistory.slice(0, 50);
                 const successRate = Math.round((last50.filter(r => r.run_status === 1).length / last50.length) * 100);
-                const fmtDuration = (s: number) => s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-                const fmtDate = (dt: string) => {
-                  const d = new Date(dt);
-                  return `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
-                };
-
-                const pts = [...jobHistory].reverse().slice(-jobChartRange);
-
-                // Per-step series for chart
-                const STEP_PALETTE = [
-                  { line0: '#22d3ee', line1: '#0d9488', area: '#2dd4bf' },   // teal/cyan — original
-                  { line0: '#0091FF', line1: '#0284C7', area: '#0284C7' },   // electric blue
-                  { line0: '#FBBF24', line1: '#d97706', area: '#FBBF24' },   // amber fallback
-                ];
-                const stepGroups = jobStepHistory.reduce<Record<string, JobStepHistoryRecord[]>>((acc, r) => {
-                  (acc[r.step_name] ??= []).push(r);
-                  return acc;
-                }, {});
-                const stepSeries = (Object.entries(stepGroups) as [string, JobStepHistoryRecord[]][]).map(([name, records], idx) => ({
-                  name,
-                  palette: STEP_PALETTE[idx] ?? STEP_PALETTE[0],
-                  pts: [...records].reverse().slice(-jobChartRange),
-                })).filter(s => s.pts.length > 0);
-
-                const W = 680, H = 200;
-                const mL = 48, mB = 36, mT = 12, mR = 16;
-                const cW = W - mL - mR, cH = H - mT - mB;
-                const refPts = stepSeries[0]?.pts ?? pts;
-                const allVals = stepSeries.flatMap(s => s.pts.map(p => p.duration_seconds));
-                const yMax = Math.max(...(allVals.length ? allVals : pts.map(p => p.duration_seconds)), 10);
-                const toX = (i: number, len: number) => mL + (i / Math.max(len - 1, 1)) * cW;
-                const toY = (v: number) => mT + cH - (v / yMax) * cH;
-                const smooth = (ps: { x: number; y: number }[]) => {
-                  if (ps.length < 2) return '';
-                  let d = `M ${ps[0].x} ${ps[0].y}`;
-                  for (let i = 1; i < ps.length; i++) {
-                    const p0 = ps[i - 2] ?? ps[0];
-                    const p1 = ps[i - 1];
-                    const p2 = ps[i];
-                    const p3 = ps[Math.min(i + 1, ps.length - 1)];
-                    const cp1x = p1.x + (p2.x - p0.x) / 6;
-                    const cp1y = p1.y + (p2.y - p0.y) / 6;
-                    const cp2x = p2.x - (p3.x - p1.x) / 6;
-                    const cp2y = p2.y - (p3.y - p1.y) / 6;
-                    d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
-                  }
-                  return d;
-                };
-                const ySteps = 5;
-                const yTicks = Array.from({ length: ySteps + 1 }, (_, i) => Math.round((yMax / ySteps) * i));
-                const xLabelStep = Math.max(1, Math.ceil(refPts.length / 8));
-                const xLabels = refPts.map((p, i) => i % xLabelStep === 0 || i === refPts.length - 1 ? { i, label: p.run_datetime.slice(11, 16), len: refPts.length } : null).filter(Boolean) as { i: number; label: string; len: number }[];
-
-                const avgDur = pts.reduce((s, p) => s + p.duration_seconds, 0) / Math.max(pts.length, 1);
-                const trendPct = avgDur > 0 ? Math.round(((last.duration_seconds - avgDur) / avgDur) * 100) : 0;
-                const trendDown = trendPct <= 0;
-
-                const dateFrom = pts[0]?.run_datetime.slice(0, 16).replace('T', ' ') ?? '';
-                const dateTo = pts[pts.length - 1]?.run_datetime.slice(0, 16).replace('T', ' ') ?? '';
-
                 const srAccent: KpiAccent = successRate >= 90 ? 'emerald' : successRate >= 70 ? 'amber' : 'rose';
 
                 return (
-                  <>
-                    {/* KPI cards */}
-                    <div className="grid grid-cols-4 gap-4">
-                      <KpiCard label="Last Run"       value={last.run_datetime.slice(11, 19)}  sub={last.run_datetime.slice(0, 10)}          icon={<Clock className="w-4 h-4" />}        accent="sky" />
-                      <KpiCard label="Last Duration"  value={fmtDuration(last.duration_seconds)} sub="most recent execution"                icon={<Timer className="w-4 h-4" />}        accent="slate" />
-                      <KpiCard label="Success Rate"   value={`${successRate}%`}                sub="last 50 executions"                      icon={<CheckCircle2 className="w-4 h-4" />} accent={srAccent} />
-                      <KpiCard label="Procesados"    value={last.counts?.processed_count.toLocaleString('es-MX') ?? '—'} sub="última ejecución" icon={<Database className="w-4 h-4" />} accent="slate" />
-                    </div>
+                  <div className="grid grid-cols-4 gap-4">
+                    <KpiCard label="Last Run"       value={lastJobRun.run_datetime.slice(11, 19)}  sub={lastJobRun.run_datetime.slice(0, 10)}          icon={<Clock className="w-4 h-4" />}        accent="sky" />
+                    <KpiCard label="Last Duration"  value={formatJobDuration(lastJobRun.duration_seconds)} sub="most recent execution"                icon={<Timer className="w-4 h-4" />}        accent="slate" />
+                    <KpiCard label="Success Rate"   value={`${successRate}%`}                sub="last 50 executions"                      icon={<CheckCircle2 className="w-4 h-4" />} accent={srAccent} />
+                    <KpiCard label="Procesados"    value={lastJobRun.counts?.processed_count.toLocaleString('es-MX') ?? '—'} sub="última ejecución" icon={<Database className="w-4 h-4" />} accent="slate" />
+                  </div>
+                );
+              })()}
 
-                    {/* Chart + Table row */}
-                    <div className="flex flex-col gap-4 items-stretch xl:flex-row">
-                      {/* Left column: Duration chart + Fragmentation stacked */}
-                      <div className="flex-[3] flex flex-col gap-4 min-w-0">
-                      {/* Duration chart */}
+              <div className="flex flex-col gap-4 items-stretch xl:flex-row">
+                <div className="flex-[3] flex flex-col gap-4 min-w-0">
+                  {lastJobRun && (() => {
+                    const pts = [...jobHistory].reverse().slice(-jobChartRange);
+
+                    // Per-step series for chart
+                    const STEP_PALETTE = [
+                      { line0: '#22d3ee', line1: '#0d9488', area: '#2dd4bf' },   // teal/cyan — original
+                      { line0: '#0091FF', line1: '#0284C7', area: '#0284C7' },   // electric blue
+                      { line0: '#FBBF24', line1: '#d97706', area: '#FBBF24' },   // amber fallback
+                    ];
+                    const stepGroups = jobStepHistory.reduce<Record<string, JobStepHistoryRecord[]>>((acc, r) => {
+                      (acc[r.step_name] ??= []).push(r);
+                      return acc;
+                    }, {});
+                    const stepSeries = (Object.entries(stepGroups) as [string, JobStepHistoryRecord[]][]).map(([name, records], idx) => ({
+                      name,
+                      palette: STEP_PALETTE[idx] ?? STEP_PALETTE[0],
+                      pts: [...records].reverse().slice(-jobChartRange),
+                    })).filter(s => s.pts.length > 0);
+
+                    const W = 680, H = 200;
+                    const mL = 48, mB = 36, mT = 12, mR = 16;
+                    const cW = W - mL - mR, cH = H - mT - mB;
+                    const refPts = stepSeries[0]?.pts ?? pts;
+                    const allVals = stepSeries.flatMap(s => s.pts.map(p => p.duration_seconds));
+                    const yMax = Math.max(...(allVals.length ? allVals : pts.map(p => p.duration_seconds)), 10);
+                    const toX = (i: number, len: number) => mL + (i / Math.max(len - 1, 1)) * cW;
+                    const toY = (v: number) => mT + cH - (v / yMax) * cH;
+                    const smooth = (ps: { x: number; y: number }[]) => {
+                      if (ps.length < 2) return '';
+                      let d = `M ${ps[0].x} ${ps[0].y}`;
+                      for (let i = 1; i < ps.length; i++) {
+                        const p0 = ps[i - 2] ?? ps[0];
+                        const p1 = ps[i - 1];
+                        const p2 = ps[i];
+                        const p3 = ps[Math.min(i + 1, ps.length - 1)];
+                        const cp1x = p1.x + (p2.x - p0.x) / 6;
+                        const cp1y = p1.y + (p2.y - p0.y) / 6;
+                        const cp2x = p2.x - (p3.x - p1.x) / 6;
+                        const cp2y = p2.y - (p3.y - p1.y) / 6;
+                        d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
+                      }
+                      return d;
+                    };
+                    const ySteps = 5;
+                    const yTicks = Array.from({ length: ySteps + 1 }, (_, i) => Math.round((yMax / ySteps) * i));
+                    const xLabelStep = Math.max(1, Math.ceil(refPts.length / 8));
+                    const xLabels = refPts.map((p, i) => i % xLabelStep === 0 || i === refPts.length - 1 ? { i, label: p.run_datetime.slice(11, 16), len: refPts.length } : null).filter(Boolean) as { i: number; label: string; len: number }[];
+
+                    const avgDur = pts.reduce((s, p) => s + p.duration_seconds, 0) / Math.max(pts.length, 1);
+                    const trendPct = avgDur > 0 ? Math.round(((lastJobRun.duration_seconds - avgDur) / avgDur) * 100) : 0;
+                    const trendDown = trendPct <= 0;
+
+                    const dateFrom = pts[0]?.run_datetime.slice(0, 16).replace('T', ' ') ?? '';
+                    const dateTo = pts[pts.length - 1]?.run_datetime.slice(0, 16).replace('T', ' ') ?? '';
+
+                    return (
                       <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 p-5">
                         {/* Chart header */}
                         <div className="flex items-start justify-between mb-1">
@@ -2772,7 +2894,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
                         </div>
                         {/* Big value + trend */}
                         <div className="flex items-baseline gap-2 mb-3">
-                          <span className="text-4xl font-black tracking-tight text-neutral-900 dark:text-neutral-100">{fmtDuration(Math.round(avgDur))}</span>
+                          <span className="text-4xl font-black tracking-tight text-neutral-900 dark:text-neutral-100">{formatJobDuration(Math.round(avgDur))}</span>
                           <span className={`flex items-center gap-0.5 text-[12px] font-bold ${trendDown ? 'text-emerald-500' : 'text-rose-500'}`}>
                             <span>{trendDown ? '↘' : '↗'}</span>
                             <span>{trendDown ? '' : '+'}{trendPct}%</span>
@@ -2898,416 +3020,419 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
                           </div>
                         )}
                       </div>
+                    );
+                  })()}
 
-                      {/* Fragmentation table — below chart in left column */}
-                      <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
-                        <div className="px-4 py-3 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-                          <div>
-                            <p className="text-[11px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500">Index Fragmentation</p>
-                            <p className="text-[10px] text-neutral-400 dark:text-neutral-600 mt-0.5">All tables in the active database</p>
-                          </div>
-                          <button
-                            onClick={loadIndexFrag}
-                            disabled={loadingFrag}
-                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold transition-all active:scale-95 cursor-pointer disabled:opacity-60 shadow-sm"
-                          >
-                            <RefreshCw className={`w-3 h-3 ${loadingFrag ? 'animate-spin' : ''}`} />
-                            Refresh
-                          </button>
-                        </div>
-                        {loadingFrag ? (
-                          <div className="flex items-center justify-center h-16">
-                            <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
-                          </div>
-                        ) : indexFrag.length === 0 ? (
-                          <div className="flex items-center justify-center h-12 text-[12px] text-neutral-400 dark:text-neutral-600 gap-2">
-                            <Table2 className="w-4 h-4 opacity-40" />
-                            No data — press Refresh
-                          </div>
-                        ) : (
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-[11px]">
-                              <thead className="bg-neutral-50 dark:bg-neutral-800/60">
-                                <tr className="border-b border-neutral-100 dark:border-neutral-800">
-                                  <th className="text-left px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Table</th>
-                                  <th className="text-left px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Index</th>
-                                  <th className="text-left px-2 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Type</th>
-                                  <th className="text-right px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Frag %</th>
-                                  <th className="text-right px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Pages</th>
-                                  <th className="px-2 py-2" />
-                                  <th className="text-center px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Auto Job</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {indexFrag.map((r, i) => {
-                                  const pct = r.frag_pct;
-                                  const rbKey = `${r.tabla}::${r.indice}`;
-                                  const hasJob = agentJobNames.has(indexJobName(r.tabla, r.indice));
-                                  const isRebuilding = rebuilding.has(rbKey);
-                                  const isReorganizing = reorganizing.has(rbKey);
-                                  const anyBusy = rebuilding.size > 0 || reorganizing.size > 0;
-                                  const fragColor = pct >= 30
-                                    ? 'text-rose-600 dark:text-rose-400'
-                                    : pct >= 10
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-emerald-600 dark:text-emerald-400';
-                                  const fragBg = pct >= 30
-                                    ? 'bg-rose-500'
-                                    : pct >= 10
-                                    ? 'bg-amber-400'
-                                    : 'bg-emerald-400';
-                                  return (
-                                    <tr key={i} className="border-b border-neutral-50 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
-                                      <td className="px-3 py-1.5 font-mono text-[10px] text-neutral-700 dark:text-neutral-300 whitespace-nowrap">{r.tabla}</td>
-                                      <td className="px-3 py-1.5 text-neutral-500 dark:text-neutral-400 text-[10px] max-w-[200px] truncate" title={r.indice}>{r.indice}</td>
-                                      <td className="px-2 py-1.5 text-neutral-400 dark:text-neutral-500 text-[10px] uppercase">{r.tipo}</td>
-                                      <td className="px-3 py-1.5 text-right">
-                                        <span className={`font-mono font-bold text-[10px] ${fragColor}`}>{pct.toFixed(1)}%</span>
-                                        <div className="mt-0.5 h-1 w-12 bg-neutral-100 dark:bg-neutral-800 rounded-full ml-auto overflow-hidden">
-                                          <div className={`h-full rounded-full ${fragBg}`} style={{ width: `${Math.min(pct, 100)}%` }} />
-                                        </div>
-                                      </td>
-                                      <td className="px-3 py-1.5 text-right font-mono text-[10px] text-neutral-500 dark:text-neutral-400">{r.page_count.toLocaleString()}</td>
-                                      <td className="px-2 py-1.5">
-                                        <div className="flex items-center justify-end gap-1">
-                                          <button
-                                            onClick={() => setReorganizeConfirm({ tabla: r.tabla, indice: r.indice })}
-                                            disabled={anyBusy}
-                                            title="Reorganize index"
-                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-sky-50 border border-slate-200 dark:bg-slate-800 dark:hover:bg-sky-900/30 dark:border-slate-700 text-sky-500 dark:text-sky-400 text-[10px] font-semibold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-sm"
-                                          >
-                                            {isReorganizing
-                                              ? <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                                              : <ArrowUpDown className="w-2.5 h-2.5" />
-                                            }
-                                            {isReorganizing ? 'Reorg…' : 'Reorg'}
-                                          </button>
-                                          <button
-                                            onClick={() => setRebuildConfirm({ tabla: r.tabla, indice: r.indice })}
-                                            disabled={anyBusy}
-                                            title="Rebuild index"
-                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:border-slate-700 text-slate-400 dark:text-slate-400 text-[10px] font-semibold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-sm"
-                                          >
-                                            {isRebuilding
-                                              ? <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                                              : <RefreshCw className="w-2.5 h-2.5" />
-                                            }
-                                            {isRebuilding ? 'Rebuild…' : 'Rebuild'}
-                                          </button>
-                                        </div>
-                                      </td>
-                                      <td className="px-3 py-1.5 text-center">
-                                        {hasJob ? (
-                                          <span title="Scheduled job created" className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-100 dark:bg-emerald-900/30 mx-auto">
-                                            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                                          </span>
-                                        ) : (
-                                          <button
-                                            onClick={() => { setIndexJobTime('00:00'); setIndexJobModal({ tabla: r.tabla, indice: r.indice }); }}
-                                            title="Schedule recurring maintenance job"
-                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-indigo-50 border border-slate-200 dark:bg-slate-800 dark:hover:bg-indigo-900/30 dark:border-slate-700 text-indigo-500 dark:text-indigo-400 text-[10px] font-semibold transition-all active:scale-95 cursor-pointer shadow-sm"
-                                          >
-                                            <Clock className="w-2.5 h-2.5" />
-                                            Create Job
-                                          </button>
-                                        )}
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
+                  <section aria-labelledby="trace-audit-index-fragmentation" className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+                    <div className="px-4 py-3 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                      <div>
+                        <h3 id="trace-audit-index-fragmentation" className="text-[11px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500">Index Fragmentation</h3>
+                        <p className="text-[10px] text-neutral-400 dark:text-neutral-600 mt-0.5">{dbName}</p>
                       </div>
-                      </div>{/* end left column */}
-
-                      {/* Executions table */}
-                      <div className="flex-[2] min-w-0 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden flex flex-col">
-                        <div className="px-4 py-3 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
-                          <p className="text-xs font-bold text-neutral-700 dark:text-neutral-300">Historial de ejecuciones</p>
-                        </div>
-                        <div className="max-h-[32rem] overflow-auto flex-1">
-                          <table className="w-full text-[11px]">
-                            <thead className="sticky top-0 bg-white dark:bg-neutral-900 z-10">
-                              <tr className="border-b border-neutral-100 dark:border-neutral-800">
-                                <th className="text-left px-4 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Hora</th>
-                                <th className="text-left px-2 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">St.</th>
-                                <th className="text-left px-2 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Dur.</th>
-                                <th scope="col" className="px-2 py-2 text-right font-bold text-[10px] text-neutral-600 dark:text-neutral-400">Procesados</th>
-                                <th scope="col" className="px-2 py-2 text-right font-bold text-[10px] text-neutral-600 dark:text-neutral-400">Con error</th>
-                                <th scope="col" className="px-2 py-2 text-right font-bold text-[10px] text-neutral-600 dark:text-neutral-400">Pendientes</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {jobHistory.map(r => (
-                                <tr key={r.instance_id} className="border-b border-neutral-50 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
-                                  <td className="px-4 py-2 font-mono text-neutral-600 dark:text-neutral-300 whitespace-nowrap">
-                                    {r.run_datetime.slice(0, 16).replace('T', ' ')}
-                                    {r.counts?.finished === false && <span className="block text-xs text-amber-700 dark:text-amber-300">Avance parcial</span>}
-                                  </td>
-                                  <td className="px-2 py-2">
-                                    {r.run_status === 1
-                                      ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                                      : <XCircle className="w-3.5 h-3.5 text-rose-500" />
-                                    }
-                                  </td>
-                                  <td className="px-2 py-2 font-mono text-neutral-700 dark:text-neutral-300">{fmtDuration(r.duration_seconds)}</td>
-                                  <td className="px-2 py-2 text-right tabular-nums">{r.counts?.processed_count.toLocaleString('es-MX') ?? '—'}</td>
-                                  <td className="px-2 py-2 text-right tabular-nums">{r.counts?.error_count.toLocaleString('es-MX') ?? '—'}</td>
-                                  <td className="px-2 py-2 text-right tabular-nums">{r.counts?.pending_count.toLocaleString('es-MX') ?? '—'}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
+                      <button
+                        onClick={loadIndexFrag}
+                        disabled={loadingFrag}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold transition-all active:scale-95 cursor-pointer disabled:opacity-60 shadow-sm"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${loadingFrag ? 'animate-spin' : ''}`} />
+                        Refresh
+                      </button>
                     </div>
+                    {loadingFrag ? (
+                      <div className="flex items-center justify-center h-16">
+                        <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
+                      </div>
+                    ) : currentIndexFrag?.error ? (
+                      <p role="alert" className="px-4 py-3 text-[12px] text-rose-600 dark:text-rose-400">
+                        {currentIndexFrag.error}
+                      </p>
+                    ) : indexFrag.length === 0 ? (
+                      <div className="flex items-center justify-center h-12 text-[12px] text-neutral-400 dark:text-neutral-600 gap-2">
+                        <Table2 className="w-4 h-4 opacity-40" />
+                        No data — press Refresh
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-[11px]">
+                          <thead className="bg-neutral-50 dark:bg-neutral-800/60">
+                            <tr className="border-b border-neutral-100 dark:border-neutral-800">
+                              <th className="text-left px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Table</th>
+                              <th className="text-left px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Index</th>
+                              <th className="text-left px-2 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Type</th>
+                              <th className="text-right px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Frag %</th>
+                              <th className="text-right px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Pages</th>
+                              <th className="px-2 py-2" />
+                              <th className="text-center px-3 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Auto Job</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {indexFrag.map((r, i) => {
+                              const pct = r.frag_pct;
+                              const rbKey = `${r.tabla}::${r.indice}`;
+                              const hasJob = agentJobNames.has(indexJobName(r.tabla, r.indice));
+                              const isRebuilding = rebuilding.has(rbKey);
+                              const isReorganizing = reorganizing.has(rbKey);
+                              const anyBusy = rebuilding.size > 0 || reorganizing.size > 0;
+                              const fragColor = pct >= 30
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : pct >= 10
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400';
+                              const fragBg = pct >= 30
+                                ? 'bg-rose-500'
+                                : pct >= 10
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-400';
+                              return (
+                                <tr key={i} className="border-b border-neutral-50 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
+                                  <td className="px-3 py-1.5 font-mono text-[10px] text-neutral-700 dark:text-neutral-300 whitespace-nowrap">{r.tabla}</td>
+                                  <td className="px-3 py-1.5 text-neutral-500 dark:text-neutral-400 text-[10px] max-w-[200px] truncate" title={r.indice}>{r.indice}</td>
+                                  <td className="px-2 py-1.5 text-neutral-400 dark:text-neutral-500 text-[10px] uppercase">{r.tipo}</td>
+                                  <td className="px-3 py-1.5 text-right">
+                                    <span className={`font-mono font-bold text-[10px] ${fragColor}`}>{pct.toFixed(1)}%</span>
+                                    <div className="mt-0.5 h-1 w-12 bg-neutral-100 dark:bg-neutral-800 rounded-full ml-auto overflow-hidden">
+                                      <div className={`h-full rounded-full ${fragBg}`} style={{ width: `${Math.min(pct, 100)}%` }} />
+                                    </div>
+                                  </td>
+                                  <td className="px-3 py-1.5 text-right font-mono text-[10px] text-neutral-500 dark:text-neutral-400">{r.page_count.toLocaleString()}</td>
+                                  <td className="px-2 py-1.5">
+                                    <div className="flex items-center justify-end gap-1">
+                                      <button
+                                        onClick={() => setReorganizeConfirm({ tabla: r.tabla, indice: r.indice })}
+                                        disabled={anyBusy}
+                                        title="Reorganize index"
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-sky-50 border border-slate-200 dark:bg-slate-800 dark:hover:bg-sky-900/30 dark:border-slate-700 text-sky-500 dark:text-sky-400 text-[10px] font-semibold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-sm"
+                                      >
+                                        {isReorganizing
+                                          ? <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                          : <ArrowUpDown className="w-2.5 h-2.5" />
+                                        }
+                                        {isReorganizing ? 'Reorg…' : 'Reorg'}
+                                      </button>
+                                      <button
+                                        onClick={() => setRebuildConfirm({ tabla: r.tabla, indice: r.indice })}
+                                        disabled={anyBusy}
+                                        title="Rebuild index"
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:border-slate-700 text-slate-400 dark:text-slate-400 text-[10px] font-semibold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-sm"
+                                      >
+                                        {isRebuilding
+                                          ? <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                          : <RefreshCw className="w-2.5 h-2.5" />
+                                        }
+                                        {isRebuilding ? 'Rebuild…' : 'Rebuild'}
+                                      </button>
+                                    </div>
+                                  </td>
+                                  <td className="px-3 py-1.5 text-center">
+                                    {hasJob ? (
+                                      <span title="Scheduled job created" className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-100 dark:bg-emerald-900/30 mx-auto">
+                                        <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                      </span>
+                                    ) : (
+                                      <button
+                                        onClick={() => { setIndexJobTime('00:00'); setIndexJobModal({ tabla: r.tabla, indice: r.indice }); }}
+                                        title="Schedule recurring maintenance job"
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-indigo-50 border border-slate-200 dark:bg-slate-800 dark:hover:bg-indigo-900/30 dark:border-slate-700 text-indigo-500 dark:text-indigo-400 text-[10px] font-semibold transition-all active:scale-95 cursor-pointer shadow-sm"
+                                      >
+                                        <Clock className="w-2.5 h-2.5" />
+                                        Create Job
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+                </div>
 
-                    {/* Reorganize confirm modal */}
-                    <AnimatePresence>
-                      {reorganizeConfirm && (
-                        <motion.div
-                          key="reorganize-confirm-backdrop"
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
-                          onClick={() => setReorganizeConfirm(null)}
-                        >
-                          <motion.div
-                            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                            transition={{ type: 'spring', stiffness: 400, damping: 22 }}
-                            className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-700 shadow-2xl w-full max-w-lg mx-4 overflow-hidden"
-                            onClick={e => e.stopPropagation()}
-                          >
-                            <div className="px-6 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center gap-3">
-                              <div className="p-2 rounded-xl bg-sky-100 dark:bg-sky-900/30">
-                                <ArrowUpDown className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-                              </div>
-                              <div>
-                                <p className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Reorganize index</p>
-                                <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5">Online operation — does not lock the table while it runs.</p>
-                              </div>
+                {lastJobRun && (
+                  <div className="flex-[2] min-w-0 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden flex flex-col">
+                    <div className="px-4 py-3 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
+                      <p className="text-xs font-bold text-neutral-700 dark:text-neutral-300">Historial de ejecuciones</p>
+                    </div>
+                    <div className="max-h-[32rem] overflow-auto flex-1">
+                      <table className="w-full text-[11px]">
+                        <thead className="sticky top-0 bg-white dark:bg-neutral-900 z-10">
+                          <tr className="border-b border-neutral-100 dark:border-neutral-800">
+                            <th className="text-left px-4 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Hora</th>
+                            <th className="text-left px-2 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">St.</th>
+                            <th className="text-left px-2 py-2 font-bold text-[10px] uppercase tracking-widest text-neutral-400">Dur.</th>
+                            <th scope="col" className="px-2 py-2 text-right font-bold text-[10px] text-neutral-600 dark:text-neutral-400">Procesados</th>
+                            <th scope="col" className="px-2 py-2 text-right font-bold text-[10px] text-neutral-600 dark:text-neutral-400">Con error</th>
+                            <th scope="col" className="px-2 py-2 text-right font-bold text-[10px] text-neutral-600 dark:text-neutral-400">Pendientes</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {jobHistory.map(r => (
+                            <tr key={r.instance_id} className="border-b border-neutral-50 dark:border-neutral-800/60 hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
+                              <td className="px-4 py-2 font-mono text-neutral-600 dark:text-neutral-300 whitespace-nowrap">
+                                {r.run_datetime.slice(0, 16).replace('T', ' ')}
+                                {r.counts?.finished === false && <span className="block text-xs text-amber-700 dark:text-amber-300">Avance parcial</span>}
+                              </td>
+                              <td className="px-2 py-2">
+                                {r.run_status === 1
+                                  ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                                  : <XCircle className="w-3.5 h-3.5 text-rose-500" />
+                                }
+                              </td>
+                              <td className="px-2 py-2 font-mono text-neutral-700 dark:text-neutral-300">{formatJobDuration(r.duration_seconds)}</td>
+                              <td className="px-2 py-2 text-right tabular-nums">{r.counts?.processed_count.toLocaleString('es-MX') ?? '—'}</td>
+                              <td className="px-2 py-2 text-right tabular-nums">{r.counts?.error_count.toLocaleString('es-MX') ?? '—'}</td>
+                              <td className="px-2 py-2 text-right tabular-nums">{r.counts?.pending_count.toLocaleString('es-MX') ?? '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Reorganize confirm modal */}
+              <AnimatePresence>
+                {reorganizeConfirm && (
+                  <motion.div
+                    key="reorganize-confirm-backdrop"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+                    onClick={() => setReorganizeConfirm(null)}
+                  >
+                    <motion.div
+                      initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                      transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+                      className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-700 shadow-2xl w-full max-w-lg mx-4 overflow-hidden"
+                      onClick={e => e.stopPropagation()}
+                    >
+                      <div className="px-6 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center gap-3">
+                        <div className="p-2 rounded-xl bg-sky-100 dark:bg-sky-900/30">
+                          <ArrowUpDown className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Reorganize index</p>
+                          <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5">Online operation — does not lock the table while it runs.</p>
+                        </div>
+                      </div>
+                      <div className="px-6 py-4">
+                        <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-sm">
+                          <div className="flex items-center gap-2.5 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800">
+                            <div className="flex gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-[#ff5f57]" />
+                              <span className="w-2 h-2 rounded-full bg-[#febc2e]" />
+                              <span className="w-2 h-2 rounded-full bg-[#28c840]" />
                             </div>
-                            <div className="px-6 py-4">
-                              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-sm">
-                                <div className="flex items-center gap-2.5 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800">
-                                  <div className="flex gap-1.5">
-                                    <span className="w-2 h-2 rounded-full bg-[#ff5f57]" />
-                                    <span className="w-2 h-2 rounded-full bg-[#febc2e]" />
-                                    <span className="w-2 h-2 rounded-full bg-[#28c840]" />
-                                  </div>
-                                  <div className="w-px h-3 bg-slate-300 dark:bg-slate-600" />
-                                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">ALTER INDEX · REORGANIZE</span>
-                                </div>
-                                <pre className="bg-[#1e293b] dark:bg-[#0f172a] px-4 py-3 text-[11px] font-mono text-slate-100 whitespace-pre overflow-x-auto">
+                            <div className="w-px h-3 bg-slate-300 dark:bg-slate-600" />
+                            <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">ALTER INDEX · REORGANIZE</span>
+                          </div>
+                          <pre className="bg-[#1e293b] dark:bg-[#0f172a] px-4 py-3 text-[11px] font-mono text-slate-100 whitespace-pre overflow-x-auto">
 {`ALTER INDEX [${reorganizeConfirm.indice}]
   ON [dbo].[${reorganizeConfirm.tabla}]
   REORGANIZE`}
-                                </pre>
-                              </div>
-                            </div>
-                            <div className="px-6 py-4 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
-                              <button
-                                onClick={() => setReorganizeConfirm(null)}
-                                className="px-4 py-2 rounded-xl text-[12px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                onClick={() => executeReorganize(reorganizeConfirm.tabla, reorganizeConfirm.indice)}
-                                className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[12px] font-bold transition-all active:scale-95 shadow-md cursor-pointer"
-                              >
-                                <ArrowUpDown className="w-3.5 h-3.5" />
-                                Run Reorganize
-                              </button>
-                            </div>
-                          </motion.div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-
-                    {/* Rebuild confirm modal */}
-                    <AnimatePresence>
-                      {rebuildConfirm && (
-                        <motion.div
-                          key="rebuild-confirm-backdrop"
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
-                          onClick={() => setRebuildConfirm(null)}
+                          </pre>
+                        </div>
+                      </div>
+                      <div className="px-6 py-4 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
+                        <button
+                          onClick={() => setReorganizeConfirm(null)}
+                          className="px-4 py-2 rounded-xl text-[12px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all cursor-pointer"
                         >
-                          <motion.div
-                            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                            transition={{ type: 'spring', stiffness: 400, damping: 22 }}
-                            className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-700 shadow-2xl w-full max-w-lg mx-4 overflow-hidden"
-                            onClick={e => e.stopPropagation()}
-                          >
-                            <div className="px-6 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center gap-3">
-                              <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/30">
-                                <RefreshCw className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                              </div>
-                              <div>
-                                <p className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Rebuild index</p>
-                                <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5">This operation can take several minutes on large tables.</p>
-                              </div>
+                          Cancel
+                        </button>
+                        <button
+                          onClick={() => executeReorganize(reorganizeConfirm.tabla, reorganizeConfirm.indice)}
+                          className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[12px] font-bold transition-all active:scale-95 shadow-md cursor-pointer"
+                        >
+                          <ArrowUpDown className="w-3.5 h-3.5" />
+                          Run Reorganize
+                        </button>
+                      </div>
+                    </motion.div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Rebuild confirm modal */}
+              <AnimatePresence>
+                {rebuildConfirm && (
+                  <motion.div
+                    key="rebuild-confirm-backdrop"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+                    onClick={() => setRebuildConfirm(null)}
+                  >
+                    <motion.div
+                      initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                      transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+                      className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-700 shadow-2xl w-full max-w-lg mx-4 overflow-hidden"
+                      onClick={e => e.stopPropagation()}
+                    >
+                      <div className="px-6 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center gap-3">
+                        <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900/30">
+                          <RefreshCw className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Rebuild index</p>
+                          <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5">This operation can take several minutes on large tables.</p>
+                        </div>
+                      </div>
+                      <div className="px-6 py-4">
+                        {/* SqlBox-style preview */}
+                        <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-sm">
+                          <div className="flex items-center gap-2.5 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800">
+                            <div className="flex gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-[#ff5f57]" />
+                              <span className="w-2 h-2 rounded-full bg-[#febc2e]" />
+                              <span className="w-2 h-2 rounded-full bg-[#28c840]" />
                             </div>
-                            <div className="px-6 py-4">
-                              {/* SqlBox-style preview */}
-                              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-sm">
-                                <div className="flex items-center gap-2.5 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800">
-                                  <div className="flex gap-1.5">
-                                    <span className="w-2 h-2 rounded-full bg-[#ff5f57]" />
-                                    <span className="w-2 h-2 rounded-full bg-[#febc2e]" />
-                                    <span className="w-2 h-2 rounded-full bg-[#28c840]" />
-                                  </div>
-                                  <div className="w-px h-3 bg-slate-300 dark:bg-slate-600" />
-                                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">ALTER INDEX · REBUILD</span>
-                                </div>
-                                <pre className="bg-[#1e293b] dark:bg-[#0f172a] px-4 py-3 text-[11px] font-mono text-slate-100 whitespace-pre overflow-x-auto">
+                            <div className="w-px h-3 bg-slate-300 dark:bg-slate-600" />
+                            <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">ALTER INDEX · REBUILD</span>
+                          </div>
+                          <pre className="bg-[#1e293b] dark:bg-[#0f172a] px-4 py-3 text-[11px] font-mono text-slate-100 whitespace-pre overflow-x-auto">
 {`ALTER INDEX [${rebuildConfirm.indice}]
   ON [dbo].[${rebuildConfirm.tabla}]
   REBUILD WITH (FILLFACTOR=90)`}
-                                </pre>
-                              </div>
-                            </div>
-                            <div className="px-6 py-4 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
-                              <button
-                                onClick={() => setRebuildConfirm(null)}
-                                className="px-4 py-2 rounded-xl text-[12px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                onClick={() => executeRebuild(rebuildConfirm.tabla, rebuildConfirm.indice)}
-                                className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#0B192C] hover:bg-slate-800 text-white text-[12px] font-bold transition-all active:scale-95 shadow-md cursor-pointer"
-                              >
-                                <RefreshCw className="w-3.5 h-3.5" />
-                                Run Rebuild
-                              </button>
-                            </div>
-                          </motion.div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-
-                    {/* Create index maintenance job modal */}
-                    <AnimatePresence>
-                      {indexJobModal && (
-                        <motion.div
-                          key="index-job-backdrop"
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
-                          onClick={() => !creatingIndexJob && setIndexJobModal(null)}
+                          </pre>
+                        </div>
+                      </div>
+                      <div className="px-6 py-4 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
+                        <button
+                          onClick={() => setRebuildConfirm(null)}
+                          className="px-4 py-2 rounded-xl text-[12px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all cursor-pointer"
                         >
-                          <motion.div
-                            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-                            animate={{ opacity: 1, scale: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-                            transition={{ type: 'spring', stiffness: 400, damping: 22 }}
-                            className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-700 shadow-2xl w-full max-w-md mx-4 overflow-hidden"
-                            onClick={e => e.stopPropagation()}
-                          >
-                            <div className="px-6 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center gap-3">
-                              <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-900/30">
-                                <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                              </div>
-                              <div>
-                                <p className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Schedule maintenance job</p>
-                                <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5 font-mono truncate">
-                                  {indexJobModal.tabla}.{indexJobModal.indice}
-                                </p>
-                              </div>
-                            </div>
-                            <div className="px-6 py-5 space-y-4">
-                              <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-                                Creates a daily SQL Server Agent job that checks this index's fragmentation at the chosen time and runs <span className="font-semibold">REBUILD</span> (≥50%) or <span className="font-semibold">REORGANIZE</span> (≥30%) automatically.
-                              </p>
-                              <div className="space-y-1.5">
-                                <label className="text-[10px] font-bold uppercase tracking-widest text-neutral-500 dark:text-neutral-400">
-                                  Run time
-                                </label>
-                                <input
-                                  type="time"
-                                  value={indexJobTime}
-                                  onChange={e => setIndexJobTime(e.target.value)}
-                                  disabled={creatingIndexJob}
-                                  className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 px-3.5 py-2.5 text-xs font-semibold text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all disabled:opacity-60"
-                                />
-                              </div>
-                            </div>
-                            <div className="px-6 py-4 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
-                              <button
-                                onClick={() => setIndexJobModal(null)}
-                                disabled={creatingIndexJob}
-                                className="px-4 py-2 rounded-xl text-[12px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                onClick={createIndexJob}
-                                disabled={creatingIndexJob}
-                                className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[12px] font-bold transition-all active:scale-95 shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                              >
-                                {creatingIndexJob
-                                  ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  : <Clock className="w-3.5 h-3.5" />
-                                }
-                                {creatingIndexJob ? 'Creating…' : 'Create Job'}
-                              </button>
-                            </div>
-                          </motion.div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-
-                    {/* Glosario panel */}
-                    <AnimatePresence>
-                      {showGlosario && (
-                        <motion.div
-                          key="glosario"
-                          initial={{ opacity: 0, y: 12 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: 12 }}
-                          className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden"
+                          Cancel
+                        </button>
+                        <button
+                          onClick={() => executeRebuild(rebuildConfirm.tabla, rebuildConfirm.indice)}
+                          className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#0B192C] hover:bg-slate-800 text-white text-[12px] font-bold transition-all active:scale-95 shadow-md cursor-pointer"
                         >
-                          <div className="px-5 py-3 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-                            <div>
-                              <p className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Table Glossary</p>
-                              <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5">Role of each table in the _TA_PARSE_RESULT_NHC SP</p>
-                            </div>
-                            <button onClick={() => setShowGlosario(false)} className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer">
-                              <XCircle className="w-4 h-4 text-neutral-400" />
-                            </button>
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Run Rebuild
+                        </button>
+                      </div>
+                    </motion.div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Create index maintenance job modal */}
+              <AnimatePresence>
+                {indexJobModal && (
+                  <motion.div
+                    key="index-job-backdrop"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+                    onClick={() => !creatingIndexJob && setIndexJobModal(null)}
+                  >
+                    <motion.div
+                      initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                      transition={{ type: 'spring', stiffness: 400, damping: 22 }}
+                      className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-700 shadow-2xl w-full max-w-md mx-4 overflow-hidden"
+                      onClick={e => e.stopPropagation()}
+                    >
+                      <div className="px-6 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center gap-3">
+                        <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-900/30">
+                          <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Schedule maintenance job</p>
+                          <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5 font-mono truncate">
+                            {indexJobModal.tabla}.{indexJobModal.indice}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="px-6 py-5 space-y-4">
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          Creates a daily SQL Server Agent job that checks this index's fragmentation at the chosen time and runs <span className="font-semibold">REBUILD</span> (≥50%) or <span className="font-semibold">REORGANIZE</span> (≥30%) automatically.
+                        </p>
+                        <div className="space-y-1.5">
+                          <label className="text-[10px] font-bold uppercase tracking-widest text-neutral-500 dark:text-neutral-400">
+                            Run time
+                          </label>
+                          <input
+                            type="time"
+                            value={indexJobTime}
+                            onChange={e => setIndexJobTime(e.target.value)}
+                            disabled={creatingIndexJob}
+                            className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 px-3.5 py-2.5 text-xs font-semibold text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-all disabled:opacity-60"
+                          />
+                        </div>
+                      </div>
+                      <div className="px-6 py-4 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
+                        <button
+                          onClick={() => setIndexJobModal(null)}
+                          disabled={creatingIndexJob}
+                          className="px-4 py-2 rounded-xl text-[12px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          onClick={createIndexJob}
+                          disabled={creatingIndexJob}
+                          className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[12px] font-bold transition-all active:scale-95 shadow-md cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          {creatingIndexJob
+                            ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            : <Clock className="w-3.5 h-3.5" />
+                          }
+                          {creatingIndexJob ? 'Creating…' : 'Create Job'}
+                        </button>
+                      </div>
+                    </motion.div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Glosario panel */}
+              <AnimatePresence>
+                {showGlosario && (
+                  <motion.div
+                    key="glosario"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 12 }}
+                    className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden"
+                  >
+                    <div className="px-5 py-3 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                      <div>
+                        <p className="text-sm font-black tracking-tight text-neutral-900 dark:text-neutral-100">Table Glossary</p>
+                        <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5">Role of each table in the _TA_PARSE_RESULT_NHC SP</p>
+                      </div>
+                      <button onClick={() => setShowGlosario(false)} className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer">
+                        <XCircle className="w-4 h-4 text-neutral-400" />
+                      </button>
+                    </div>
+                    <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                      {TABLA_GLOSARIO.map(entry => (
+                        <div key={entry.tabla} className="px-5 py-3.5 grid grid-cols-[180px_80px_1fr] gap-4 items-start hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
+                          <div>
+                            <p className="font-mono text-[11px] font-bold text-sky-600 dark:text-sky-400">{entry.tabla}</p>
+                            <p className="text-[10px] text-neutral-400 mt-0.5 uppercase tracking-wide">{entry.schema}</p>
                           </div>
-                          <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                            {TABLA_GLOSARIO.map(entry => (
-                              <div key={entry.tabla} className="px-5 py-3.5 grid grid-cols-[180px_80px_1fr] gap-4 items-start hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
-                                <div>
-                                  <p className="font-mono text-[11px] font-bold text-sky-600 dark:text-sky-400">{entry.tabla}</p>
-                                  <p className="text-[10px] text-neutral-400 mt-0.5 uppercase tracking-wide">{entry.schema}</p>
-                                </div>
-                                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide self-start ${entry.opBadge}`}>
-                                  {entry.op}
-                                </span>
-                                <p className="text-[11px] text-neutral-600 dark:text-neutral-300 leading-relaxed">{entry.desc}</p>
-                              </div>
-                            ))}
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </>
-                );
-              })()}
+                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide self-start ${entry.opBadge}`}>
+                            {entry.op}
+                          </span>
+                          <p className="text-[11px] text-neutral-600 dark:text-neutral-300 leading-relaxed">{entry.desc}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </motion.div>
           )}
         </AnimatePresence>
@@ -3319,7 +3444,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
         onClose={() => setShowCreateJobWizard(false)}
         onCreated={() => {
           setShowCreateJobWizard(false);
-          setJobExists(true);
+          setJobStatus({ database: dbName, exists: true, name: jobName });
           loadJobHistory();
         }}
         onToast={onToast}
@@ -4184,7 +4309,7 @@ export function FixErrorWizardModal({
   dbName: string;
   taskTray: TaskTray;
   taskId: string;
-  onConfirmSql: (sql: string, onConfirm: () => void) => void;
+  onConfirmSql: (sql: string, onConfirm: () => Promise<void>) => void;
 }) {
   // Deep-link desde el popup de Drain ("Fix now" en un error en vivo): auto-carga
   // los errores de initialOp y simula un click en el grupo de initialErrorCode, una
@@ -4726,7 +4851,7 @@ export function FixErrorWizardModal({
         FTQ_TestOrder: '',
         Report: false,
         AssemblyName: '',
-        Numeric: true,
+        Numeric: !/\bBARCODE\b/i.test(r.header) && autoDetectNumeric(r.header, r.value),
         Multiplier: '1.0',
         UOMCode: '',
         Y_Axis: true,
@@ -4930,13 +5055,23 @@ export function FixErrorWizardModal({
       onToast('Wait for record validation to finish.', 'info');
       return;
     }
-    abortMapRef.current.get(key)?.abort();
+    if (abortMapRef.current.has(key)) return;
     const ctrl = new AbortController();
     abortMapRef.current.set(key, ctrl);
     setExecLoading(prev => ({ ...prev, [key]: true }));
     try {
       const res = await ApiService.runTraceAuditSql(sql, ctrl.signal);
-      onToast(`Executed successfully. Rows affected: ${res.rows_affected}.`, 'success');
+      if (!res.success) throw new Error('SQL execution failed.');
+      if (res.rows_affected === 0) {
+        onToast('No rows were changed. Refresh the analysis and review the SQL.', 'info');
+        return;
+      }
+      if (res.rows_affected < 0) {
+        onToast('SQL Server did not report how many rows changed.', 'info');
+        if (key === 'insert') return;
+      } else {
+        onToast(`Executed successfully. Rows affected: ${res.rows_affected}.`, 'success');
+      }
       if (key.includes('reset')) {
         const fixCode = analysis?.catalogEntry?.code ?? selectedError?.Error_Code ?? null;
         if (fixCode !== null) {
@@ -5687,7 +5822,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                             void runAnalysisPipeline(entry, 0, 100);
                                             if (activeOp !== null && v.variant !== 'empty_measurement') {
                                               setVariantValidation({ loading: true, count: null, sampleIds: [], message: v.message ?? '' });
-                                              ApiService.validateFix({ station_op: activeOp, error_code: group.code, data_filter_sql: v.pattern_sql, pattern_sql: null })
+                                              ApiService.validateFix({ station_op: activeOp, error_code: group.code, db_name: dbName, data_filter_sql: v.pattern_sql, pattern_sql: null })
                                                 .then(res => setVariantValidation({ loading: false, count: res.total, sampleIds: [v.sample_id], message: v.message ?? '' }))
                                                 .catch(() => setVariantValidation(prev => prev ? { ...prev, loading: false } : null));
                                             }
@@ -6657,9 +6792,9 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                         onExec={() => {
                           const sql = analysis.emptyMeasurementSql;
                           if (!sql) return;
-                          onConfirmSql(sql, () => { void execSqlWizard('empty_measurement', sql, () =>
+                          onConfirmSql(sql, () => execSqlWizard('empty_measurement', sql, () =>
                             setAnalysis(prev => prev ? { ...prev, fixExecuted: true } : prev),
-                          ); });
+                          ));
                         }}
                       />
                     )}
@@ -7131,6 +7266,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                       const tdCls = "px-3 py-2 border-b border-neutral-100 dark:border-neutral-800/70 border-r border-neutral-100 dark:border-neutral-800/50 last:border-r-0";
 
                       // Same logic as Step 2 — always computed from current analysis state
+                      const groupId = analysis.result?.group_id ?? null;
                       const currentMapping = analysis.mappingRows ?? [];
                       const mappedHeaderSet = new Set(currentMapping.map(r => r.NAME_IN_HEADER));
                       const sourceDataRows = (analysis.error12Variant === 'missing_columns')
@@ -7163,7 +7299,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
 
                       const startPos = currentMapping.length > 0
                         ? Math.max(...currentMapping.map(r => r.POSITION ?? 0)) + 1
-                        : analysis.nextOffset;
+                        : Math.max(1, analysis.nextOffset);
 
                       const removeFixEdits: FixDataEdit[] = sourceDataRows
                         .filter(r => removeSelectedPositions.has(r.pos))
@@ -7179,8 +7315,8 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                         { field: 'FTQ Error',    desc: 'Quality result column (PASS/FAIL/OK/NG) — value becomes the FTQ failure description.' },
                         { field: 'FTQ Group',    desc: 'Error classification code used in FTQ reporting grouping.' },
                         { field: 'FTQ Order',    desc: 'Priority when multiple FTQ columns fail — lowest number wins.' },
-                        { field: 'Assembly',     desc: 'Genealogy link to a component type in TA_ASSEMBLY_DEF.' },
-                        { field: 'TYPE',         desc: 'Sub-component type for secondary genealogy tracking.' },
+                        { field: 'Assembly',     desc: 'Assembly defined as Main Serial.' },
+                        { field: 'TYPE',         desc: 'Component defined as a secondary serial.' },
                         { field: 'Y Axis / X Axis', desc: 'Chart axis inclusion in reporting dashboards.' },
                       ];
 
@@ -7219,7 +7355,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                             <>
                               <div className="flex items-center justify-between px-0.5">
                                 <p className="text-[11px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500">
-                                  New mapping rows
+                                  {groupId === null ? 'Mapping group could not be verified for this station' : `New mapping rows · Group ${groupId}`}
                                 </p>
                                 <div className="flex items-center gap-3">
                                   <button
@@ -7331,7 +7467,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                                     className={inp}
                                                   >
                                                     <option value="">— type —</option>
-                                                    {assemblyList.map(a => (
+                                                    {assemblyList.filter(a => a.MainSerial === 0).map(a => (
                                                       <option key={a.id} value={a.Name}>{a.Name}{a.Description ? ` — ${a.Description}` : ''}</option>
                                                     ))}
                                                   </select>
@@ -7366,7 +7502,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                                     className={inp}
                                                   >
                                                     <option value="">— none —</option>
-                                                    {assemblyList.map(a => (
+                                                    {assemblyList.filter(a => a.MainSerial === 1).map(a => (
                                                       <option key={a.id} value={a.Name}>{a.Name}{a.Description ? ` — ${a.Description}` : ''}</option>
                                                     ))}
                                                   </select>
@@ -7410,17 +7546,16 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
 
                               {(() => {
                                 const filteredRows = displayRows.filter(r => !excludedHeaders.has(r.NAME_IN_HEADER));
-                                const effectiveGroupId = analysis.result?.group_id ?? analysis.result?.operation_id ?? null;
-                                const liveInsertSql = filteredRows.length > 0
-                                  ? buildInsertSql(effectiveGroupId, filteredRows, startPos, dbName)
-                                  : (analysis.insertSql ?? '');
+                                const liveInsertSql = groupId !== null && filteredRows.length > 0
+                                  ? buildInsertSql(groupId, filteredRows, startPos, dbName)
+                                  : '';
                                 const insertSqlToShow = sqlOverrides['mc_insert'] ?? liveInsertSql;
                                 return liveInsertSql ? (
                                   <SqlBox
                                     sql={insertSqlToShow}
-                                    onExec={() => execSqlWizard('insert', insertSqlToShow, () =>
+                                    onExec={() => onConfirmSql(insertSqlToShow, () => execSqlWizard('insert', insertSqlToShow, () =>
                                       setAnalysis(prev => prev ? { ...prev, sqlExecuted: true } : prev)
-                                    )}
+                                    ))}
                                     onStop={() => abortMapRef.current.get('insert')?.abort()}
                                     loading={!!execLoading['insert']}
                                     done={analysis.sqlExecuted}
@@ -7429,7 +7564,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                   />
                                 ) : null;
                               })()}
-                              {analysis.resetSql && (
+                              {analysis.resetSql && groupId !== null && (sourceDataRows.length === 0 || analysis.sqlExecuted) && (
                                 <SqlBox
                                   sql={sqlOverrides['mc_reset'] ?? analysis.resetSql}
                                   onExec={() => execSqlWizard('reset', sqlOverrides['mc_reset'] ?? analysis.resetSql, () =>
@@ -7907,9 +8042,9 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                     sql={sqlOverrides['eh_insert'] ?? insertSql}
                                     onExec={() => {
                                       const sql = sqlOverrides['eh_insert'] ?? insertSql;
-                                      onConfirmSql(sql, () => { void execSqlWizard('insert', sql, () =>
+                                      onConfirmSql(sql, () => execSqlWizard('insert', sql, () =>
                                         setAnalysis(prev => prev ? { ...prev, sqlExecuted: true } : prev)
-                                      ); });
+                                      ));
                                     }}
                                     onStop={() => abortMapRef.current.get('insert')?.abort()}
                                     loading={!!execLoading['insert']}
