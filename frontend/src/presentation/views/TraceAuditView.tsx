@@ -1665,9 +1665,19 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
   };
 
   const execSql = useCallback(async (key: string, sql: string, onDone: () => void) => {
-    setExecLoading(prev => ({ ...prev, [key]: true }));
+    let alreadyRunning = false;
+    setExecLoading(prev => {
+      if (prev[key]) { alreadyRunning = true; return prev; }
+      return { ...prev, [key]: true };
+    });
+    if (alreadyRunning) return;
     try {
       const res = await ApiService.runTraceAuditSql(sql);
+      if (!res.success) throw new Error('SQL execution failed.');
+      if (res.rows_affected <= 0) {
+        onToast('No rows were changed. Refresh and review the SQL.', 'info');
+        return;
+      }
       onToast(`Executed successfully. Rows affected: ${res.rows_affected}.`, 'success');
       onDone();
     } catch (err: unknown) {
@@ -1731,12 +1741,20 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
     URL.revokeObjectURL(url);
   };
 
-  const handleAddHeader = () => {
+  const handleAddHeader = async () => {
     if (!newHeader.NAME_IN_HEADER.trim()) {
       onToast('Header name is required.', 'error');
       return;
     }
-    const nextPos = mappingRows.length > 0 ? Math.max(...mappingRows.map(r => r.POSITION ?? 0)) + 1 : 1;
+    if (selectedGroupId === null) return;
+    let currentRows: TraceMappingRow[];
+    try {
+      currentRows = await ApiService.getTraceMappingForGroup(selectedGroupId, dbName);
+    } catch (e: unknown) {
+      onToast((e as Error).message, 'error');
+      return;
+    }
+    const nextPos = currentRows.length > 0 ? Math.max(...currentRows.map(r => r.POSITION ?? 0)) + 1 : 1;
     const sql = buildInsertSql(selectedGroupId, [newHeader], nextPos, dbName);
     onConfirmSql(sql, () => execSql('add_header', sql, () => {
       setShowAddHeader(false);
