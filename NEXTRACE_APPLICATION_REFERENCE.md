@@ -159,7 +159,7 @@ Singleton (`db_manager`) que centraliza TODO el acceso a datos del backend. Dos 
 | `insert_record_pull_*` | ídem | `INSERT ... OUTPUT INSERTED.ID` vía `raw_connection()` + cursor crudo (pyodbc no expone `lastrowid` confiable). |
 | `delete_record_pull_group` | `RecordPullStations` (check), `RecordPullGroups` (delete) | Bloquea el delete si hay estaciones asociadas → `EntityInUseError`. |
 | `execute_sp_record_pull_debug(group_id, debug)` | `EXEC sp_Pre_Proc_Pull_Recs_By_RecID` | `SET ARITHABORT ON` antes del EXEC (iguala session setting de SSMS para reusar plan cache). |
-| `get_record_pull_pending_counts` | `EXEC sp_Pre_Proc_Count_Pending_By_Station` | Cuenta pendientes por estación. |
+| `get_record_pull_pending_counts` | `COUNT_BIG` en la tabla fuente configurada | Cuenta pendientes por estación después de `LastRecID`. Mapping Audit solicita también el total elegible en la misma consulta para calcular el avance. |
 | `execute_sp_record_pull_manual` | `EXEC sp_Pre_Proc_Pull_Recs_By_Station_Manual` | Pull manual de una sola estación. |
 | `commit_record_pull_group_cursor` | `RecordPullGroups` | Valida `last_rec_id >= LastRecID` actual antes de `UPDATE`. |
 | `create_sql_agent_job(...)` | `msdb.dbo.sysjobs/sysjobsteps/sysjobschedules/sysjobservers` | Transacción T-SQL vía `sp_add_job/sp_add_jobstep/sp_add_jobschedule/sp_add_jobserver`. |
@@ -358,7 +358,7 @@ FastAPI app `"NexTrace Hierarchy Configurator (NHC) API"` v1.0.0.
 - **Mapping**: `/mapping/save-map`, `/mapping/last-record`, `/mapping/schema-variants`, delete/update de filas.
 - **Quick Query y JARVIS**: `/query/quick`; `POST /assistant/query` (admin) — asistente conversacional Claude Haiku con acceso a navegación de la app y ejecución de SELECT acotado (máx. 20 filas).
 - **Parse Results Executor** (`/parse/run`, admin): ejecuta `_TA_PARSE_RESULTS_NHC` vía pyodbc directo, parsea mensajes `PRINT` con regex para extraer steps/detalle/records.
-- **Drenado por estación (SSE)** (`/parse/drain-station`): procesa en lotes hasta vaciar pendiente; rechaza (409) si el Job de producción está activo; umbral "stalled"=20 intentos con backoff; soporta cancelación y force-kill (`KILL <spid>`).
+- **Drenado por estación** (`/parse/drain-station`): procesa pendientes por lotes, consulta progreso por `snapshot` o SSE y rechaza (409) si el Job de producción está activo. Stop da prioridad a la solicitud de control, guarda la orden e interrumpe el lote con ODBC. El drenado revierte transacciones abiertas y actualiza el avance confirmado. Force Kill sigue disponible como acción administrativa. Ante un corte SQL espera 2 segundos para el primer intento y 5 para el segundo. Verifica que la sesión anterior terminó y vuelve a contar el buffer dentro del mismo alcance. Si no recupera conexión, deja el drenado disponible para reanudar desde Process Monitor.
 
 ### 6.4 Router `lookup_router.py` (prefix `/api/v1/lookup`)
 
@@ -374,7 +374,7 @@ Motor de auditoría/diagnóstico sobre `TA_BUFFER_TABLE` y el **Fix Error Wizard
 - **Data Structure Timeline** (`GET /structure-timeline/{station_op}`): pre-escanea todo el buffer agrupando por mes+firma de headers, detecta schema drift histórico.
 - **Fix Error Wizard** (núcleo del motor de diagnóstico):
   - Funciones puras de parsing (`_repair_glued_tokens`, `_parse_data_string`, `_detect_variant_from_rows`, `_classify_error_variants`) — replicadas idénticas en `variant_parse_worker.py` (multiprocessing) y en TypeScript (frontend).
-  - Estrategia de filtro SQL de 3 niveles (`_build_group_time_or_id_filter`) para no abortar el plan por exceso de OR.
+  - Filtro SQL por estación, fechas e IDs clasificados (`_build_group_time_or_id_filter`). Si se solapan variantes de la misma estación, excluye los registros ajenos con rangos o una lista acotada de IDs.
   - Cache incremental por variante (`variant_cache_<op>_<code>.json`), con auto-validación por `COUNT(*)`.
   - Paralelización (>50k registros): hasta 4 `ProcessPoolExecutor` workers.
   - Endpoints: `/error-variants(-stream)/{op}/{code}`, `/error-signature`, `/validate-empty-tokens`, `/validate-fix`, `/analyze-mapping` (`_TA_CreateMapping @display_only=1`), `/data-raw/{id}`, `/buffer-record/{id}`, `/error-samples(-data)`, `POST /run-sql` (admin, restringido por regex a solo INSERT/UPDATE).
@@ -538,7 +538,7 @@ Componente raíz: instancia `useAppViewModel()` + contexts; decide pantalla seg�
 ### 9.1 Shell de aplicación (siempre montados)
 - **`Header.tsx`** — barra superior sticky; modo wizard stepper o nav normal (pills, selector DB, badge Active, NotificationCenter, menú usuario).
 - **`FloatingActionButton.tsx`** — FAB con acciones rápidas; color dinámico según `nexteerMode` (excepción cromática).
-- **`TaskTray.tsx`** — bandeja de procesos background (drenados + Fix Wizard), expandible/minimizable.
+- **`ProcessMonitor.tsx`** — muestra drenados, clasificación de errores y análisis. Cada proceso fallido muestra «Retry» junto a su estado. Al reintentar un drenado, el backend conserva su alcance y conteos y verifica que la sesión SQL anterior terminó.
 - **`NotificationCenter.tsx`** — alertas de fragmentación de índices.
 - **`Toast.tsx`** — notificación flotante (success/error/info).
 - **`ConfettiOverlay.tsx`** — celebración al completar un wizard.

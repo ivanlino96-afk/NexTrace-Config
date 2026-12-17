@@ -1,8 +1,13 @@
 from abc import ABC, abstractmethod
 from typing import List, Optional
-from .entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponentsResult, WorkflowProject, Plant, Client, Area, AreaFlowNode, AreaFlowEdge
+from .entities import SiteInfo, LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponentsResult, WorkflowProject, Plant, Client, Area, AreaFlowNode, AreaFlowEdge
 from .fix_advisor_entities import FixCatalogEntry
-from .entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry
+from .plc_header_repair import PlcHeaderPreview, StationHeaderSample
+from .entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot
+from .entities import (
+    IndividualRecordPullJobCreated, IndividualRecordPullJobSetup,
+    IndividualRecordPullSourceChange, IndividualRecordPullSourceState,
+)
 
 class ICellRepository(ABC):
     @abstractmethod
@@ -94,6 +99,14 @@ class IOperationRepository(ABC):
 
 class IDbConfigRepository(ABC):
     @abstractmethod
+    def create_individual_record_pull_job(self, setup: IndividualRecordPullJobSetup) -> IndividualRecordPullJobCreated: ...
+    @abstractmethod
+    def update_individual_record_pull_source(
+        self, group_id: int, change: IndividualRecordPullSourceChange,
+    ) -> IndividualRecordPullSourceState:
+        pass
+
+    @abstractmethod
     def get_config(self) -> DbConfig:
         pass
 
@@ -109,10 +122,24 @@ class IDbConfigRepository(ABC):
     def discover_databases(self, config: DbConfig) -> List[str]:
         pass
 
+    @abstractmethod
+    def list_sites(self) -> List[SiteInfo]:
+        pass
+
+    @abstractmethod
+    def switch_site(self, site_id: str) -> DbConfig:
+        pass
+
 
 class IServerHealthRepository(ABC):
     @abstractmethod
     def get_snapshot(self) -> ServerHealth:
+        pass
+
+
+class IProcessMonitorRepository(ABC):
+    @abstractmethod
+    def get_snapshot(self, include_history: bool) -> ProcessMonitorSnapshot:
         pass
 
 
@@ -135,6 +162,18 @@ class IGroupComponentsRepository(ABC):
 class ITraceRepository(ABC):
     @abstractmethod
     def get_buffer_records(self, top: int = 200) -> List[dict]:
+        pass
+
+    @abstractmethod
+    def preview_queued_empty_token_repair(self, db_name: str, station_op: int) -> tuple[int, str | None]:
+        pass
+
+    @abstractmethod
+    def station_header_samples(self, db_name: str, station_op: int, station_id: str) -> list[StationHeaderSample]:
+        pass
+
+    @abstractmethod
+    def preview_plc_header_repair(self, db_name: str, station_op: int, sample_id: int, verify_buffer: bool = False) -> PlcHeaderPreview:
         pass
 
 

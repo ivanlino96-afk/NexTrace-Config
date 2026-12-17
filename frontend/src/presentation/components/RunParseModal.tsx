@@ -8,6 +8,7 @@ interface RunParseModalProps {
   jobName: string;
   chunkSize?: number;
   togglingJob: boolean;
+  queue?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -25,6 +26,7 @@ export default function RunParseModal({
   jobName,
   chunkSize = CHUNK_SIZE_DEFAULT,
   togglingJob,
+  queue,
   onConfirm,
   onCancel,
 }: RunParseModalProps) {
@@ -37,7 +39,7 @@ export default function RunParseModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-md"
-          onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}
+          onClick={(e) => { if (!togglingJob && e.target === e.currentTarget) onCancel(); }}
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: 14 }}
@@ -78,7 +80,8 @@ export default function RunParseModal({
             <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-slate-100 dark:border-slate-800">
               <button
                 onClick={onCancel}
-                className="border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-full px-4 py-2.5 text-xs font-bold transition-all active:scale-95"
+                disabled={togglingJob}
+                className="border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-full px-4 py-2.5 text-xs font-bold transition-all active:scale-95 disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -88,7 +91,7 @@ export default function RunParseModal({
                 className="flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md disabled:opacity-50"
               >
                 {togglingJob ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PowerOff className="w-3.5 h-3.5" />}
-                Disable &amp; Start Drain
+                {queue ? 'Disable & Queue Drain' : 'Disable & Start Drain'}
               </button>
             </div>
           </motion.div>

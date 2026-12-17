@@ -1,902 +1,376 @@
-import React from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import {
-  X, ChevronRight, ChevronLeft, Check, Loader2, Copy, ClipboardCheck,
-  CheckCircle2, XCircle, RotateCcw, Wand2, AlertTriangle, Layers,
-} from 'lucide-react';
-import { RecordPullGroup, RecordPullStation, RecordPullSource, RecordPullDestination } from '../../domain/entities';
-import { ApiService } from '../../data/datasources/api';
-import { ToastType } from './Toast';
+import { useCallback, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Check, ChevronLeft, ChevronRight, Database, Loader2, Plus, Power, PowerOff, RefreshCw, X } from 'lucide-react';
+import type { IndividualRecordPullJob } from '../../domain/entities';
+import { recordPullJobLabel } from '../../domain/recordPull';
+import { previewIndividualRecordPull, recordPullSourceName, useIndividualRecordPullSetup } from '../viewmodels/useIndividualRecordPullSetup';
+import type { RecordPullStep } from '../viewmodels/useIndividualRecordPullSetup';
 import DangerConfirmModal from './DangerConfirmModal';
+import type { ToastType } from './Toast';
 
 interface Props {
+  dbName: string;
   stationOp: string;
   stationId: string;
+  cellName: string | null;
   onClose: () => void;
   onSuccess: () => void;
+  onJobUpdated: (job: IndividualRecordPullJob) => void;
+  onEditJob: (job: IndividualRecordPullJob) => void;
+  onConfirmSql: (sql: string, onConfirm: () => Promise<void>) => void;
   onToast: (msg: string, type: ToastType) => void;
 }
 
-type Status = 'new' | 'shared' | 'dedicated_needs_job' | 'complete';
-type Phase = 'loading' | 'wizard' | 'executing' | 'success' | 'error';
-type ExecStep = 'group' | 'station' | 'job';
-
-interface FormState {
-  area: string;
-  dataFunctions: string;
-  numRecsPull: string;
-  freqSec: string;
-  sourceId: number | '';
-  destinationId: number | '';
-  jobEnabled: boolean;
-  scheduleInterval: string;
-  scheduleStartTime: string;
-}
-
-const DEFAULT_FORM: FormState = {
-  area: '',
-  dataFunctions: '10,12',
-  numRecsPull: '5000',
-  freqSec: '60',
-  sourceId: '',
-  destinationId: '',
-  jobEnabled: true,
-  scheduleInterval: '30',
-  scheduleStartTime: '00:00',
+const input = 'h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 focus-visible:outline-2 focus-visible:outline-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100';
+const label = 'space-y-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300';
+const primary = 'inline-flex items-center justify-center gap-2 rounded-full bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 disabled:cursor-not-allowed disabled:opacity-50';
+const secondary = 'inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B192C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#15253F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 disabled:cursor-not-allowed disabled:opacity-50';
+const motionState = { initial: { opacity: 0, y: 15 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: -15 } };
+const rateFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const stepInfo: Record<RecordPullStep, { label: string; title: string; description: string }> = {
+  source: { label: 'Source', title: 'Choose the source', description: 'Select where this station’s records come from.' },
+  job: { label: 'Job setup', title: 'Name the job', description: 'Edit the area to change the job name in SQL Server Agent.' },
+  schedule: { label: 'Schedule', title: 'Set the schedule', description: 'Choose the batch size, first run time and interval.' },
+  review: { label: 'Review', title: 'Review your configuration', description: 'Check the settings before creating the job.' },
 };
 
-function deriveAreaGuess(description: string): string {
-  // Already-dedicated group used as a template (e.g. "Nxt_Shaft_SD802468X01") — strip the
-  // trailing StationID too, not just the "Nxt_" prefix, or the guess doubles up the old StationID.
-  const dedicatedMatch = description.match(/^Nxt_(.+)_SD\w+$/);
-  if (dedicatedMatch) return dedicatedMatch[1];
-  const prefixes = ['Nxt_', 'Nextrace_CD6_', 'Nextrace_'];
-  for (const p of prefixes) {
-    if (description.startsWith(p)) return description.slice(p.length);
-  }
-  return description;
-}
-
-function toStartTimeInt(hhmm: string): number {
-  const [h, m] = hhmm.split(':').map(Number);
-  return (h || 0) * 10000 + (m || 0) * 100;
-}
-
-function buildJobSqlPreview(jobName: string, groupId: number | string, interval: string, startTime: string, enabled: boolean): string {
-  const freqSubdayInterval = parseInt(interval) || 30;
-  const startTimeInt = toStartTimeInt(startTime);
-  const jn = jobName.replace(/'/g, "''");
-  const enabledVal = enabled ? 1 : 0;
-
-  return `USE msdb;
-GO
-DECLARE @jobId BINARY(16)
-
-IF NOT EXISTS (
-  SELECT name FROM msdb.dbo.syscategories
-  WHERE name = N'Data Collector' AND category_class = 1
-)
-  EXEC msdb.dbo.sp_add_category
-    @class = N'JOB', @type = N'LOCAL', @name = N'Data Collector'
-
-EXEC msdb.dbo.sp_add_job
-  @job_name    = N'${jn}',
-  @enabled     = ${enabledVal},
-  @category_name = N'Data Collector',
-  @job_id      = @jobId OUTPUT
-
-EXEC msdb.dbo.sp_add_jobstep
-  @job_id           = @jobId,
-  @step_name        = N'${jn} - Step 1',
-  @step_id          = 1,
-  @on_success_action = 1,
-  @on_fail_action   = 2,
-  @subsystem        = N'TSQL',
-  @command          = N'EXECUTE NexTrace.dbo.sp_Pre_Proc_Pull_Recs_By_RecID
-  @Input_RecordPullGroupsID = ${groupId};',
-  @database_name    = N'NexTrace'
-
-EXEC msdb.dbo.sp_add_jobschedule
-  @job_id               = @jobId,
-  @name                 = N'${jn} - Schedule',
-  @enabled              = 1,
-  @freq_type            = 4,
-  @freq_interval        = 1,
-  @freq_subday_type     = 2,
-  @freq_subday_interval = ${freqSubdayInterval},
-  @active_start_time    = ${startTimeInt}
-
-EXEC msdb.dbo.sp_add_jobserver
-  @job_id = @jobId, @server_name = N'(local)'
-GO`;
-}
-
-export default function IndividualRecordPullWizardModal({ stationOp, stationId, onClose, onSuccess, onToast }: Props) {
-  const [phase, setPhase] = React.useState<Phase>('loading');
-  const [status, setStatus] = React.useState<Status | null>(null);
-  const [step, setStep] = React.useState(1);
-  const [copied, setCopied] = React.useState(false);
-
-  const [groups, setGroups] = React.useState<RecordPullGroup[]>([]);
-  const [stations, setStations] = React.useState<RecordPullStation[]>([]);
-  const [sources, setSources] = React.useState<RecordPullSource[]>([]);
-  const [destinations, setDestinations] = React.useState<RecordPullDestination[]>([]);
-  const [jobStatus, setJobStatus] = React.useState<Record<string, { job_name: string; enabled: boolean }>>({});
-
-  const [existingStation, setExistingStation] = React.useState<RecordPullStation | null>(null);
-  const [currentGroup, setCurrentGroup] = React.useState<RecordPullGroup | null>(null);
-
-  const [form, setForm] = React.useState<FormState>(DEFAULT_FORM);
-
-  const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
-  const [deleteDone, setDeleteDone] = React.useState(false);
-  const [showAbandonWarning, setShowAbandonWarning] = React.useState(false);
-
-  const [createdGroupId, setCreatedGroupId] = React.useState<number | null>(null);
-  const [createdStationRowId, setCreatedStationRowId] = React.useState<number | null>(null);
-  const [execProgress, setExecProgress] = React.useState<ExecStep[]>([]);
-  const [errorMsg, setErrorMsg] = React.useState('');
-  const [errorStep, setErrorStep] = React.useState<ExecStep | null>(null);
-
-  // Load current Record Pull state for this StationID
-  React.useEffect(() => {
-    let cancelled = false;
-    setPhase('loading');
-    Promise.all([
-      ApiService.getRecordPullGroups(),
-      ApiService.getRecordPullStations(),
-      ApiService.getRecordPullSources(),
-      ApiService.getRecordPullDestinations(),
-      ApiService.getRecordPullGroupsJobStatus(),
-    ]).then(([g, s, src, dest, js]) => {
-      if (cancelled) return;
-      setGroups(g);
-      setStations(s);
-      setSources(src);
-      setDestinations(dest);
-      setJobStatus(js);
-
-      const foundStation = s.find(st => st.StationID === stationId) ?? null;
-      setExistingStation(foundStation);
-
-      if (!foundStation) {
-        setStatus('new');
-        setCurrentGroup(null);
-      } else {
-        const group = g.find(gr => gr.ID === foundStation.RecordPullGroupsID) ?? null;
-        setCurrentGroup(group);
-        const isDedicated = !!group && new RegExp(`^Nxt_.+_${stationId}$`).test(group.Description);
-        if (isDedicated && group) {
-          const hasJob = js[String(group.ID)] != null;
-          setStatus(hasJob ? 'complete' : 'dedicated_needs_job');
-          const m = group.Description.match(new RegExp(`^Nxt_(.+)_${stationId}$`));
-          setForm(f => ({ ...f, area: m ? m[1] : deriveAreaGuess(group.Description) }));
-        } else if (group) {
-          setStatus('shared');
-          setForm(f => ({
-            ...f,
-            area: deriveAreaGuess(group.Description),
-            dataFunctions: group.DataFunctions,
-            numRecsPull: group.NumRecsPull,
-            freqSec: String(group.FreqSec),
-            sourceId: group.SourceID,
-            destinationId: group.DestinationID,
-          }));
-        } else {
-          setStatus('new');
-        }
-      }
-      setPhase('wizard');
-    }).catch(err => {
-      if (cancelled) return;
-      onToast(err.message ?? 'Error loading Record Pull state', 'error');
-      onClose();
-    });
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stationId]);
-
-  const totalSteps = status === 'dedicated_needs_job' ? 2 : 3;
-  const groupStep = status === 'dedicated_needs_job' ? -1 : 1;
-  const jobStep = status === 'dedicated_needs_job' ? 1 : 2;
-  const reviewStep = status === 'dedicated_needs_job' ? 2 : 3;
-
-  function applyTemplate(group: RecordPullGroup) {
-    setForm(f => ({
-      ...f,
-      area: deriveAreaGuess(group.Description),
-      dataFunctions: group.DataFunctions,
-      numRecsPull: group.NumRecsPull,
-      freqSec: String(group.FreqSec),
-      sourceId: group.SourceID,
-      destinationId: group.DestinationID,
-    }));
-  }
-
-  const groupDescription = `Nxt_${form.area}_${stationId}`;
-  const jobName = `RecPullGroup_${form.area}_${stationId}`;
-
-  const canProceedGroupStep = React.useMemo(() => {
-    if (status === 'shared' && !deleteDone) return false;
-    return (
-      form.area.trim().length > 0 &&
-      form.sourceId !== '' &&
-      form.destinationId !== '' &&
-      /^[\d,]+$/.test(form.dataFunctions.trim()) &&
-      /^\d+$/.test(form.numRecsPull.trim())
-    );
-  }, [status, deleteDone, form]);
-
-  const canProceedJobStep = React.useMemo(() => {
-    return form.area.trim().length > 0 &&
-      /^\d+$/.test(form.scheduleInterval) && Number(form.scheduleInterval) > 0 &&
-      /^\d{2}:\d{2}$/.test(form.scheduleStartTime);
-  }, [form]);
-
-  const sqlPreview = React.useMemo(() => {
-    const parts: string[] = [];
-    const jobGroupRef = status === 'dedicated_needs_job' ? (currentGroup?.ID ?? '<group ID>') : '<new group ID>';
-    if (status === 'new' || status === 'shared') {
-      if (status === 'shared' && currentGroup) {
-        parts.push(`-- 0) Already done: station removed from shared group ${currentGroup.Description} (ID ${currentGroup.ID})`);
-      }
-      const desc = groupDescription.replace(/'/g, "''");
-      parts.push(`-- 1) Create dedicated group
-INSERT INTO [NexTrace].[dbo].[RecordPullGroups]
-  ([Description], [DataFunctions], [NumRecsPull],
-   [SourceID], [DestinationID], [Enabled],
-   [FreqSec], [useModel])
-VALUES
-  ('${desc}', '${form.dataFunctions}', '${form.numRecsPull}',
-   ${form.sourceId === '' ? 'NULL' : form.sourceId}, ${form.destinationId === '' ? 'NULL' : form.destinationId}, 0,
-   ${form.freqSec || '60'}, 0);`);
-      parts.push(`-- 2) Register station under new group
-INSERT INTO [NexTrace].[dbo].[RecordPullStations]
-    ([RecordPullGroupsID], [StationID], [Enabled])
-VALUES
-    (<new group ID>, '${stationId}', 1);`);
+export default function IndividualRecordPullWizardModal({
+  dbName, stationOp, stationId, cellName, onClose, onSuccess, onJobUpdated, onEditJob, onConfirmSql, onToast,
+}: Props) {
+  const vm = useIndividualRecordPullSetup(dbName, stationId, cellName);
+  const updatingJob = vm.updatingGroupId !== null;
+  const [confirmMigration, setConfirmMigration] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const headingRef = useCallback((heading: HTMLHeadingElement | null) => {
+    if (heading) {
+      bodyRef.current?.scrollTo({ top: 0 });
+      heading.focus({ preventScroll: true });
     }
-    parts.push(`-- 3) Create SQL Agent job\n${buildJobSqlPreview(jobName, jobGroupRef, form.scheduleInterval, form.scheduleStartTime, form.jobEnabled)}`);
-    return parts.join('\n\n');
-  }, [status, groupDescription, form, stationId, jobName, currentGroup]);
+  }, []);
 
-  async function runExecution() {
-    setPhase('executing');
-    try {
-      let groupId = createdGroupId ?? (status === 'dedicated_needs_job' ? currentGroup!.ID : null);
-
-      if (groupId === null) {
-        try {
-          const res = await ApiService.createRecordPullGroup({
-            description: groupDescription,
-            data_functions: form.dataFunctions.trim(),
-            num_recs_pull: form.numRecsPull.trim(),
-            source_id: form.sourceId as number,
-            freq_sec: Number(form.freqSec),
-            destination_id: form.destinationId as number,
-          });
-          groupId = res.id;
-          setCreatedGroupId(res.id);
-          setExecProgress(p => [...p, 'group']);
-        } catch (err: any) {
-          setErrorStep('group');
-          setErrorMsg(err.message ?? 'Error creating Record Pull Group');
-          setPhase('error');
-          return;
-        }
+  function review() {
+    if (!vm.setup) return;
+    onConfirmSql(previewIndividualRecordPull(vm.setup, vm.groupName), async () => {
+      const result = await vm.save();
+      if (result) {
+        onToast('Individual Record Pull job created.', 'success');
+        onSuccess();
       }
-
-      if (createdStationRowId === null && status !== 'dedicated_needs_job') {
-        try {
-          const res = await ApiService.createRecordPullStation({
-            group_id: groupId,
-            station_id: stationId,
-            enabled: true,
-          });
-          setCreatedStationRowId(res.id);
-          setExecProgress(p => [...p, 'station']);
-        } catch (err: any) {
-          setErrorStep('station');
-          setErrorMsg(err.message ?? 'Error registering Record Pull Station');
-          setPhase('error');
-          return;
-        }
-      }
-
-      try {
-        await ApiService.createAgentJob({
-          job_name: jobName,
-          group_id: groupId,
-          freq_subday_type: 2,
-          freq_subday_interval: Number(form.scheduleInterval),
-          start_time_int: toStartTimeInt(form.scheduleStartTime),
-          enabled: form.jobEnabled,
-        });
-        setExecProgress(p => [...p, 'job']);
-      } catch (err: any) {
-        setErrorStep('job');
-        setErrorMsg(err.message ?? 'Error creating SQL Agent Job');
-        setPhase('error');
-        return;
-      }
-
-      setPhase('success');
-      onToast('Individual Record Pull setup complete', 'success');
-    } catch (err: any) {
-      setErrorMsg(err.message ?? 'Unexpected error');
-      setPhase('error');
-    }
-  }
-
-  function handleCopy() {
-    navigator.clipboard.writeText(sqlPreview).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
     });
   }
 
-  // Station was already removed from its shared group but no new group/job exists yet —
-  // closing now leaves it orphaned (nothing pulls its records).
-  const wouldOrphanStation = deleteDone && createdGroupId === null && phase !== 'success';
-
-  function requestClose() {
-    if (wouldOrphanStation) {
-      setShowAbandonWarning(true);
-    } else {
-      onClose();
-    }
+  async function toggleJob(job: IndividualRecordPullJob) {
+    const updated = await vm.toggleJob(job);
+    if (!updated) return;
+    onJobUpdated(updated);
+    onToast(updated.enabled ? 'SQL Agent job enabled.' : 'SQL Agent job disabled.', 'success');
   }
-
-  const inputClass =
-    'w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-900 dark:text-slate-100 placeholder-slate-300 dark:placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition-all';
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
-      onClick={e => e.target === e.currentTarget && phase !== 'executing' && requestClose()}
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+      onClick={event => { if (event.target === event.currentTarget && !vm.saving && !updatingJob) onClose(); }}
     >
-      <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 20 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95, y: 20 }}
-        transition={{ type: 'spring', stiffness: 400, damping: 28 }}
-        className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-lg overflow-hidden flex flex-col"
-        style={{ maxHeight: '90vh' }}
-        onClick={e => e.stopPropagation()}
+      <motion.section
+        {...motionState}
+        role="dialog" aria-modal="true" aria-label="Configure individual Record Pull"
+        className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 pt-6 pb-4 border-b border-slate-100 dark:border-slate-800 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40 flex items-center justify-center">
-              <Wand2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            </div>
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">OP {stationOp} · {stationId}</p>
-              <h2 className="text-sm font-black tracking-tight text-slate-900 dark:text-slate-100">Individual Record Pull Setup</h2>
-            </div>
+        <header className="flex items-start gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-700 sm:px-6">
+          <Database className="mt-0.5 h-5 w-5 shrink-0 text-sky-600 dark:text-sky-400" />
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base font-bold text-[#0B192C] dark:text-white">Configure individual Record Pull</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              {stationId} · OP {stationOp} · {dbName}
+            </p>
           </div>
-          <button
-            onClick={phase !== 'executing' ? requestClose : undefined}
-            disabled={phase === 'executing'}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
-          >
-            <X className="w-4 h-4" />
+          <button type="button" onClick={onClose} disabled={vm.saving || updatingJob} aria-label="Close"
+            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-sky-600 disabled:opacity-50 dark:hover:bg-slate-800">
+            <X className="h-5 w-5" />
           </button>
-        </div>
+        </header>
 
-        {/* Progress bar */}
-        {phase === 'wizard' && status !== 'complete' && (
-          <div className="px-6 pt-4 flex items-center gap-1.5 shrink-0">
-            {Array.from({ length: totalSteps }, (_, i) => (
-              <div
-                key={i}
-                className={`h-1.5 flex-1 rounded-full transition-all duration-300 ${i + 1 <= step ? 'bg-indigo-500' : 'bg-slate-200 dark:bg-slate-700'}`}
-              />
-            ))}
-          </div>
-        )}
-
-        {/* Body */}
-        <div className="px-6 py-5 overflow-y-auto flex-1">
+        <div ref={bodyRef} className="min-h-32 overflow-y-auto px-5 py-4 sm:px-6">
           <AnimatePresence mode="wait">
-            {phase === 'loading' && (
-              <motion.div key="loading" className="flex items-center justify-center gap-2 text-slate-400 py-10">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span className="text-xs font-semibold">Checking current Record Pull state…</span>
-              </motion.div>
-            )}
-
-            {phase === 'wizard' && status === 'complete' && currentGroup && (
-              <motion.div key="complete" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
-                <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
-                  <CheckCircle2 className="w-5 h-5" />
-                  <p className="text-sm font-bold">Already fully configured</p>
-                </div>
-                <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-3 border border-slate-100 dark:border-slate-700 space-y-1">
-                  <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">Group</p>
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">{currentGroup.Description} (ID {currentGroup.ID})</p>
-                </div>
-                <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-3 border border-slate-100 dark:border-slate-700 space-y-1">
-                  <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">SQL Agent Job</p>
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">{jobStatus[String(currentGroup.ID)]?.job_name}</p>
-                </div>
-              </motion.div>
-            )}
-
-            {phase === 'wizard' && status !== 'complete' && step === groupStep && (status === 'new' || status === 'shared') && (
-              <motion.div key="step-group" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.15 }} className="space-y-4">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Step {step} of {totalSteps} — Group and station
-                </p>
-
-                {status === 'shared' && currentGroup && (
-                  <div className="rounded-xl border border-amber-200 dark:border-amber-900/40 bg-amber-50 dark:bg-amber-950/20 p-3 space-y-2">
-                    <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
-                      <AlertTriangle className="w-4 h-4" />
-                      <p className="text-xs font-bold">Currently under a shared group</p>
-                    </div>
-                    <p className="text-[11px] text-amber-700/80 dark:text-amber-400/80">
-                      {currentGroup.Description} (ID {currentGroup.ID}) · {stations.filter(s => s.RecordPullGroupsID === currentGroup.ID).length} stations
-                    </p>
-                    {!deleteDone ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowDeleteConfirm(true)}
-                        className="text-[11px] font-bold px-3 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white transition-all cursor-pointer"
-                      >
-                        Migrate (remove from shared group)
-                      </button>
-                    ) : (
-                      <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Removed from shared group
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {(status === 'new' || deleteDone) && (
+            {!vm.snapshot ? (
+              <motion.div key="load" {...motionState} className="space-y-3" role="status">
+                {vm.error ? (
                   <>
-                    {status === 'new' && (
-                      <div className="space-y-1.5">
-                        <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">Template group</label>
-                        <div className="max-h-32 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
-                          {[...groups].sort((a, b) => b.ID - a.ID).map(g => (
-                            <button
-                              key={g.ID}
-                              type="button"
-                              onClick={() => applyTemplate(g)}
-                              className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-left transition-all cursor-pointer ${
-                                form.sourceId === g.SourceID && form.destinationId === g.DestinationID
-                                  ? 'bg-indigo-50 dark:bg-indigo-950/30'
-                                  : 'hover:bg-slate-50/50 dark:hover:bg-slate-800/40'
-                              }`}
-                            >
-                              <Layers className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">{g.Description}</p>
-                                <p className="text-[10px] text-slate-400 font-mono">ID {g.ID} · SRC {g.SourceID} · DST {g.DestinationID}</p>
-                              </div>
-                            </button>
+                    <p className="text-sm text-rose-700 dark:text-rose-300">{vm.error}</p>
+                    <button type="button" className={secondary} onClick={vm.refresh}>Retry</button>
+                  </>
+                ) : (
+                  <p className="flex items-center gap-2 py-3 text-sm text-slate-500">
+                    <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    {vm.refreshing ? 'Refreshing station jobs…' : 'Loading station jobs…'}
+                  </p>
+                )}
+              </motion.div>
+            ) : vm.overview ? (
+              <motion.div key="overview" {...motionState}>
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Jobs by source</h3>
+                  <button type="button" onClick={vm.refresh} aria-label="Refresh job status" disabled={updatingJob}
+                    className="inline-flex items-center gap-1.5 rounded-lg p-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-50 focus-visible:outline-2 focus-visible:outline-sky-600 disabled:opacity-50 dark:text-sky-300 dark:hover:bg-slate-800">
+                    <RefreshCw className="h-3.5 w-3.5" /> Refresh
+                  </button>
+                </div>
+                {vm.statusUnavailable && <p role="status" className="mb-3 text-xs text-slate-600 dark:text-slate-300">SQL Agent status is temporarily unavailable.</p>}
+                {vm.error && <p role="alert" className="mb-3 text-xs text-rose-700 dark:text-rose-300">{vm.error}</p>}
+                {vm.assignments.length ? (
+                  <ul className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 dark:divide-slate-700 dark:border-slate-700">
+                    {vm.assignments.map(assignment => {
+                      const { group, source, job, individualArea, stationCount } = assignment;
+                      const individualJob = job && individualArea
+                        ? { ...job, groupId: group.ID, recordsPerPull: String(group.NumRecsPull ?? '') } : null;
+                      const isUpdating = vm.updatingGroupId === group.ID;
+                      const toggle = individualJob?.enabled
+                        ? { label: 'Disable job', progress: 'Disabling…', Icon: PowerOff, className: secondary }
+                        : { label: 'Enable job', progress: 'Enabling…', Icon: Power, className: primary };
+                      return (
+                        <li key={group.ID} className="flex flex-wrap items-center gap-3 px-3 py-3">
+                          <div className="min-w-0 flex-1 basis-64">
+                            <p className="break-all text-sm font-semibold text-slate-900 dark:text-white">
+                              {recordPullSourceName(source, group.SourceID)}
+                            </p>
+                            <p className="mt-0.5 break-all text-xs text-slate-500 dark:text-slate-400">
+                              {individualArea ? 'Individual' : 'Shared'} · {job?.job_name ?? group.Description} · Group {group.ID}
+                            </p>
+                          </div>
+                          <span className={'rounded-full px-2.5 py-1 text-xs font-semibold ' + (job?.running && !vm.statusUnavailable
+                            ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200'
+                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300')}>
+                            {vm.statusUnavailable ? 'Status unavailable' : recordPullJobLabel(job)}
+                          </span>
+                          {individualArea && (individualJob ? (
+                            <div className="flex flex-wrap gap-2">
+                              <AnimatePresence initial={false}>
+                                {vm.isAdmin && (
+                                  <motion.button type="button" {...motionState} exit={{ opacity: 0, pointerEvents: 'none' }}
+                                    onClick={() => void toggleJob(individualJob)} className={toggle.className}
+                                    aria-label={toggle.label + ' ' + individualJob.job_name} aria-busy={isUpdating}
+                                    disabled={updatingJob || vm.statusUnavailable}>
+                                    {isUpdating
+                                      ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                                      : <toggle.Icon className="h-4 w-4" aria-hidden="true" />}
+                                    {isUpdating ? toggle.progress : toggle.label}
+                                  </motion.button>
+                                )}
+                              </AnimatePresence>
+                              <button type="button" onClick={() => onEditJob(individualJob)} disabled={updatingJob}
+                                  className={secondary} aria-label={'Edit ' + individualJob.job_name}>
+                                <Database className="h-4 w-4" aria-hidden="true" /> Edit
+                              </button>
+                            </div>
+                          ) : stationCount === 1 && (
+                            <button type="button" onClick={() => vm.resume(assignment)} className={secondary} disabled={updatingJob}>Create job</button>
                           ))}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="rounded-xl border border-dashed border-slate-200 p-4 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                    This station has no Record Pull groups for {dbName}.
+                  </p>
+                )}
+              </motion.div>
+            ) : (
+              <motion.div key="wizard" {...motionState} className="space-y-5">
+                <ol aria-label="Setup progress" className="grid grid-cols-2 gap-2 sm:flex">
+                  {vm.steps.map((step, index) => {
+                    const active = index === vm.stepIndex;
+                    const completed = index < vm.stepIndex;
+                    return (
+                      <li key={step} className="min-w-0 flex-1">
+                        <button type="button" aria-current={active ? 'step' : undefined}
+                          disabled={!completed || vm.saving} onClick={() => vm.goBackTo(step)}
+                          className={'flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-semibold focus-visible:outline-2 focus-visible:outline-sky-600 ' + (active
+                            ? 'border-sky-600 bg-sky-50 text-sky-900 dark:bg-sky-950 dark:text-sky-200'
+                            : 'border-slate-200 text-slate-600 enabled:hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:enabled:hover:bg-slate-800')}>
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/75 text-slate-600 dark:bg-slate-800 dark:text-slate-200" aria-hidden="true">
+                            {completed ? <Check className="h-3.5 w-3.5" /> : index + 1}
+                          </span>
+                          <span>{stepInfo[step].label}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ol>
+
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div key={vm.step} {...motionState} className="space-y-4">
+                    <div>
+                      <h3 tabIndex={-1} ref={headingRef} className="text-base font-bold text-[#0B192C] outline-none dark:text-white">
+                        {stepInfo[vm.step].title}
+                      </h3>
+                      <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{stepInfo[vm.step].description}</p>
+                    </div>
+
+                    {vm.step === 'source' && (
+                      <>
+                        <label className={label}>
+                          <span>Source</span>
+                          <select value={vm.form.sourceId} onChange={event => vm.selectSource(Number(event.target.value))} className={input}>
+                            <option value={0}>Choose a source</option>
+                            {vm.sourceOptions.map(source => (
+                              <option key={source.ID} value={source.ID}>{recordPullSourceName(source, source.ID)} · #{source.ID}</option>
+                            ))}
+                          </select>
+                        </label>
+                        {!!vm.shared.length && (
+                          <label className={label}>
+                            <span>Shared assignment</span>
+                            <select value={vm.form.migrateId}
+                              onChange={event => vm.setForm(form => ({ ...form, migrateId: Number(event.target.value) }))} className={input}>
+                              <option value={0}>Keep existing assignments</option>
+                              {vm.shared.map(item => (
+                                <option key={item.station.ID} value={item.station.ID}
+                                  disabled={item.stationCount < 2 || item.job?.enabled || item.job?.running || item.job?.queued}>
+                                  {'Migrate from ' + item.group.Description + (item.stationCount < 2
+                                    ? ' · last station' : item.job?.enabled || item.job?.running || item.job?.queued ? ' · pause shared job first' : '')}
+                                </option>
+                              ))}
+                            </select>
+                            <span className="block font-normal text-slate-500 dark:text-slate-400">
+                              Migration removes this station from the selected shared group after the new job is created.
+                            </span>
+                          </label>
+                        )}
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <label className={label}>
+                            <span>DataFunctions</span>
+                            <input className={input} value={vm.form.dataFunctions}
+                              onChange={event => vm.setForm(form => ({ ...form, dataFunctions: event.target.value }))} />
+                          </label>
+                          <label className={label}>
+                            <span>Initial LastRecID</span>
+                            <input className={input} inputMode="numeric" placeholder="Start at the beginning" value={vm.form.cursor}
+                              onChange={event => vm.setForm(form => ({ ...form, cursor: event.target.value }))} />
+                          </label>
                         </div>
-                      </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">The job reads records after the initial LastRecID. Leave it blank to start at the beginning of this source.</p>
+                        <p className="text-sm text-slate-500 dark:text-slate-400">Destination <span className="font-semibold text-slate-700 dark:text-slate-200">{dbName}</span></p>
+                      </>
                     )}
 
-                    <div className="space-y-1.5">
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                        Area
-                        <span className="ml-1 text-slate-300 normal-case font-normal">used in Description &amp; Job name</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={form.area}
-                        onChange={e => setForm(f => ({ ...f, area: e.target.value }))}
-                        placeholder="E.g. Shaft"
-                        className={inputClass}
-                      />
-                      <p className="text-[10px] font-mono text-slate-400">{groupDescription}</p>
-                    </div>
+                    {vm.step === 'job' && (
+                      <>
+                        <label className={label}>
+                          <span>Area</span>
+                          <input className={input} maxLength={50} value={vm.form.area} aria-invalid={vm.nameInUse}
+                            onChange={event => vm.setForm(form => ({ ...form, area: event.target.value }))} />
+                        </label>
+                        {vm.form.area.trim() && (
+                          <div className="rounded-xl border border-slate-200 px-4 py-3 dark:border-slate-700">
+                            <p className="text-xs text-slate-500 dark:text-slate-400">SQL Agent job name</p>
+                            <p className="mt-1 break-all text-sm font-semibold text-slate-900 dark:text-slate-100">{vm.generatedJobName}</p>
+                          </div>
+                        )}
+                        {vm.nameInUse && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">A job already uses this name. Choose a different area for this source.</p>}
+                        {vm.existing && (
+                          <p className="text-sm text-slate-500 dark:text-slate-400">Existing group <span className="font-semibold text-slate-700 dark:text-slate-200">{vm.groupName}</span></p>
+                        )}
+                      </>
+                    )}
 
-                    <div className="space-y-1.5">
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                        Source
-                        <span className="ml-1 text-slate-300 normal-case font-normal">
-                          {status === 'shared' ? 'taken from the shared group — change if needed' : 'required'}
-                        </span>
-                      </label>
-                      <div className="max-h-28 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
-                        {sources.length === 0 ? (
-                          <p className="text-[10px] text-amber-600 font-bold p-2.5">No sources found.</p>
-                        ) : sources.map(src => (
-                          <button
-                            key={src.ID}
-                            type="button"
-                            onClick={() => setForm(f => ({ ...f, sourceId: src.ID }))}
-                            className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-all cursor-pointer ${
-                              form.sourceId === src.ID ? 'bg-indigo-50 dark:bg-indigo-950/30' : 'hover:bg-slate-50/50 dark:hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                                {src.Database}
-                                <span className="ml-1.5 font-mono text-[10px] text-slate-400">{src.Schema}.{src.Table}</span>
-                              </p>
-                              <p className="text-[10px] text-slate-400 font-mono">{src.Server} · ID {src.ID}</p>
+                    {vm.step === 'schedule' && (
+                      <>
+                        {!vm.existing && (
+                          <label className={label}>
+                            <span>Records per pull</span>
+                            <input className={input} inputMode="numeric" value={vm.form.recordsPerPull}
+                              onChange={event => vm.setForm(form => ({ ...form, recordsPerPull: event.target.value }))} />
+                          </label>
+                        )}
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <label className={label}>
+                            <span>Interval (seconds)</span>
+                            <input className={input} type="number" min={10} max={86399} value={vm.form.interval}
+                              onChange={event => vm.setForm(form => ({ ...form, interval: event.target.value }))} />
+                          </label>
+                          <label className={label}>
+                            <span>Start time (SQL Server)</span>
+                            <input className={input} type="time" value={vm.form.startTime}
+                              onChange={event => vm.setForm(form => ({ ...form, startTime: event.target.value }))} />
+                          </label>
+                        </div>
+                        {vm.recordsPerMinute !== null && (
+                          <p className="rounded-xl bg-sky-50 px-4 py-3 text-sm text-sky-900 dark:bg-sky-950 dark:text-sky-200">
+                            Configured rate <strong>{vm.recordsPerMinute < 0.01 ? '< 0.01' : rateFormat.format(vm.recordsPerMinute)} records/min</strong>
+                          </p>
+                        )}
+                      </>
+                    )}
+
+                    {vm.step === 'review' && (
+                      <>
+                        <dl className="grid gap-x-6 gap-y-3 rounded-xl border border-slate-200 px-4 py-3 dark:border-slate-700 sm:grid-cols-2">
+                          {[
+                            ['Source', recordPullSourceName(vm.source, vm.form.sourceId)],
+                            ['Destination', dbName],
+                            ['Job name', vm.generatedJobName],
+                            ['Group', vm.groupName],
+                            ['Records per pull', rateFormat.format(Number(vm.form.recordsPerPull))],
+                            ['DataFunctions', vm.form.dataFunctions],
+                            ['Initial LastRecID', vm.form.cursor || 'Beginning of source'],
+                            ['Schedule', 'Every ' + vm.form.interval + ' s from ' + vm.form.startTime + ' (SQL Server)'],
+                            ['Shared assignment', vm.migration ? 'Migrate from ' + vm.migration.group.Description : 'Keep existing assignments'],
+                            ['Initial status', 'Disabled'],
+                          ].map(([name, detail]) => (
+                            <div key={name}>
+                              <dt className="text-xs text-slate-500 dark:text-slate-400">{name}</dt>
+                              <dd className="mt-0.5 break-words text-sm font-semibold text-slate-900 dark:text-slate-100">{detail}</dd>
                             </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                        Destination
-                        <span className="ml-1 text-slate-300 normal-case font-normal">
-                          {status === 'shared' ? 'taken from the shared group — change if needed' : 'required'}
-                        </span>
-                      </label>
-                      <div className="max-h-28 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
-                        {destinations.length === 0 ? (
-                          <p className="text-[10px] text-amber-600 font-bold p-2.5">No destinations found.</p>
-                        ) : destinations.map(dst => (
-                          <button
-                            key={dst.ID}
-                            type="button"
-                            onClick={() => setForm(f => ({ ...f, destinationId: dst.ID }))}
-                            className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-all cursor-pointer ${
-                              form.destinationId === dst.ID ? 'bg-indigo-50 dark:bg-indigo-950/30' : 'hover:bg-slate-50/50 dark:hover:bg-slate-800/40'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                                {dst.Database}
-                                <span className="ml-1.5 font-mono text-[10px] text-slate-400">{dst.Schema}.{dst.Table}</span>
-                              </p>
-                              <p className="text-[10px] text-slate-400 font-mono">{dst.Server} · ID {dst.ID}</p>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="space-y-1.5">
-                        <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">DataFunctions</label>
-                        <input
-                          type="text"
-                          value={form.dataFunctions}
-                          onChange={e => setForm(f => ({ ...f, dataFunctions: e.target.value.replace(/[^\d,]/g, '') }))}
-                          className={inputClass}
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">NumRecsPull</label>
-                        <input
-                          type="text"
-                          value={form.numRecsPull}
-                          onChange={e => setForm(f => ({ ...f, numRecsPull: e.target.value.replace(/\D/g, '') }))}
-                          className={inputClass}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">FreqSec</label>
-                      <input
-                        type="text"
-                        value={form.freqSec}
-                        onChange={e => setForm(f => ({ ...f, freqSec: e.target.value.replace(/\D/g, '') }))}
-                        className={inputClass}
-                      />
-                    </div>
-                  </>
-                )}
-              </motion.div>
-            )}
-
-            {phase === 'wizard' && status !== 'complete' && step === jobStep && (
-              <motion.div key="step-job" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.15 }} className="space-y-4">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Step {step} of {totalSteps} — SQL Agent job
-                </p>
-
-                {status === 'dedicated_needs_job' && (
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">Area</label>
-                    <input
-                      type="text"
-                      value={form.area}
-                      onChange={e => setForm(f => ({ ...f, area: e.target.value }))}
-                      className={inputClass}
-                    />
-                  </div>
-                )}
-
-                <p className="text-[10px] font-mono text-slate-400">{jobName}</p>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">Interval (seconds)</label>
-                    <input
-                      type="text"
-                      value={form.scheduleInterval}
-                      onChange={e => setForm(f => ({ ...f, scheduleInterval: e.target.value.replace(/\D/g, '') }))}
-                      className={inputClass}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">Start time</label>
-                    <input
-                      type="time"
-                      value={form.scheduleStartTime}
-                      onChange={e => setForm(f => ({ ...f, scheduleStartTime: e.target.value }))}
-                      className={inputClass}
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">Job status on creation</label>
-                  <div className="flex gap-2">
-                    {([true, false] as const).map(val => (
-                      <button
-                        key={String(val)}
-                        type="button"
-                        onClick={() => setForm(f => ({ ...f, jobEnabled: val }))}
-                        className={`flex-1 px-4 py-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                          form.jobEnabled === val
-                            ? val
-                              ? 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/40 text-emerald-700 dark:text-emerald-400'
-                              : 'bg-rose-50 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800/40 text-rose-600 dark:text-rose-400'
-                            : 'bg-white dark:bg-transparent border-slate-200 dark:border-slate-700 text-slate-500'
-                        }`}
-                      >
-                        {val ? '1 — Enabled' : '0 — Disabled'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </motion.div>
-            )}
-
-            {phase === 'wizard' && status !== 'complete' && step === reviewStep && (
-              <motion.div key="step-review" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.15 }} className="space-y-4">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Step {step} of {totalSteps} — Review and confirm
-                </p>
-                <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-                  <div className="bg-[#0B192C] px-3 py-2 flex items-center gap-1.5">
-                    <div className="w-2 h-2 rounded-full bg-rose-400" />
-                    <div className="w-2 h-2 rounded-full bg-amber-400" />
-                    <div className="w-2 h-2 rounded-full bg-emerald-400" />
-                    <span className="ml-2 text-[10px] font-mono text-slate-400 flex-1">SQL preview</span>
-                    <button
-                      type="button"
-                      onClick={handleCopy}
-                      className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-lg transition-all cursor-pointer text-slate-400 hover:text-white hover:bg-white/10 active:scale-90"
-                    >
-                      {copied
-                        ? <><ClipboardCheck className="w-3 h-3 text-emerald-400" /><span className="text-emerald-400">Copied</span></>
-                        : <><Copy className="w-3 h-3" /><span>Copy</span></>}
-                    </button>
-                  </div>
-                  <pre className="text-[10px] font-mono text-emerald-400 bg-slate-950 px-4 py-3 overflow-x-auto max-h-64 overflow-y-auto leading-relaxed whitespace-pre-wrap">
-                    {sqlPreview}
-                  </pre>
-                </div>
-              </motion.div>
-            )}
-
-            {phase === 'executing' && (
-              <motion.div key="executing" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="flex flex-col items-center gap-6 py-6">
-                <motion.div
-                  animate={{ scale: [1, 1.07, 1] }}
-                  transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-                  className="w-16 h-16 rounded-3xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-900/40 flex items-center justify-center shadow-lg"
-                >
-                  <Wand2 className="w-8 h-8 text-indigo-600 dark:text-indigo-400" />
-                </motion.div>
-                <p className="text-sm font-bold text-slate-900 dark:text-slate-100">Running setup…</p>
-                <div className="w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700">
-                  <div className="bg-[#0B192C] px-3 py-1.5 flex items-center gap-2">
-                    <Loader2 className="w-3 h-3 text-emerald-400 animate-spin" />
-                    <span className="text-[9px] font-mono text-slate-500 flex-1">NexTrace · Record Pull · msdb</span>
-                  </div>
-                  <div className="bg-slate-950 px-4 py-3 space-y-1.5 min-h-18">
-                    {(['group', 'station', 'job'] as ExecStep[])
-                      .filter(s => s !== 'station' || status !== 'dedicated_needs_job')
-                      .map(s => (
-                        <p key={s} className="text-[10px] font-mono leading-relaxed">
-                          {execProgress.includes(s)
-                            ? <span className="text-emerald-400"><span className="text-emerald-600">✓</span> {s} → OK</span>
-                            : <span className="text-sky-400"><span className="text-slate-600">▸</span> {s}…</span>}
-                        </p>
-                      ))}
-                  </div>
-                </div>
-              </motion.div>
-            )}
-
-            {phase === 'success' && (
-              <motion.div key="success" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="flex flex-col items-center gap-5 py-6">
-                <motion.div
-                  initial={{ scale: 0.5, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  transition={{ type: 'spring', stiffness: 400, damping: 20 }}
-                  className="w-16 h-16 rounded-3xl bg-emerald-50 dark:bg-emerald-950/30 flex items-center justify-center"
-                >
-                  <CheckCircle2 className="w-8 h-8 text-emerald-500" />
-                </motion.div>
-                <div className="text-center space-y-1">
-                  <p className="text-sm font-black text-slate-900 dark:text-slate-100">Setup complete</p>
-                  <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">{groupDescription}</p>
-                  <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">{jobName}</p>
-                </div>
-              </motion.div>
-            )}
-
-            {phase === 'error' && (
-              <motion.div key="error" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="flex flex-col items-center gap-5 py-4">
-                <motion.div
-                  initial={{ scale: 0.5, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  transition={{ type: 'spring', stiffness: 400, damping: 20 }}
-                  className="w-16 h-16 rounded-3xl bg-rose-50 dark:bg-rose-950/30 flex items-center justify-center"
-                >
-                  <XCircle className="w-8 h-8 text-rose-500" />
-                </motion.div>
-                <div className="text-center space-y-1">
-                  <p className="text-sm font-black text-slate-900 dark:text-slate-100">Error at step: {errorStep}</p>
-                  <p className="text-[10px] text-slate-400 font-semibold">
-                    Already completed: {execProgress.join(', ') || 'none'}
-                  </p>
-                </div>
-                <p className="w-full bg-rose-950/10 dark:bg-rose-950/20 border border-rose-100 dark:border-rose-900/30 rounded-xl px-4 py-3 text-[10px] font-mono text-rose-600 dark:text-rose-400 leading-relaxed">
-                  {errorMsg}
-                </p>
+                          ))}
+                        </dl>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Enable one job per station at a time to avoid overlapping pulls.</p>
+                      </>
+                    )}
+                    {vm.error && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{vm.error}</p>}
+                  </motion.div>
+                </AnimatePresence>
               </motion.div>
             )}
           </AnimatePresence>
         </div>
 
-        {/* Footer */}
-        <div className="px-6 pb-6 flex items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-4 shrink-0">
-          {phase === 'wizard' && status === 'complete' && (
-            <button type="button" onClick={onClose} className="ml-auto bg-indigo-600 hover:bg-indigo-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer">
-              Close
-            </button>
-          )}
-
-          {phase === 'wizard' && status !== 'complete' && (
-            <>
-              <button
-                type="button"
-                onClick={() => (step > 1 ? setStep(s => s - 1) : requestClose())}
-                className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                {step === (status === 'dedicated_needs_job' ? 1 : 1) ? 'Cancel' : 'Back'}
-              </button>
-
-              {step < totalSteps ? (
-                <button
-                  type="button"
-                  disabled={step === groupStep ? !canProceedGroupStep : !canProceedJobStep}
-                  onClick={() => setStep(s => s + 1)}
-                  className="bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 dark:disabled:bg-slate-700 disabled:text-slate-400 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed disabled:shadow-none"
-                >
-                  Next
-                  <ChevronRight className="w-4 h-4" />
+        {vm.snapshot && (
+          <footer className="flex flex-wrap justify-between gap-3 border-t border-slate-200 px-5 py-4 dark:border-slate-700 sm:px-6">
+            {vm.overview ? (
+              <>
+                <button type="button" className={secondary} onClick={onClose} disabled={updatingJob}>Close</button>
+                <button type="button" className={primary} disabled={!vm.sourceOptions.length || updatingJob} onClick={vm.startNew}>
+                  <Plus className="h-4 w-4" /> Add source job
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={runExecution}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Check className="w-4 h-4" />
-                  Confirm and Execute
+              </>
+            ) : (
+              <>
+                <button type="button" className={secondary} onClick={vm.back} disabled={vm.saving}>
+                  <ChevronLeft className="h-4 w-4" /> Back
                 </button>
-              )}
-            </>
-          )}
+                {vm.step === 'review' ? (
+                  <button type="button" className={primary} disabled={!vm.setup || vm.saving}
+                    onClick={() => vm.migration ? setConfirmMigration(true) : review()}>
+                    {vm.saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Review SQL
+                  </button>
+                ) : (
+                  <button type="button" className={primary} disabled={!vm.canContinue || vm.saving} onClick={vm.next}>
+                    Next <ChevronRight className="h-4 w-4" />
+                  </button>
+                )}
+              </>
+            )}
+          </footer>
+        )}
+      </motion.section>
 
-          {phase === 'executing' && (
-            <p className="text-[10px] text-slate-400 font-semibold mx-auto">Processing, please wait…</p>
-          )}
-
-          {phase === 'success' && (
-            <button
-              type="button"
-              onClick={() => { onSuccess(); onClose(); }}
-              className="ml-auto bg-indigo-600 hover:bg-indigo-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
-            >
-              Close
-            </button>
-          )}
-
-          {phase === 'error' && (
-            <>
-              <button
-                type="button"
-                onClick={runExecution}
-                className="bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-1.5 cursor-pointer"
-              >
-                <RotateCcw className="w-4 h-4" />
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="bg-rose-600 hover:bg-rose-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md cursor-pointer"
-              >
-                Close
-              </button>
-            </>
-          )}
-        </div>
-      </motion.div>
-
-      {showDeleteConfirm && existingStation && (
-        <DangerConfirmModal
-          isOpen={showDeleteConfirm}
-          onClose={() => setShowDeleteConfirm(false)}
-          title="Remove station from shared group"
-          itemLabel={stationId}
-          consequence="This stops this station's records from flowing through the shared group's job. It will be re-registered under its own dedicated group next."
-          confirmWord="DELETE"
-          onConfirm={async () => {
-            await ApiService.deleteRecordPullStation(existingStation.ID);
-            setDeleteDone(true);
-            setShowDeleteConfirm(false);
-          }}
-        />
-      )}
-
-      {showAbandonWarning && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
-          onClick={e => e.target === e.currentTarget && setShowAbandonWarning(false)}
-        >
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 20 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-amber-200 dark:border-amber-900/40 w-full max-w-sm overflow-hidden"
-          >
-            <div className="p-5 space-y-3">
-              <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
-                <AlertTriangle className="w-5 h-5" />
-                <p className="text-sm font-bold">Setup not finished</p>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                {stationId} was already removed from its shared group, but the new dedicated group/station/job was never created. Nothing will pull its records until this setup finishes.
-              </p>
-            </div>
-            <div className="px-5 pb-5 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => setShowAbandonWarning(false)}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-bold transition-all active:scale-95 cursor-pointer"
-              >
-                Keep editing
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="bg-rose-600 hover:bg-rose-700 text-white rounded-full px-4 py-2 text-xs font-bold transition-all active:scale-95 cursor-pointer"
-              >
-                Close anyway
-              </button>
-            </div>
-          </motion.div>
-        </motion.div>
-      )}
+      <DangerConfirmModal isOpen={confirmMigration && !!vm.migration} onClose={() => setConfirmMigration(false)}
+        title="Migrate station assignment" itemLabel={stationId}
+        consequence={'The shared group ' + (vm.migration?.group.Description ?? '') + ' will stop pulling this station after the individual job is created.'}
+        onConfirm={async () => { setConfirmMigration(false); review(); }} />
     </motion.div>
   );
 }

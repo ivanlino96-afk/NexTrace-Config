@@ -6,6 +6,8 @@ este módulo — mantenerlo sin dependencias pesadas evita re-disparar el arranq
 import re as _re
 from collections import Counter
 
+from .empty_measurement_repair import is_empty_measurement_record
+
 # El header nunca termina en un espacio justo antes de los dígitos finales: un
 # header real de varias palabras que legítimamente termina en número
 # (p. ej. "SPARE 1", "HEAT SP 2") siempre tiene ese espacio, mientras que un
@@ -65,8 +67,10 @@ def _parse_data_string(raw: str) -> list[tuple]:
         rows.append((pos, header, value, issue))
         i += 2
         pos += 1
-    if len(parts) % 2 == 1 and parts and not parts[-1]:
-        rows.append((pos, '', '', 'Empty header'))
+    if len(parts) % 2 == 1 and rows:
+        header = parts[-1]
+        issue = ('Duplicate' if header in seen_headers else 'Missing value') if header else 'Empty header'
+        rows.append((pos, header, '', issue))
     return rows
 
 
@@ -93,27 +97,27 @@ def _detect_variant_from_rows(data_rows: list[tuple]) -> str:
     return 'no_mapping'
 
 
-def _accumulate_row(row, groups: dict) -> None:
-    record_id, raw_data, message, timestamp = row
+def _accumulate_row(row, groups: dict, split_empty_measurements: bool = False) -> None:
+    record_id, raw_data, message, timestamp, *station = row
+    station_id = station[0] if station else None
     data_rows = _parse_data_string(raw_data or '')
-    variant = _detect_variant_from_rows(data_rows)
+    variant = (
+        'empty_measurement' if split_empty_measurements and is_empty_measurement_record(station_id, raw_data or '', message or '')
+        else _detect_variant_from_rows(data_rows)
+    )
     empty_pairs = tuple(r[0] for r in data_rows if r[3] == 'Empty header')
     duplicate_headers = tuple(dict.fromkeys(r[1] for r in data_rows if r[3] == 'Duplicate'))
-    headers = tuple(r[1] for r in data_rows if r[1])
-    signature = (
-        empty_pairs if variant == 'empty_headers' else
-        duplicate_headers if variant == 'duplicate_columns' else
-        headers
-    )
-    key = (variant, signature)
+    signature = tuple(r[1] for r in data_rows)
+    key = (variant, (station_id, *signature))
     group = groups.setdefault(key, {
         'variant': variant,
         'ids': [],
         'timestamps': [],
         'message_counts': Counter(),
         'dup_headers': list(duplicate_headers),
-        'headers': list(headers),
+        'headers': list(signature),
         'empty_pairs': empty_pairs,
+        'station_id': station_id,
     })
     group['ids'].append(record_id)
     group['timestamps'].append(timestamp)
@@ -122,7 +126,7 @@ def _accumulate_row(row, groups: dict) -> None:
 
 def fetch_and_group_range(conn_str: str, station_op: int, error_code: int,
                            id_lo: int, id_hi: int, chunk_size: int,
-                           progress_queue) -> dict:
+                           progress_queue, split_empty_measurements: bool = False, worker_gate=None) -> dict:
     """
     Corre en un proceso separado. Pagina solo dentro de [id_lo, id_hi] (partición asignada
     por el proceso padre) y reporta avance via progress_queue (multiprocessing Manager Queue).
@@ -130,15 +134,19 @@ def fetch_and_group_range(conn_str: str, station_op: int, error_code: int,
     import pyodbc
     conn = pyodbc.connect(conn_str, autocommit=True, timeout=30)
     try:
+        conn.timeout = 120
         cur = conn.cursor()
         groups: dict = {}
         last_id = id_lo - 1
         while True:
+            if worker_gate is not None:
+                worker_gate.wait()
             cur.execute(f"""
                 SELECT TOP {chunk_size} b.ID,
                        ISNULL(CAST(b.DATA AS NVARCHAR(MAX)), '') AS DATA,
                        ISNULL(b.ERROR_MESSAGE, '')               AS ERROR_MESSAGE,
-                       CAST(b.Timestamp AS varchar(23))           AS Timestamp
+                       CAST(b.Timestamp AS varchar(23))           AS Timestamp,
+                       b.StationID
                 FROM dbo.TA_BUFFER_TABLE b WITH (NOLOCK)
                 WHERE b.StationOP = ? AND b.PROCESSING_ERROR = ?
                   AND b.ID > ? AND b.ID <= ?
@@ -149,11 +157,11 @@ def fetch_and_group_range(conn_str: str, station_op: int, error_code: int,
             if not batch:
                 break
             for row in batch:
-                _accumulate_row(row, groups)
+                _accumulate_row(row, groups, split_empty_measurements)
             last_id = batch[-1][0]
             if progress_queue is not None:
                 progress_queue.put(len(batch))
-            if len(batch) < chunk_size:
+            if len(batch) < chunk_size or last_id >= id_hi:
                 break
         return groups
     finally:

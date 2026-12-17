@@ -21,3 +21,8 @@ INDEX_CHECK_INTERVAL_HOURS = float(os.getenv("INDEX_CHECK_INTERVAL_HOURS", "6"))
 MAPPING_AGENT_MODEL = os.getenv("MAPPING_AGENT_MODEL", "claude-sonnet-4-6")
 MAPPING_SCAN_INTERVAL_HOURS = float(os.getenv("MAPPING_SCAN_INTERVAL_HOURS", "24"))
 MAPPING_SCAN_HOUR = int(os.getenv("MAPPING_SCAN_HOUR", "2"))
+SITES_JSON = os.getenv("NHC_SITES_JSON", "")
+ACCESS_REQUEST_EMAIL = os.getenv("NHC_ACCESS_REQUEST_EMAIL", "ivan.lino@nexteer.com")
+
+DATA_DIR = Path(os.getenv("NHC_DATA_DIR", str(Path(__file__).resolve().parent.parent.parent))).resolve()
+DATA_DIR.mkdir(parents=True, exist_ok=True)

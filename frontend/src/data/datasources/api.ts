@@ -1,12 +1,37 @@
-import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupUpdate, RecordPullGroupJobHistory, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, StationLiveStats, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, ErrorVariantProgressEvent, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceBufferFullRecord, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, IndexHealthSnapshot, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse, MappedHeadersResponse, StructureTimelineResponse, StructureTimelineProgress, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus, DrainProgressEvent, ActiveDrain, DrainDateRange } from '../../domain/entities';
+import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupUpdate, RecordPullGroupJobHistory, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, StationLiveStats, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, ErrorVariantProgressEvent, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceBufferFullRecord, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, AppRole, MyAccess, RoleAssignment, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, IndexHealthSnapshot, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse, MappedHeadersResponse, StructureTimelineResponse, StructureTimelineProgress, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus, DrainProgressEvent, ActiveDrain, DrainDateRange } from '../../domain/entities';
 import { acquireAccessToken } from '../../config/msalInstance';
-import type { ServerHealthSnapshot, ParseJobProgress } from '../../domain/entities';
+import type { IndividualRecordPullJobCreated, IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, IndividualRecordPullSourceUpdateResult, QueuedEmptyTokenRepairPreview, ServerHealthSnapshot, ProcessMonitorSnapshot, ParseJobProgress, WizardAnalysisStatus, WizardErrorSummary } from '../../domain/entities';
 
 const API_BASE_URL = '/api/v1';
+const DRAIN_POLL_MS = 3000;
 
 class ConnectionFailure extends Error {}
 
+class HttpFailure extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+function waitForNextRequest(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
 export class ApiService {
+  private static readonly drainStatusRequests = new Set<AbortController>();
+  private static readonly drainStopRequests = new Map<string, Promise<{ ok: boolean }>>();
+
   static createProcessRunId(): string {
     return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   }
@@ -33,24 +58,13 @@ export class ApiService {
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         if (!this.isConnectionFailure(error) || attempt >= 2) throw error;
         onRetry?.(attempt + 1);
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            signal?.removeEventListener('abort', abort);
-            resolve();
-          }, attempt === 0 ? 2000 : 5000);
-          const abort = () => {
-            clearTimeout(timer);
-            reject(new DOMException('Aborted', 'AbortError'));
-          };
-          signal?.addEventListener('abort', abort, { once: true });
-          if (signal?.aborted) abort();
-        });
+        await waitForNextRequest(attempt === 0 ? 2000 : 5000, signal);
       }
     }
   }
 
   private static async readProcessStream<T extends { done?: boolean }>(
-    response: Response, onProgress: (event: T) => void,
+    response: Response, onProgress: (event: T) => void, firstEventOnly = false,
   ): Promise<T> {
     if (!response.body) throw new ConnectionFailure('Process stream is unavailable');
     const reader = response.body.getReader();
@@ -71,7 +85,7 @@ export class ApiService {
           if (!line.startsWith('data: ')) continue;
           const event: T = JSON.parse(line.slice(6));
           onProgress(event);
-          if (event.done) return event;
+          if (firstEventOnly || event.done) return event;
         }
       }
     } finally {
@@ -83,6 +97,7 @@ export class ApiService {
     const { timeoutMs, signal: callerSignal, ...fetchOptions } = options || {};
     const url = `${API_BASE_URL}${path}`;
     const token = await acquireAccessToken();
+    callerSignal?.throwIfAborted();
 
     let signal = callerSignal;
     let timedOut = false;
@@ -106,8 +121,8 @@ export class ApiService {
         },
       });
     } catch (err) {
-      if (timedOut) {
-        throw new Error('La operación tardó demasiado (SQL Server posiblemente bloqueado) y fue cancelada. Intenta de nuevo.');
+      if (timedOut && timeoutMs) {
+        throw new Error(`La solicitud superó el límite de ${timeoutMs / 1000} segundos. Intenta de nuevo.`);
       }
       throw err;
     } finally {
@@ -124,7 +139,7 @@ export class ApiService {
         // use default
       }
       if ([502, 503, 504].includes(response.status)) throw new ConnectionFailure(errorMessage);
-      throw new Error(errorMessage);
+      throw new HttpFailure(response.status, errorMessage);
     }
 
     // Handle 204 No Content
@@ -307,6 +322,14 @@ export class ApiService {
       method: 'POST',
       body: JSON.stringify(config),
       timeoutMs: 15000,
+    });
+  }
+
+  static switchSite(siteId: string): Promise<DbConfig> {
+    return this.request<DbConfig>('/config/switch-site', {
+      method: 'POST',
+      body: JSON.stringify({ siteId }),
+      timeoutMs: 30000,
     });
   }
 
@@ -552,7 +575,7 @@ export class ApiService {
   }
 
   static getRecordPullDestinations(signal?: AbortSignal): Promise<RecordPullDestination[]> {
-    return this.request<{ destinations: RecordPullDestination[] }>('/config/record-pull-destinations', { signal })
+    return this.request<{ destinations: RecordPullDestination[] }>('/config/record-pull-destinations', { signal, cache: 'no-store' })
       .then(r => r.destinations);
   }
 
@@ -565,8 +588,8 @@ export class ApiService {
   }
 
   // Record Pull Sources
-  static getRecordPullSources(): Promise<RecordPullSource[]> {
-    return this.request<{ sources: RecordPullSource[] }>('/config/record-pull-sources')
+  static getRecordPullSources(signal?: AbortSignal): Promise<RecordPullSource[]> {
+    return this.request<{ sources: RecordPullSource[] }>('/config/record-pull-sources', { signal, cache: 'no-store' })
       .then(r => r.sources);
   }
 
@@ -615,7 +638,7 @@ export class ApiService {
 
   // Record Pull Groups
   static getRecordPullGroups(signal?: AbortSignal): Promise<RecordPullGroup[]> {
-    return this.request<{ groups: RecordPullGroup[] }>('/config/record-pull-groups', { signal })
+    return this.request<{ groups: RecordPullGroup[] }>('/config/record-pull-groups', { signal, cache: 'no-store' })
       .then(r => r.groups);
   }
 
@@ -638,7 +661,7 @@ export class ApiService {
 
   // Record Pull Stations
   static getRecordPullStations(signal?: AbortSignal): Promise<RecordPullStation[]> {
-    return this.request<{ stations: RecordPullStation[] }>('/config/record-pull-stations', { signal })
+    return this.request<{ stations: RecordPullStation[] }>('/config/record-pull-stations', { signal, cache: 'no-store' })
       .then(r => r.stations);
   }
 
@@ -706,13 +729,27 @@ export class ApiService {
     });
   }
 
+  static updateIndividualRecordPullSource(groupId: number, payload: IndividualRecordPullSourceUpdate): Promise<IndividualRecordPullSourceUpdateResult> {
+    return this.request(`/config/record-pull-groups/${groupId}/individual-source`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
   static getRecordPullGroupJobHistory(groupId: number, top: number = 5): Promise<RecordPullGroupJobHistory> {
     return this.request(`/config/record-pull-groups/${groupId}/job-history?top=${top}`);
   }
 
-  static getRecordPullGroupsJobStatus(): Promise<Record<string, RecordPullGroupJobStatus>> {
-    return this.request<{ groups: Record<string, RecordPullGroupJobStatus> }>('/config/record-pull-groups/job-status')
+  static getRecordPullGroupsJobStatus(signal?: AbortSignal): Promise<Record<string, RecordPullGroupJobStatus>> {
+    return this.request<{ groups: Record<string, RecordPullGroupJobStatus> }>('/config/record-pull-groups/job-status', { signal, cache: 'no-store' })
       .then(r => r.groups);
+  }
+
+  static createIndividualRecordPullJob(setup: IndividualRecordPullJobSetup): Promise<IndividualRecordPullJobCreated> {
+    return this.request('/config/record-pull-groups/individual-job', {
+      method: 'POST',
+      body: JSON.stringify(setup),
+    });
   }
 
   static createAgentJob(params: {
@@ -729,13 +766,32 @@ export class ApiService {
     });
   }
 
+  static async getProcessMonitor(includeHistory: boolean, signal: AbortSignal): Promise<ProcessMonitorSnapshot> {
+    try {
+      return await this.request(`/config/process-monitor?include_history=${includeHistory}`, { signal, cache: 'no-store', timeoutMs: 10_000 });
+    } catch (error) {
+      if (!(error instanceof HttpFailure) || error.status !== 404) throw error;
+
+      const { groups } = await this.request<{ groups: Record<string, RecordPullGroupJobStatus> }>(
+        '/config/record-pull-groups/job-status', { signal, cache: 'no-store', timeoutMs: 10_000 }
+      );
+      const names = new Set(Object.values(groups).filter(job => job.running).map(job => job.job_name));
+      return {
+        mode: 'sqlserver',
+        record_pull_jobs_only: true,
+        active_jobs: [...names].sort().map(name => ({ id: name, name, started_at: null })),
+        record_pull: null,
+      };
+    }
+  }
+
   static getAgentJobs(): Promise<SqlAgentJob[]> {
     return this.request<{ jobs: SqlAgentJob[] }>('/config/agent-jobs')
       .then(r => r.jobs);
   }
 
-  static toggleAgentJob(jobName: string, enabled: boolean): Promise<{ success: boolean }> {
-    return this.request<{ success: boolean }>(
+  static toggleAgentJob(jobName: string, enabled: boolean): Promise<{ success: boolean } & RecordPullGroupJobStatus> {
+    return this.request<{ success: boolean } & RecordPullGroupJobStatus>(
       `/config/agent-jobs/${encodeURIComponent(jobName)}/toggle`,
       { method: 'PATCH', body: JSON.stringify({ enabled }) }
     );
@@ -811,12 +867,12 @@ export class ApiService {
     reconnect = false,
     retryId?: string,
   ): Promise<DrainProgressEvent> {
-    const token = await acquireAccessToken();
     const params = new URLSearchParams({
       station_op: String(stationOp),
       run_id: runId,
       db_name: dbName,
       chunk_size: String(chunkSize),
+      snapshot: 'true',
     });
     if (dateRange) {
       params.set('date_from', dateRange.from);
@@ -826,30 +882,68 @@ export class ApiService {
     if (recover) params.set('recover', 'true');
     if (reconnect) params.set('reconnect', 'true');
     if (retryId) params.set('retry_id', retryId);
-    const response = await fetch(`${API_BASE_URL}/parse/drain-station?${params.toString()}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal,
-    });
-    if (!response.ok) {
-      let msg = `HTTP error! status: ${response.status}`;
-      try {
-        const data = await response.json();
-        msg = data.detail || data.message || msg;
-      } catch {
-        // use default
+    while (true) {
+      signal?.throwIfAborted();
+      if (this.drainStopRequests.size > 0) {
+        await waitForNextRequest(DRAIN_POLL_MS, signal);
+        continue;
       }
-      if ([502, 503, 504].includes(response.status)) throw new ConnectionFailure(msg);
-      throw new Error(msg);
-    }
+      const token = await acquireAccessToken();
+      if (this.drainStopRequests.size > 0) continue;
 
-    return this.readProcessStream(response, onProgress);
+      const deadline = AbortSignal.timeout(5000);
+      const statusRequest = new AbortController();
+      this.drainStatusRequests.add(statusRequest);
+      const requestSignal = AbortSignal.any(signal
+        ? [signal, deadline, statusRequest.signal]
+        : [deadline, statusRequest.signal]);
+      let legacyStream = false;
+      try {
+        const response = await fetch(`${API_BASE_URL}/parse/drain-station?${params}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: requestSignal,
+          cache: 'no-store',
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => null);
+          const msg = data?.detail || data?.message || `HTTP error! status: ${response.status}`;
+          if ([502, 503, 504].includes(response.status)) throw new ConnectionFailure(msg);
+          throw new Error(msg);
+        }
+        legacyStream = response.headers.get('content-type')?.includes('text/event-stream') ?? false;
+        // Older backends keep running after the client closes the stream.
+        const event = legacyStream
+          ? await this.readProcessStream<DrainProgressEvent>(response, () => {}, true)
+          : await response.json() as DrainProgressEvent;
+        onProgress(event);
+        if (event.done) return event;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!statusRequest.signal.aborted) {
+          if (!deadline.aborted) throw error;
+          if (!legacyStream) throw new ConnectionFailure('Drain status request timed out.');
+        }
+      } finally {
+        this.drainStatusRequests.delete(statusRequest);
+      }
+      await waitForNextRequest(DRAIN_POLL_MS, signal);
+    }
   }
 
   static cancelDrainStation(runId: string): Promise<{ ok: boolean }> {
-    return this.request('/parse/drain-station/cancel', {
+    const existing = this.drainStopRequests.get(runId);
+    if (existing) return existing;
+
+    const request = this.request<{ ok: boolean }>('/parse/drain-station/cancel', {
       method: 'POST',
       body: JSON.stringify({ run_id: runId }),
-    });
+      timeoutMs: 10_000,
+    }).finally(() => this.drainStopRequests.delete(runId));
+    this.drainStopRequests.set(runId, request);
+
+    // Older backends hold HTTP/1.1 connections open while sending progress.
+    for (const statusRequest of this.drainStatusRequests) statusRequest.abort();
+    return request;
   }
 
   static pauseDrainStation(runId: string): Promise<{ ok: boolean }> {
@@ -874,10 +968,11 @@ export class ApiService {
     });
   }
 
-  static forceKillDrainStation(runId: string): Promise<{ ok: boolean }> {
+  static forceKillDrainStation(runId: string): Promise<{ ok: boolean; kill_sent?: boolean }> {
     return this.request('/parse/drain-station/force-kill', {
       method: 'POST',
       body: JSON.stringify({ run_id: runId }),
+      timeoutMs: 20_000,
     });
   }
 
@@ -936,8 +1031,9 @@ export class ApiService {
     });
   }
 
-  static getIndexFragmentation(): Promise<IndexFragmentationRecord[]> {
-    return this.request<IndexFragmentationRecord[]>('/trace-audit/index-fragmentation');
+  static getIndexFragmentation(dbName: string, signal?: AbortSignal): Promise<IndexFragmentationRecord[]> {
+    const db = encodeURIComponent(dbName);
+    return this.request<IndexFragmentationRecord[]>(`/trace-audit/index-fragmentation?db_name=${db}`, { signal, cache: 'no-store' });
   }
 
   static createIndexMaintenanceJob(params: {
@@ -1040,6 +1136,33 @@ export class ApiService {
 
   static getTraceActiveErrors(stationOp: number): Promise<TraceActiveError[]> {
     return this.request<TraceActiveError[]>(`/trace-audit/active-errors/${stationOp}`);
+  }
+
+  static getWizardErrorSummary(stationOp: number, dbName: string, signal: AbortSignal): Promise<WizardErrorSummary[]> {
+    const params = new URLSearchParams({ dbName });
+    return this.request(`/trace-audit/wizard-analysis/${stationOp}/summary?${params}`, { signal, cache: 'no-store' });
+  }
+
+  static async watchWizardAnalysis(
+    stationOp: number, errorCode: number, dbName: string, runId: string,
+    onStatus: (status: WizardAnalysisStatus) => void, signal: AbortSignal,
+  ): Promise<void> {
+    let progress: WizardAnalysisStatus['progress'] = {};
+    const scope = { error_code: errorCode, completed_codes: 0, total_codes: 1 };
+    try {
+      const variants = await this.streamErrorVariants(
+        stationOp, errorCode, event => {
+          if (event.done || event.error) return;
+          progress = event;
+          onStatus({ ...scope, state: 'running', progress, error: null });
+        }, signal, undefined, runId, dbName,
+      );
+      onStatus({ ...scope, state: 'done', completed_codes: 1, progress, error: null, results: { [errorCode]: variants } });
+    } catch (error) {
+      if (signal.aborted || this.isConnectionFailure(error)) throw error;
+      const message = error instanceof Error ? error.message : 'Analysis failed';
+      onStatus({ ...scope, state: 'error', progress, error: message });
+    }
   }
 
   static getTraceErrorVariants(stationOp: number, errorCode: number): Promise<ErrorVariantDetail[]> {
@@ -1169,6 +1292,26 @@ export class ApiService {
     });
   }
 
+  static previewQueuedEmptyTokenRepair(stationOp: number, dbName: string, signal: AbortSignal): Promise<QueuedEmptyTokenRepairPreview> {
+    const query = new URLSearchParams({ db_name: dbName });
+    return this.request(`/trace-audit/queued-empty-token-repair/${stationOp}?${query}`, { signal, timeoutMs: 110_000 });
+  }
+
+  static stationHeaderSamples(stationOp: number, stationId: string, dbName: string, signal: AbortSignal) {
+    const query = new URLSearchParams({ db_name: dbName, station_id: stationId });
+    return this.request<import('../../domain/entities').StationHeaderSample[]>(
+      `/trace-audit/plc-header-samples/${stationOp}?${query}`, { signal, timeoutMs: 110_000, cache: 'no-store' },
+    );
+  }
+
+  static previewPlcHeaderRepair(stationOp: number, sampleId: number, dbName: string, signal: AbortSignal, verifyBuffer = false) {
+    const query = new URLSearchParams({ db_name: dbName });
+    if (verifyBuffer) query.set('verify_buffer', 'true');
+    return this.request<import('../../domain/entities').PlcHeaderPreview>(
+      `/trace-audit/plc-header-repair/${stationOp}/${sampleId}?${query}`, { signal, timeoutMs: 110_000, cache: 'no-store' },
+    );
+  }
+
   static getTraceMappingForGroup(groupId: number, targetDb: string, signal?: AbortSignal): Promise<TraceMappingRow[]> {
     return this.request<TraceMappingRow[]>(`/trace-audit/mapping/${groupId}?target_db=${encodeURIComponent(targetDb)}`, { signal });
   }
@@ -1225,6 +1368,26 @@ export class ApiService {
 
   static deleteUser(id: string): Promise<void> {
     return this.request<void>(`/users/${id}`, { method: 'DELETE' });
+  }
+
+  // Access control (roles per SSO email)
+  static getMyAccess(): Promise<MyAccess> {
+    return this.request<MyAccess>('/access/me');
+  }
+
+  static getRoleAssignments(): Promise<RoleAssignment[]> {
+    return this.request<RoleAssignment[]>('/access/users');
+  }
+
+  static assignRole(email: string, role: AppRole): Promise<RoleAssignment> {
+    return this.request<RoleAssignment>('/access/users', {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    });
+  }
+
+  static revokeRole(email: string): Promise<void> {
+    return this.request<void>(`/access/users?email=${encodeURIComponent(email)}`, { method: 'DELETE' });
   }
 
   // Lookup Tool

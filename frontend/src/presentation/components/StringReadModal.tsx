@@ -132,7 +132,7 @@ export default function StringReadModal({ onClose }: Props) {
                 className="space-y-5"
               >
                 {/* KPI row */}
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {kpis.map(({ label, value, accent }) => {
                     const cls = ACCENT_CLASSES[accent];
                     return (

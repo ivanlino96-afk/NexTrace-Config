@@ -57,6 +57,14 @@ export interface DbConfig {
   status: 'connected' | 'disconnected' | 'testing';
   isSimulation: boolean;
   availableDatabases: string;
+  sites?: SiteInfo[];
+}
+
+export interface SiteInfo {
+  id: string;
+  name: string;
+  databases: string;
+  active: boolean;
 }
 
 export interface ServerCpuSample {
@@ -144,6 +152,23 @@ export interface BufferMoveInfo {
   processing_error: number | null;
 }
 
+export type AppRole = 'admin' | 'viewer';
+
+export interface MyAccess {
+  email: string | null;
+  name: string | null;
+  role: AppRole | null;
+  access_request_email: string | null;
+}
+
+export interface RoleAssignment {
+  email: string;
+  role: AppRole;
+  assigned_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PlantUser {
   id: string;
   full_name: string;
@@ -216,7 +241,9 @@ export interface ActiveDrain {
   queue?: boolean;
   chunk_size?: number;
   cancel_requested?: boolean;
+  cancel_requested_at?: number;
   retry_attempt?: number | null;
+  recent_records_per_minute?: number | null;
   msg?: string;
 }
 
@@ -226,11 +253,14 @@ export interface DrainProgressEvent {
   remaining: number;
   initial_remaining?: number | null;
   chunk_attempted?: number;
+  recent_records_per_minute?: number | null;
   retry_attempt?: number;
   queued?: boolean;
   starting?: boolean;
   started_at?: number | null;
   error_breakdown?: ErrorBreakdownEntry[];
+  cancel_requested?: boolean;
+  cancel_requested_at?: number;
   done?: boolean;
   cancelled?: boolean;
   paused?: boolean;
@@ -294,14 +324,67 @@ export interface RecordPullGroupJobHistory {
   history: RecordPullJobHistoryEntry[];
 }
 
+export interface ProcessMonitorSnapshot {
+  mode: 'sqlserver' | 'simulation';
+  active_jobs: { id: string; name: string; started_at: string | null }[] | null;
+  record_pull_jobs_only?: boolean;
+  record_pull: {
+    group_id: number;
+    name: string;
+    database?: string | null;
+    stations?: { station_id: string; station_op: number | null }[];
+    samples: { sampled_at: string; records_per_minute: number }[];
+  }[] | null;
+}
+
 export interface RecordPullGroupJobStatus {
   job_name: string;
   enabled: boolean;
+  running?: boolean;
+  queued?: boolean;
 }
 
 export interface IndividualRecordPullJob extends RecordPullGroupJobStatus {
   groupId: number;
   recordsPerPull: string;
+}
+
+export interface IndividualRecordPullJobSetup {
+  station_id: string;
+  area: string;
+  source_id: number;
+  destination_id: number;
+  data_functions: string;
+  records_per_pull: number;
+  interval_seconds: number;
+  start_time: string;
+  initial_cursor?: number;
+  migrate_assignment_id?: number;
+  existing_group_id?: number;
+  job_name?: string;
+}
+
+export interface IndividualRecordPullJobCreated {
+  group_id: number;
+  job_name: string;
+}
+
+export interface IndividualRecordPullSourceUpdate {
+  destination_database: string;
+  station_id: string;
+  job_name: string;
+  expected_source_id: number;
+  source_id?: number;
+  reset_last_rec_id: boolean;
+  records_per_pull?: number;
+  job_enabled?: boolean;
+}
+
+export interface IndividualRecordPullSourceUpdateResult {
+  source_id: number;
+  last_rec_id: number | null;
+  records_per_pull: string | null;
+  job_enabled: boolean;
 }
 
 export interface RecordPullStation {
@@ -796,6 +879,82 @@ export interface TraceActiveError {
   // Pre-resolved variant context (set when user clicks a variant sub-row)
   detected_variant?: ErrorVariantDetail['variant'] | null;
   dup_headers?: string[];
+}
+
+export interface WizardErrorSummary extends TraceActiveError {
+  message_groups: number;
+  messages: { station_id: string | null; message: string; records: number }[];
+}
+
+export interface QueuedEmptyTokenRepairPreview {
+  records: number;
+  sql: string | null;
+}
+
+export interface StationHeaderSample {
+  sample_id: number;
+  pair_position: number;
+  value: string;
+  records: number;
+}
+
+export interface PlcHeaderRepairPreview {
+  station_id: string;
+  model: string;
+  data_function: string;
+  value: string;
+  other_values: { sample_id: number; value: string; records: number }[];
+  names_without_reading: string[];
+  buffer_check: {
+    scanned: number;
+    structures: number;
+    positions: number[];
+    already_named: number;
+    skipped: number;
+    records: number;
+    models: number;
+    pending: number;
+    requeue: number;
+    other: number;
+    conflicts: string[];
+  } | null;
+  plc_element: number | null;
+  pair_position: number;
+  records: number;
+  first_affected: string;
+  last_affected: string;
+  history_from: string;
+  history_to: string;
+  history_records: number;
+  candidates: {
+    name: string;
+    records: number;
+    last_seen: string;
+    last_before_failure: string | null;
+    source: string;
+    mapped: boolean;
+  }[];
+  recommendation: 'repair' | 'no_match' | 'ambiguous' | 'mapping_review';
+  sql: string | null;
+}
+
+export interface ZeroDataCleanupPreview {
+  station_id: string;
+  records: number;
+  sql: string | null;
+  recommendation: 'clear_zero_data';
+}
+
+export type PlcHeaderPreview = PlcHeaderRepairPreview | ZeroDataCleanupPreview;
+
+export interface WizardAnalysisStatus {
+  state: 'queued' | 'running' | 'done' | 'error';
+  error_code: number | null;
+  completed_codes: number;
+  total_codes: number;
+  progress: Partial<Pick<ErrorVariantProgressEvent, 'phase' | 'progress' | 'processed' | 'total'>>;
+  error: string | null;
+  results?: Record<number, ErrorVariantDetail[]>;
 }
 
 export interface TraceStationInfo {

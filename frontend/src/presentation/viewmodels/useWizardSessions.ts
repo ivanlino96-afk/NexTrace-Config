@@ -1,31 +1,42 @@
 import { useState } from 'react';
 import type { TaskTray } from './useTaskTray';
 
+export interface WizardSeed {
+  recordId: number;
+  headers: string[];
+  recordCount: number;
+}
+
 export interface WizardSession {
   id: string;
   initialOp: string;
   initialErrorCode?: number;
+  seed?: WizardSeed;
   minimized: boolean;
+  operation: number | null;
+  dbName: string;
 }
 
 // Instanciado una sola vez en App.tsx (mismo patron que useDrainManager) para que
 // las sesiones del Fix Error Wizard sobrevivan al cambio de vista — antes vivian
 // dentro de TraceAuditView y se desmontaban (abortando el pipeline en curso) al
 // navegar a otra pantalla.
-export function useWizardSessions(taskTray: TaskTray) {
+export function useWizardSessions(taskTray: TaskTray, dbName: string) {
   const [wizardSessions, setWizardSessions] = useState<WizardSession[]>([]);
 
-  const openWizard = (initialOp: string = '', initialErrorCode?: number) => {
-    if (initialOp) {
-      const existing = wizardSessions.find(s => s.initialOp === initialOp);
+  const openWizard = (initialOp: string = '', initialErrorCode?: number, seed?: WizardSeed): string => {
+    const operation = initialOp ? Number(initialOp) : null;
+    if (operation !== null && !seed) {
+      const existing = wizardSessions.find(s => !s.seed && s.operation === operation && s.dbName === dbName);
       if (existing) {
         setWizardSessions(prev => prev.map(s => s.id === existing.id ? { ...s, minimized: false } : s));
         taskTray.expand(`wizard-${existing.id}`);
-        return;
+        return existing.id;
       }
     }
     const id = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
-    setWizardSessions(prev => [...prev, { id, initialOp, initialErrorCode, minimized: false }]);
+    setWizardSessions(prev => [...prev, { id, initialOp, initialErrorCode, seed, minimized: false, operation, dbName }]);
+    return id;
   };
 
   const closeWizardSession = (id: string) => {
@@ -36,5 +47,9 @@ export function useWizardSessions(taskTray: TaskTray) {
     setWizardSessions(prev => prev.map(s => s.id === id ? { ...s, minimized } : s));
   };
 
-  return { wizardSessions, openWizard, closeWizardSession, setWizardMinimizedById };
+  const setWizardOperation = (id: string, operation: number) => {
+    setWizardSessions(prev => prev.map(s => s.id === id ? { ...s, operation, dbName } : s));
+  };
+
+  return { wizardSessions, openWizard, closeWizardSession, setWizardMinimizedById, setWizardOperation };
 }

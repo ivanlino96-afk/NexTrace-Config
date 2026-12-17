@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig } from '../../domain/entities';
 import {
   getCellsUseCase,
@@ -10,14 +10,16 @@ import {
   deleteOperationUseCase
 } from '../../di';
 import { ApiService } from '../../data/datasources/api';
-import { ToastType } from '../components/Toast';
+import type { ToastNotification, ToastType } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 
 type AppView = 'dashboard' | 'settings' | 'trace_analyzer' | 'audit' | 'trace_input' | 'workflow' | 'area_flow' | 'trace_audit' | 'lookup_tool';
 
 const ALWAYS_VISIBLE: AppView[] = ['dashboard', 'settings'];
 const ALL_VIEWS: AppView[] = ['dashboard', 'settings', 'trace_analyzer', 'audit', 'trace_input', 'workflow', 'area_flow', 'trace_audit', 'lookup_tool'];
+const VIEWER_VIEWS: AppView[] = ['dashboard', 'trace_analyzer', 'trace_audit', 'lookup_tool'];
 const VISIBLE_VIEWS_KEY = 'nhc_visible_views';
+const TOAST_DURATION_MS = 4500;
 
 function loadVisibleViews(): AppView[] {
   try {
@@ -43,32 +45,33 @@ export function useAppViewModel() {
   const [error, setError] = useState<string | null>(null);
   
   const { isAdmin } = useAuth();
-  const userRole: 'admin' | 'engineer' = isAdmin ? 'admin' : 'engineer';
-  const [activeView, setActiveView] = useState<AppView>('dashboard');
-  const [visibleViews, setVisibleViews] = useState<AppView[]>(loadVisibleViews);
+  const userRole: 'admin' | 'viewer' = isAdmin ? 'admin' : 'viewer';
+  const [activeView, setActiveViewRaw] = useState<AppView>('dashboard');
+  const [storedVisibleViews, setVisibleViews] = useState<AppView[]>(loadVisibleViews);
+  const visibleViews = useMemo(
+    () => (isAdmin ? storedVisibleViews : storedVisibleViews.filter(v => VIEWER_VIEWS.includes(v))),
+    [isAdmin, storedVisibleViews],
+  );
+  const setActiveView = useCallback((view: AppView) => {
+    setActiveViewRaw(isAdmin || VIEWER_VIEWS.includes(view) ? view : 'dashboard');
+  }, [isAdmin]);
   const [currentStep, setCurrentStep] = useState<number | null>(null); // null means dashboard/settings
   const [pendingWorkflowProjectId, setPendingWorkflowProjectId] = useState<string | null>(null);
   const [mappingStep, setMappingStep] = useState<number | null>(null);
   const [mappingOp, setMappingOp] = useState<LineOperation | null>(null);
   const [isEditingMapping, setIsEditingMapping] = useState(false);
 
-  const [toast, setToast] = useState<{
-    message: string;
-    type: ToastType;
-    isVisible: boolean;
-  }>({
-    message: '',
-    type: 'success',
-    isVisible: false
-  });
+  const [toast, setToast] = useState<ToastNotification | null>(null);
 
-  const showToast = useCallback((message: string, type: ToastType) => {
-    setToast({ message, type, isVisible: true });
+  const showToast = useCallback((message: string, type: ToastType, title?: string) => {
+    setToast({ message, type, title });
   }, []);
 
-  const hideToast = useCallback(() => {
-    setToast(prev => ({ ...prev, isVisible: false }));
-  }, []);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(current => current === toast ? null : current), TOAST_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   // Fetch all configuration lists from API
   const refreshData = useCallback(async () => {
@@ -168,7 +171,7 @@ export function useAppViewModel() {
       const next = isOn ? prev.filter(v => v !== view) : [...prev, view];
       localStorage.setItem(VISIBLE_VIEWS_KEY, JSON.stringify(next));
       if (isOn) {
-        setActiveView(curr => (curr === view ? 'dashboard' : curr));
+        setActiveViewRaw(curr => (curr === view ? 'dashboard' : curr));
       }
       return next;
     });
@@ -201,7 +204,6 @@ export function useAppViewModel() {
     setIsEditingMapping,
     toast,
     showToast,
-    hideToast,
     refreshData,
     refreshMappedGroupIds,
     handleDeleteOperation,

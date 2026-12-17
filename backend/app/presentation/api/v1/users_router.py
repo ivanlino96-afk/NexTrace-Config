@@ -6,10 +6,11 @@ from pydantic import BaseModel
 from typing import Optional, List
 
 from ....core.security import require_admin
+from ....core.config import DATA_DIR
 
 router = APIRouter()
 
-USERS_FILE = "users.json"
+USERS_FILE = str(DATA_DIR / "users.json")
 
 
 def _load_users() -> List[dict]:

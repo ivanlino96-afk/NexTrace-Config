@@ -2,12 +2,21 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { AccountInfo } from '@azure/msal-browser';
 import { msalInstance, msalReady, acquireAccessToken, fetchUserPhotoUrl } from '../../config/msalInstance';
 import { loginRequest } from '../../config/msalConfig';
+import { ApiService } from '../../data/datasources/api';
+import type { AppRole } from '../../domain/entities';
+
+export type RoleStatus = 'loading' | 'ready' | 'unassigned' | 'error';
 
 interface AuthContextType {
   account: AccountInfo | null;
   isAuthenticated: boolean;
   isInitializing: boolean;
   isAdmin: boolean;
+  role: AppRole | null;
+  roleStatus: RoleStatus;
+  roleError: string | null;
+  accessRequestEmail: string | null;
+  refreshRole: () => Promise<void>;
   justSignedIn: boolean;
   avatarUrl: string | null;
   clearJustSignedIn: () => void;
@@ -23,6 +32,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isInitializing, setIsInitializing] = useState(true);
   const [justSignedIn, setJustSignedIn] = useState(false);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [role, setRole] = useState<AppRole | null>(null);
+  const [roleStatus, setRoleStatus] = useState<RoleStatus>('loading');
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const [accessRequestEmail, setAccessRequestEmail] = useState<string | null>(null);
+
+  const refreshRole = useCallback(async () => {
+    setRoleStatus('loading');
+    setRoleError(null);
+    try {
+      const access = await ApiService.getMyAccess();
+      setRole(access.role);
+      setAccessRequestEmail(access.access_request_email);
+      setRoleStatus(access.role ? 'ready' : 'unassigned');
+    } catch (err) {
+      setRole(null);
+      setRoleError(err instanceof Error ? err.message : 'Could not verify your access.');
+      setRoleStatus('error');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!account) {
+      setRole(null);
+      setRoleStatus('loading');
+      return;
+    }
+    void refreshRole();
+  }, [account, refreshRole]);
 
   useEffect(() => {
     msalReady.then(({ isRedirectReturn }) => {
@@ -68,11 +105,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await msalInstance.logoutRedirect({ account: activeAccount ?? undefined });
   }, []);
 
-  const isAdmin = (account?.idTokenClaims?.roles ?? []).includes('rol.admin');
+  const isAdmin = role === 'admin';
 
   return (
     <AuthContext.Provider
-      value={{ account, isAuthenticated: !!account, isInitializing, isAdmin, justSignedIn, avatarUrl, clearJustSignedIn, login, logout, getAccessToken: acquireAccessToken }}
+      value={{ account, isAuthenticated: !!account, isInitializing, isAdmin, role, roleStatus, roleError, accessRequestEmail, refreshRole, justSignedIn, avatarUrl, clearJustSignedIn, login, logout, getAccessToken: acquireAccessToken }}
     >
       {children}
     </AuthContext.Provider>

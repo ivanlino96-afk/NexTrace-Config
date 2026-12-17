@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timezone
 
 from ..data.database import db_manager
+from ..core.config import DATA_DIR
 
 CRITICAL_FRAG_PCT = 50.0
 WARNING_FRAG_PCT = 30.0
@@ -13,7 +14,7 @@ MIN_PAGE_COUNT = 1000
 
 def _cache_filename(db_name: str) -> str:
     safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', (db_name or "unknown").strip())
-    return f"index_health_cache_{safe_name}.json"
+    return str(DATA_DIR / f"index_health_cache_{safe_name}.json")
 
 
 def _build_alerts(rows: list[dict]) -> list[dict]:

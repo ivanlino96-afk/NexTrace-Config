@@ -5,11 +5,12 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - backend-db:/app
+      - backend-data:/app/data
       - ./.env:/app/.env
-      - ./db_config.json:/app/db_config.json
+      - ./db_config.json:/app/data/db_config.json
     environment:
       - PYTHONUNBUFFERED=1
+      - NHC_DATA_DIR=/app/data
     restart: always
 
   frontend:
@@ -22,4 +23,4 @@ services:
     restart: always
 
 volumes:
-  backend-db:
+  backend-data:

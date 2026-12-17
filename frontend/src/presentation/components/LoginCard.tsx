@@ -1,4 +1,5 @@
-import { Lock } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 
 interface LoginCardProps {
   onSignIn: () => void;
@@ -17,63 +18,44 @@ function MicrosoftLogo() {
   );
 }
 
-function NexteerLogo() {
-  return (
-    <svg viewBox="0 0 140 42" style={{ width: 88 }} fill="currentColor" aria-hidden="true">
-      <g transform="skewX(-16)" fill="#E11A24">
-        <text x="10" y="24" fontSize="22" fontWeight="900"
-          fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
-          letterSpacing="-1.2px">nexteer</text>
-        <path d="M 51 23 C 58 11, 74 10, 85 20" fill="none" stroke="#E11A24" strokeWidth="2.2" strokeLinecap="round" />
-      </g>
-      <text x="68" y="36" textAnchor="middle" fill="#E11A24" fontSize="5.2" fontWeight="800"
-        fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
-        letterSpacing="4.2px">AUTOMOTIVE</text>
-    </svg>
-  );
-}
-
 export default function LoginCard({ onSignIn, isSigningIn = false, error = null }: LoginCardProps) {
   return (
-    <div className="w-full max-w-[380px] rounded-2xl bg-white overflow-hidden shadow-[0_20px_60px_-15px_rgba(0,0,0,0.35)]">
-      <div className="h-1.5" style={{ background: '#E11A24' }} />
-
-      <div className="px-8 py-16">
-        <h2 className="text-xl font-bold text-center" style={{ color: '#14181f' }}>Login</h2>
-        <p className="mt-4 text-sm leading-relaxed" style={{ color: '#6b7280' }}>
-          Use your Nexteer work account to access NexTrace Hierarchy Configurator.
-        </p>
-
-        <button
-          type="button"
-          onClick={onSignIn}
-          disabled={isSigningIn}
-          className="mt-12 w-full flex items-center justify-center gap-3 rounded-lg border py-6 text-sm font-semibold transition-all active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
-          style={{ borderColor: '#d1d5db', color: '#1f2937', background: '#ffffff' }}
-        >
-          <MicrosoftLogo />
-          {isSigningIn ? 'Connecting…' : 'Sign in with Microsoft'}
-        </button>
-
-        {error && (
-          <p className="mt-6 text-xs text-center" style={{ color: '#dc2626' }}>{error}</p>
-        )}
-
-        <div className="mt-8 flex items-center justify-center gap-1.5 text-xs" style={{ color: '#9ca3af' }}>
-          <Lock size={12} />
-          <span>Microsoft Entra ID · Single Sign-On</span>
-        </div>
-
-        <div className="mt-12 border-t pt-8" style={{ borderColor: '#e5e7eb' }}>
-          <p className="text-[11px] leading-relaxed text-center" style={{ color: '#9ca3af' }}>
-            Access restricted to Nexteer employees. Additional approval may be required for certain modules.
-          </p>
-        </div>
-
-        <div className="mt-8 flex justify-center select-none opacity-70 pointer-events-none">
-          <NexteerLogo />
-        </div>
+    <div className="w-full text-white">
+      <div className="mb-3 flex items-center gap-2.5 font-mono text-[11px] tracking-[0.08em] text-[#8fd7ff] uppercase">
+        <span className="h-0.5 w-6 bg-[#53b6ee]" />Nexteer Automotive
       </div>
+      <h2 className="text-[clamp(30px,4vw,43px)] leading-[1.2] font-semibold tracking-[-0.04em]">
+        Welcome back
+      </h2>
+      <p className="mt-4 mb-8 text-sm leading-relaxed text-balance text-[#c1cfe0]">
+        Use your Nexteer work account to access NexTrace Hierarchy Configurator.
+      </p>
+      <button
+        type="button"
+        onClick={onSignIn}
+        disabled={isSigningIn}
+        className="flex min-h-[51px] w-full cursor-pointer items-center justify-center gap-3 rounded-[10px] border border-[#cdd7e1] bg-white px-3 text-sm font-semibold text-[#101b2d] shadow-xs transition-colors hover:bg-sky-50 focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-sky-400 disabled:cursor-wait disabled:opacity-70"
+      >
+        <MicrosoftLogo />
+        {isSigningIn ? 'Connecting…' : 'Sign in with Microsoft'}
+      </button>
+      <div className="mt-4 flex items-center justify-center gap-1.5 text-[11.5px] text-[#afc0d5]">
+        <ShieldCheck size={14} aria-hidden="true" />
+        Microsoft Entra ID · Single sign-on
+      </div>
+      <AnimatePresence>
+        {error && (
+          <motion.p
+            role="alert"
+            className="mt-5 text-center text-xs text-rose-200"
+            initial={{ opacity: 0, y: 15 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -15 }}
+          >
+            {error}
+          </motion.p>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

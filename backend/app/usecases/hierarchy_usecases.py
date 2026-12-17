@@ -1,6 +1,11 @@
 from typing import List, Optional
+from ..domain.plc_header_repair import PlcHeaderPreview, StationHeaderSample
 from ..domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, GroupComponentsResult
-from ..domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry
+from ..domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot
+from ..domain.entities import (
+    IndividualRecordPullJobCreated, IndividualRecordPullJobSetup,
+    IndividualRecordPullSourceChange, IndividualRecordPullSourceState,
+)
 from ..domain.repositories import (
     ICellRepository,
     IAssemblyRepository,
@@ -8,6 +13,7 @@ from ..domain.repositories import (
     IOperationRepository,
     IDbConfigRepository,
     IServerHealthRepository,
+    IProcessMonitorRepository,
     IParseJobRepository,
     ITraceRepository,
     IGroupComponentsRepository,
@@ -22,6 +28,14 @@ class ServerHealthUseCase:
 
     def get_snapshot(self) -> ServerHealth:
         return self.repo.get_snapshot()
+
+
+class ProcessMonitorUseCase:
+    def __init__(self, repo: IProcessMonitorRepository):
+        self.repo = repo
+
+    def get_snapshot(self, include_history: bool) -> ProcessMonitorSnapshot:
+        return self.repo.get_snapshot(include_history)
 
 
 class ParseJobUseCase:
@@ -240,6 +254,22 @@ class DbConfigUseCase:
     def discover_databases(self, config: DbConfig) -> List[str]:
         return self.repo.discover_databases(config)
 
+    def list_sites(self):
+        return self.repo.list_sites()
+
+    def switch_site(self, site_id: str) -> DbConfig:
+        return self.repo.switch_site(site_id)
+
+    def create_individual_record_pull_job(self, setup: IndividualRecordPullJobSetup) -> IndividualRecordPullJobCreated:
+        return self.repo.create_individual_record_pull_job(setup)
+
+    def update_individual_record_pull_source(
+        self, group_id: int, change: IndividualRecordPullSourceChange,
+    ) -> IndividualRecordPullSourceState:
+        if (change.source_id is None or change.source_id == change.expected_source_id) and not change.reset_last_rec_id:
+            raise ValueError("Select a different source or choose to reset LastRecID.")
+        return self.repo.update_individual_record_pull_source(group_id, change)
+
 
 class TraceAuditUseCase:
     def __init__(self, repository: ITraceRepository):
@@ -248,6 +278,15 @@ class TraceAuditUseCase:
     def get_buffer_records(self, top: int = 200) -> List[dict]:
         """Get the most recent records from TA_BUFFER_TABLE with payload and error information"""
         return self.repository.get_buffer_records(top)
+
+    def preview_queued_empty_token_repair(self, db_name: str, station_op: int) -> tuple[int, str | None]:
+        return self.repository.preview_queued_empty_token_repair(db_name, station_op)
+
+    def station_header_samples(self, db_name: str, station_op: int, station_id: str) -> list[StationHeaderSample]:
+        return self.repository.station_header_samples(db_name, station_op, station_id)
+
+    def preview_plc_header_repair(self, db_name: str, station_op: int, sample_id: int, verify_buffer: bool = False) -> PlcHeaderPreview:
+        return self.repository.preview_plc_header_repair(db_name, station_op, sample_id, verify_buffer)
 
 
 class DashboardKpiUseCase:

@@ -33,7 +33,14 @@ def _get_pyodbc_conn(db_name: Optional[str] = None, autocommit: bool = True):
         f"PWD={url.password or ''};"
     )
     import pyodbc
-    return pyodbc.connect(cs, autocommit=autocommit, timeout=30)
+    conn = pyodbc.connect(cs, autocommit=autocommit, timeout=30)
+    # Bound lock waits (not overall query duration) so a query blocked on another
+    # session's lock fails fast instead of hanging the request forever.
+    cur = conn.cursor()
+    cur.execute("SET LOCK_TIMEOUT 30000")
+    conn.commit()
+    cur.close()
+    return conn
 
 
 def _rows_to_dicts(cursor) -> list[dict]:

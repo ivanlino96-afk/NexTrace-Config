@@ -117,6 +117,456 @@ def get_recurso(use_case: RecursoUseCase = Depends(get_recurso_use_case)):
 
 ## Changelog
 
+### 2026-12-17 — Asignación de roles por correo (User Access)
+- **Archivos:** `backend/app/data/user_roles_store.py`, `backend/app/core/security.py`, `backend/app/presentation/api/v1/access_router.py`, `backend/app/main.py`, `backend/tests/test_user_roles.py`, `frontend/src/presentation/{context/AuthContext.tsx,views/AccessPendingView.tsx,views/SettingsView.tsx,components/UserAccessSection.tsx,viewmodels/useUserAccess.ts}`, `frontend/src/{App.tsx,data/datasources/api.ts,domain/entities/index.ts}`
+- **Cambio:** Tras el SSO el backend busca el correo en `user_roles.json` (DATA_DIR). Sin rol → 403 y pantalla "No user role assigned yet". `rol.admin` de Entra sigue siendo admin siempre. Settings › User Access (solo admin) da de alta, cambia y quita correos (admin/viewer); no permite quitarse el propio acceso.
+- **Impacto:** Funcional / Arquitectónico
+
+### 2026-12-17 — Rol Viewer con pantallas restringidas
+- **Archivos:** `frontend/src/presentation/viewmodels/useAppViewModel.ts`, `frontend/src/presentation/components/Header.tsx`, `frontend/src/presentation/views/{TraceAuditView,SettingsView,DashboardView}.tsx`, `frontend/src/App.tsx`, `backend/app/presentation/api/v1/{endpoints,trace_audit_router}.py`
+- **Cambio:** Quien no tenga `rol.admin` es Viewer: solo Monitor, Report, Lookup y Trace Audit (solo Buffer Dashboard). Sin Audit, TraceInput, Workflow, Area Flow, Settings ni botón de acciones rápidas. Quick Query y los POST del Fix Wizard exigen admin en el backend.
+- **Impacto:** Funcional
+
+### 2026-12-16 — Verificación de headers por StationID entre distintas estructuras
+- **Archivos:** `backend/app/domain/{plc_header_repair,repositories}.py`, `backend/app/data/repositories/{plc_header_history,sql_repositories}.py`, `backend/app/usecases/hierarchy_usecases.py`, `backend/app/presentation/{api/v1/trace_audit_router,schemas/hierarchy_schemas}.py`, `backend/tests/test_plc_header_repair.py`, `frontend/src/presentation/components/{PlcHeaderRepair,StationHeaderSearch}.tsx`, `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/usePlcHeaderRepair.ts`, `frontend/src/domain/{entities,repositories,usecases}/index.ts`, `frontend/src/data/{repositories/index,datasources/api}.ts`
+- **Cambio:** El Wizard busca muestras incluso sin error 12. Verifica el buffer de la estación por lectura y campo, distingue estructuras de distinta longitud y descarta posiciones ambiguas. El SQL vuelve a validar los IDs, los headers y el valor de cada grupo antes de rellenar el nombre.
+- **Impacto:** Funcional
+
+### 2026-12-16 — Verificación de headers en todo el buffer
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/components/PlcHeaderRepair.tsx`, `frontend/src/presentation/viewmodels/{usePlcHeaderRepair,emptyHeaderRepair}.ts`, `frontend/src/domain/{entities,repositories,usecases}/index.ts`, `frontend/src/data/{repositories/index,datasources/api}.ts`, `backend/app/presentation/api/v1/trace_audit_router.py`, `backend/app/usecases/hierarchy_usecases.py`, `backend/app/domain/{repositories,plc_header_repair}.py`, `backend/app/data/repositories/{sql_repositories,plc_header_history}.py`, `backend/tests/test_plc_header_repair.py`
+- **Cambio:** Find original header pasa al paso Fix. Verify all buffer records incluye todos los modelos y estados de la estación para la misma función, estructura y lectura. El Wizard bloquea nombres contradictorios y permite revisar el SQL por IDs antes de aplicar cambios. Solo se reinicia el error 12 correspondiente.
+- **Impacto:** Funcional
+
+### 2026-12-16 — Búsqueda de headers por valor del PLC
+- **Archivos:** `backend/app/data/repositories/plc_header_history.py`, `backend/app/domain/plc_header_repair.py`, `backend/tests/test_plc_header_repair.py`, `frontend/src/domain/entities/index.ts`, `frontend/src/data/datasources/api.ts`, `frontend/src/presentation/viewmodels/usePlcHeaderRepair.ts`, `frontend/src/presentation/components/PlcHeaderRepair.tsx`
+- **Cambio:** El Fixer Wizard consulta muestras acotadas del histórico por ID, separa los valores del PLC y exige coincidencia de estructura, valor y mapeo para proponer SQL. Los nombres sin lectura quedan como referencia.
+- **Impacto:** Funcional
+
+### 2026-12-15 — Reintento de errores con mapeo vigente
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/mappingVariant.ts`, `frontend/src/presentation/viewmodels/duplicateHeaderRepair.ts`, `frontend/tests/mappingVariant.test.ts`, `frontend/tests/duplicateHeaderRepair.test.ts`
+- **Cambio:** El wizard separa estructuras con el mismo error 12 y permite revisar el reintento cuando ya existe el mapeo. La consulta excluye valores incompatibles con el mapeo numérico y requiere confirmación SQL.
+- **Impacto:** Funcional
+
+### 2026-12-15 — Reparación de encabezados duplicados en el Fix Wizard
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/duplicateHeaderRepair.ts`, `frontend/src/presentation/viewmodels/emptyHeaderRepair.ts`, `frontend/tests/duplicateHeaderRepair.test.ts`
+- **Cambio:** Aísla variantes intercaladas por estación, IDs y encabezados en orden. Permite revisar mapeos de texto y reparar por posición antes de volver a procesar los registros seleccionados.
+- **Impacto:** Funcional
+
+### 2026-12-14 — Limpieza de DATA en Step 2 del asistente
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/emptyHeaderRepair.ts`
+- **Cambio:** El usuario selecciona la variante en Step 1 y revisa la limpieza de DATA o la reparación del encabezado en Step 2. La ejecución sigue pasando por la confirmación SQL.
+- **Impacto:** Funcional
+
+### 2026-12-14 — Detalle interactivo y disponibilidad en Process Monitor
+- **Archivos:** `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/presentation/components/ProcessMonitorOverview.tsx`, `frontend/src/presentation/components/ProcessThroughputChart.tsx`, `frontend/src/presentation/viewmodels/processThroughputChart.ts`, `frontend/src/presentation/viewmodels/useProcessMonitor.ts`, `frontend/src/data/datasources/api.ts`, `frontend/src/domain/entities/index.ts`, `backend/app/domain/entities.py`, `backend/app/data/repositories/process_monitor_repository.py`
+- **Cambio:** La gráfica usa el ancho del monitor y muestra OP, velocidad y detalle de cada lectura. Los jobs aparecen debajo. Las instancias anteriores muestran Record Pull mediante la ruta de estado existente.
+- **Impacto:** Funcional
+
+### 2026-12-14 — Actividad y velocidad en Process Monitor
+- **Archivos:** `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/presentation/components/ProcessMonitorOverview.tsx`, `frontend/src/presentation/components/ProcessThroughputChart.tsx`, `frontend/src/presentation/viewmodels/useProcessMonitor.ts`, `backend/app/data/repositories/process_monitor_repository.py`, `backend/app/presentation/api/v1/endpoints.py`
+- **Cambio:** El monitor muestra los jobs activos del servidor y la velocidad de Record Pull y drenados en registros por minuto durante la última hora.
+- **Impacto:** Funcional
+
+### 2026-12-14 — Acceso directo a la limpieza de DATA en Error 12
+- **Archivos:** `frontend/src/domain/zeroDataCleanup.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/components/PlcHeaderRepair.tsx`
+- **Cambio:** El resumen muestra la limpieza de DATA para los errores con dos campos sin nombre. El validador existente confirma el alcance antes de presentar el SQL.
+- **Impacto:** Funcional
+
+### 2026-12-14 — Limpieza de dos valores cero sin encabezado
+- **Archivos:** `backend/app/domain/plc_header_repair.py`, `backend/app/data/repositories/plc_header_history.py`, `frontend/src/presentation/components/PlcHeaderRepair.tsx`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** El asistente ofrece limpiar DATA y reencolar los registros de Error 12 con exactamente dos campos sin nombre y valores cero, previa confirmación SQL.
+- **Impacto:** Funcional
+
+### 2026-12-14 — Históricos para encabezados vacíos en DATA
+- **Archivos:** `backend/app/domain/plc_header_repair.py`, `backend/app/data/repositories/plc_header_history.py`, `frontend/src/presentation/viewmodels/emptyHeaderRepair.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** El asistente ofrece búsqueda en históricos para encabezados vacíos y marcadores PLC, con reparación disponible cuando la estructura y el mapping confirman un nombre.
+- **Impacto:** Funcional
+
+### 2026-12-14 — Reparación de encabezados PLC con históricos
+- **Archivos:** `backend/app/domain/plc_header_repair.py`, `backend/app/data/repositories/plc_header_history.py`, `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/presentation/components/PlcHeaderRepair.tsx`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** El Fix Error Wizard cruza variantes de Error 12 con históricos de la estación, muestra las fechas y el nombre encontrado, y prepara la reparación de DATA para confirmación SQL.
+- **Impacto:** Funcional
+
+### 2026-12-14 — Sites con servidores SQL distintos
+- **Archivos:** `backend/app/data/site_store.py`, `backend/app/data/repositories/sql_repositories.py`, `backend/app/presentation/api/v1/endpoints.py`, `backend/app/main.py`, `frontend/src/presentation/components/Header.tsx`, `frontend/src/App.tsx`, `deploy/portainer-stack.yml`, `backend/tests/test_site_store.py`
+- **Cambio:** `NHC_SITES_JSON` precarga los sites con sus credenciales. El Header suma un selector de site que cambia de servidor antes de elegir la base. El backend conserva las credenciales y prueba la conexión antes de cambiar.
+- **Impacto:** Funcional
+
+### 2026-12-14 — Interfaz responsiva en todas las pantallas
+- **Archivos:** `frontend/src/presentation/components/Header.tsx`, `frontend/src/presentation/styles/index.css`, `frontend/src/presentation/views/DashboardView.tsx`, `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/views/TraceInputAnalizer.tsx`, `frontend/src/presentation/views/WorkflowView.tsx`, `frontend/src/presentation/views/AreaFlowView.tsx`, `frontend/src/presentation/views/SettingsView.tsx`, `frontend/src/presentation/components/KpiCard.tsx`, `frontend/src/presentation/components/ManageHierarchyModal.tsx`
+- **Cambio:** El Header usa iconos con menú desplazable bajo 1536 px y conserva el selector de base desde tablet. Los modales se centran y se desplazan si exceden la pantalla. Tablas, KPI, paneles laterales y rejillas se adaptan al ancho sin desbordar ni encimarse. El Fix Error Wizard, su ventana de progreso, Process Monitor y el detalle del Monitor limitan su altura a la pantalla y desplazan el cuerpo por dentro.
+- **Impacto:** Visual
+
+### 2026-12-13 — Limpieza preventiva de tokens vacíos
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/components/QueuedEmptyTokenRepair.tsx`, `backend/app/data/repositories/queued_empty_tokens.py`
+- **Cambio:** El paso 3 del Fix Error Wizard analiza el buffer con código 0 y permite revisar y aplicar la limpieza de tokens vacíos al final de DATA.
+- **Impacto:** Funcional
+
+### 2026-12-11 — Habilitar y deshabilitar desde la lista de Record Pull
+- **Archivos:** `frontend/src/presentation/components/IndividualRecordPullWizardModal.tsx`, `frontend/src/presentation/components/IndividualRecordPullJobEditModal.tsx`, `frontend/src/presentation/viewmodels/useIndividualRecordPullSetup.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** Agrega Enable job y Disable job por fuente y actualiza el estado confirmado en la lista. Cambia el icono de edición a una base de datos.
+- **Impacto:** Visual y funcional
+
+### 2026-12-11 — Actualización automática del dashboard individual de Record Pull
+- **Archivos:** `frontend/src/presentation/viewmodels/useIndividualRecordPullSetup.ts`, `frontend/src/presentation/viewmodels/useIndividualRecordPullJobEditor.ts`, `frontend/src/presentation/components/IndividualRecordPullJobEditModal.tsx`, `backend/app/data/database.py`
+- **Cambio:** La lista consulta los grupos recién guardados. El editor habilita o deshabilita el job directamente y muestra si aún está terminando una corrida.
+- **Impacto:** Funcional
+
+### 2026-12-11 — Estado de carga al confirmar SQL
+- **Archivos:** `frontend/src/App.tsx`, `frontend/src/presentation/components/SqlConfirmationModal.tsx`
+- **Cambio:** El botón de confirmación muestra el progreso y bloquea envíos repetidos mientras el servidor procesa la transacción.
+- **Impacto:** Visual y funcional
+
+### 2026-12-11 — Alta de grupos individuales compatible con triggers
+- **Archivos:** `backend/app/data/database.py`, `frontend/src/presentation/viewmodels/useIndividualRecordPullSetup.ts`, `backend/tests/test_individual_record_pull_job.py`
+- **Cambio:** El alta usa OUTPUT INTO y deja sin paso de carga el job automático que necesita el trigger. El job individual conserva el nombre y horario elegidos.
+- **Impacto:** Funcional
+
+### 2026-12-11 — Nombre de grupo individual con área y estación
+- **Archivos:** `backend/app/data/database.py`, `frontend/src/domain/recordPull.ts`, `frontend/src/presentation/viewmodels/useIndividualRecordPullSetup.ts`, `frontend/src/presentation/components/IndividualRecordPullWizardModal.tsx`
+- **Cambio:** Los grupos individuales se muestran y se guardan como área y Station ID. Los grupos creados con el formato anterior se siguen reconociendo.
+- **Impacto:** Visual y funcional
+
+### 2026-12-11 — Nombre de jobs individuales basado en el área
+- **Archivos:** `frontend/src/presentation/components/IndividualRecordPullWizardModal.tsx`, `frontend/src/presentation/viewmodels/useIndividualRecordPullSetup.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `backend/app/data/database.py`
+- **Cambio:** Job setup sugiere el área de la celda y genera el nombre del job con el área y el Station ID. Los filtros se configuran en Fuente y el tamaño del lote en Horario.
+- **Impacto:** Visual y funcional
+
+### 2026-12-11 — Configuración guiada de jobs individuales
+- **Archivos:** `frontend/src/presentation/components/IndividualRecordPullWizardModal.tsx`, `frontend/src/presentation/viewmodels/useIndividualRecordPullSetup.ts`, `backend/app/data/database.py`, `backend/app/presentation/schemas/hierarchy_schemas.py`
+- **Cambio:** El asistente separa fuente, parámetros, horario y revisión. Permite nombrar el job y ver la tasa configurada antes de confirmar el SQL.
+- **Impacto:** Visual y funcional
+
+### 2026-12-11 — Jobs de Record Pull por fuente
+- **Archivos:** `frontend/src/presentation/components/IndividualRecordPullWizardModal.tsx`, `frontend/src/presentation/viewmodels/useIndividualRecordPullSetup.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `backend/app/data/database.py`, `backend/app/presentation/api/v1/endpoints.py`
+- **Cambio:** El asistente crea un grupo individual por estación y fuente, conserva o migra la asignación global y muestra el estado de SQL Agent por job.
+- **Impacto:** Funcional
+
+### 2026-12-10 — Desglose de errores permanente en Process Monitor
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/viewmodels/drainActivity.ts`, `backend/tests/test_drain_recovery.py`, `backend/tests/test_process_reconnect.py`, `frontend/tests/drainActivity.test.ts`
+- **Cambio:** Cada lote guarda el total y los códigos juntos. El Monitor consulta también los drenados pausados y muestra los códigos con Fix now o el estado sin errores.
+- **Impacto:** Funcional
+
+### 2026-12-10 — Pausa automática por error 12
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `backend/tests/test_drain_recovery.py`, `backend/tests/test_process_reconnect.py`
+- **Cambio:** Pausa el drenado si el alcance supera 5,000 registros con error 12, al inicio o al cerrar un lote. Process Monitor muestra el motivo y el conteo.
+- **Impacto:** Funcional
+
+### 2026-12-10 — Lectura comprimida de variantes en Fix Error Wizard
+- **Archivos:** `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/presentation/viewmodels/wizardErrorProgress.ts`, `backend/tests/test_variant_classification.py`
+- **Cambio:** Lee bloques de 2,000 registros en el análisis secuencial, comprime el traslado desde SQL Server compatible y publica progreso por bloque. La pantalla identifica la primera lectura de SQL Server.
+- **Impacto:** Funcional
+
+### 2026-12-10 — Ritmo visible durante la actualización del backend
+- **Archivos:** `frontend/src/presentation/viewmodels/drainActivity.ts`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/tests/drainActivity.test.ts`
+- **Cambio:** Si el backend activo aún no envía la tasa por lote, Process Monitor la estima con avances recientes del contador y vuelve a medir después de un corte de conexión.
+- **Impacto:** Funcional
+
+### 2026-12-10 — Ritmo reciente en Process Monitor
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/domain/entities/index.ts`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/components/ProcessMonitor.tsx`, `backend/tests/test_process_reconnect.py`
+- **Cambio:** Calcula registros/min y ETA con hasta cinco lotes completados. Reinicia la muestra al perder la conexión y al reanudar el drenado.
+- **Impacto:** Funcional
+
+### 2026-12-10 — Aislamiento de variantes intercaladas en Fix Error Wizard
+- **Archivos:** `backend/app/presentation/api/v1/trace_audit_router.py`, `backend/tests/test_variant_classification.py`
+- **Cambio:** Si los rangos de ID exceden el límite, aísla la variante por estación, rango de ID y mensaje exacto cuando ese mensaje identifica una sola estructura.
+- **Impacto:** Funcional
+
+### 2026-12-09 — Cambio de fuente en Edit Individual Record Pull
+- **Archivos:** `frontend/src/presentation/components/IndividualRecordPullJobEditModal.tsx`, `frontend/src/presentation/viewmodels/useIndividualRecordPullJobEditor.ts`, `backend/app/data/database.py`, `backend/app/presentation/api/v1/endpoints.py`
+- **Cambio:** Permite cambiar a una fuente registrada y elegir si se reinicia `LastRecID` al guardar. Valida que el job esté libre antes de modificar el grupo.
+- **Impacto:** Funcional
+
+### 2026-12-09 — Fuente visible en Edit Individual Record Pull
+- **Archivos:** `frontend/src/presentation/components/IndividualRecordPullJobEditModal.tsx`, `frontend/src/presentation/viewmodels/useIndividualRecordPullJobEditor.ts`, `frontend/src/domain/usecases/index.ts`
+- **Cambio:** Al abrir el modal se consulta el grupo actual y se muestra su fuente con base, esquema, tabla e identificador.
+- **Impacto:** Visual
+
+### 2026-12-09 — Análisis del Fix Error Wizard por código de error
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/useWizardErrorAnalysis.ts`, `frontend/src/presentation/viewmodels/wizardErrorProgress.ts`, `frontend/src/data/datasources/api.ts`
+- **Cambio:** El resumen lista todos los errores. Solo se clasifica el código seleccionado y su ventana muestra el porcentaje y los registros o grupos pendientes.
+- **Impacto:** Funcional
+
+### 2026-12-09 — Progreso por error y actualización al volver en Fix Error Wizard
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/useWizardErrorAnalysis.ts`, `frontend/src/presentation/viewmodels/wizardErrorProgress.ts`, `frontend/src/data/datasources/api.ts`
+- **Cambio:** El Wizard muestra el porcentaje general y, por grupo, la etapa, los registros revisados y el porcentaje de lectura. Al volver después de ejecutar una corrección se consulta el buffer y se vuelve a clasificar el alcance actualizado.
+- **Impacto:** Funcional
+
+### 2026-12-09 — Resumen SQL y análisis reanudable del Fix Error Wizard
+- **Archivos:** `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/useWizardErrorAnalysis.ts`
+- **Cambio:** Muestra los conteos de SQL por código, estación y mensaje antes de la clasificación. El backend continúa en segundo plano y permite reconectar al mismo análisis.
+- **Impacto:** Funcional
+
+### 2026-12-09 — Mapping y genealogía históricos de GM 1005 y 1015
+- **Archivos:** `backend/sql/nextrace_gm_op1005_1015_historical_repair.sql`
+- **Cambio:** El parser distingue por mayúsculas los dos encabezados Part to Part de la OP 1005 antes de tratar duplicados y resuelve la genealogía de ambas operaciones dentro de su propio alcance.
+- **Impacto:** Funcional
+
+### 2026-12-08 — Reparación de variantes con IDs ajenos dispersos
+- **Archivos:** `backend/app/presentation/api/v1/trace_audit_router.py`
+- **Cambio:** Fix Error Wizard delimita la variante principal con una lista acotada de IDs excluidos cuando las variantes de la misma estación se solapan y los IDs ajenos forman demasiados rangos.
+- **Impacto:** Funcional
+
+### 2026-12-08 — Edición desde Quick Register de componentes
+- **Archivos:** `frontend/src/presentation/components/QuickCreateModal.tsx`, `frontend/src/presentation/components/AssemblyGenealogyTree.tsx`, `frontend/src/App.tsx`
+- **Cambio:** Cada fila de Assembly Definition Components abre el formulario de edición con sus valores actuales. La confirmación SQL queda sobre Quick Register y, al guardar, se vuelve a la tabla actualizada.
+- **Impacto:** Funcional
+
+### 2026-12-08 — Confirmación del INSERT de mapping en Fix Error Wizard
+- **Archivos:** `frontend/src/App.tsx`, `frontend/src/presentation/views/TraceAuditView.tsx`, `backend/app/presentation/api/v1/trace_audit_router.py`
+- **Cambio:** El asistente filtra catálogos de `Assembly` y `TYPE` según `MainSerial` y muestra el resultado real del SQL al confirmar.
+- **Impacto:** Funcional
+
+### 2026-12-08 — Reparación de variantes por estación en Trace Audit
+- **Archivos:** `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** El asistente separa variantes históricas por `StationID`, resuelve el grupo desde el registro de muestra y permite revisar el mapping antes de encolar el reproceso.
+- **Impacto:** Funcional
+
+### 2026-12-08 — Cancelación del lote activo desde Process Monitor
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/data/datasources/api.ts`, `frontend/src/presentation/viewmodels/useDrainManager.ts`
+- **Cambio:** Stop libera conexiones de progreso, guarda la orden e interrumpe el lote activo mediante ODBC. El drenado revierte transacciones abiertas y actualiza el avance confirmado.
+- **Impacto:** Funcional
+
+### 2026-12-08 — Índice StationOP+Timestamp para stats en vivo de drain
+- **Archivos:** `backend/sql/nextrace_buffer_stationop_timestamp_index.sql`, `backend/scripts/apply_buffer_stationop_timestamp_index.py`
+- **Cambio:** Recomendación de SolarWinds DPA (Table Tuning Advisor), SQL 4202092052, warning "Predicate - partial index". Se creó `IX_TA_BUF_StationOP_Timestamp_ProcError` (StationOP, Timestamp) INCLUDE (PROCESSING_ERROR) en `TA_BUFFER_TABLE` de NexTrace_CD6, NexTrace_GM y NexTrace_BMW. El índice previo (`IX_TA_BUF_StationOP_StationID_ProcError`) solo incluye Timestamp, sin poder usarlo como seek key; la query de live stats de drain (`station-live-stats`, progreso de drain) filtra StationOP + rango de Timestamp y caía a filtro residual sobre todas las filas de la estación.
+- **Impacto:** Funcional
+
+### 2026-12-08 — Índice de cobertura para scans de TA_BUFFER_TABLE por StationOP
+- **Archivos:** `backend/sql/nextrace_buffer_stationop_data_index.sql`, `backend/scripts/apply_buffer_stationop_data_index.py`
+- **Cambio:** Recomendación de SolarWinds DPA (Table Tuning Advisor). Se creó `IX_TA_BUF_StationOP_Timestamp_Data` (StationOP) INCLUDE (Timestamp, DATA) en `TA_BUFFER_TABLE` de NexTrace_CD6, NexTrace_GM y NexTrace_BMW. Cubre los scans completos por estación sin filtro de PROCESSING_ERROR (Structure Timeline, mapping agent) que antes caían a Clustered Index Scan.
+- **Impacto:** Funcional
+
+### 2026-12-08 — INSERT parametrizado para las OP validadas de GM
+- **Archivos:** `backend/sql/nextrace_gm_parameterized_insert_op1015.sql`, `backend/scripts/validate_gm_parameterized_insert.py`
+- **Cambio:** Se añadieron las OP 1000, 1005, 1010, 1050 y 1055 a la ruta parametrizada. La comparación local verificó los datos y vínculos de genealogía de 432 registros históricos de las ocho OP con mapeo.
+- **Impacto:** Funcional
+
+### 2026-12-08 — INSERT parametrizado para la OP 1015 de GM
+- **Archivos:** `backend/sql/nextrace_gm_parameterized_insert_op1015.sql`, `backend/scripts/validate_gm_parameterized_insert.py`
+- **Cambio:** Se activó la ruta parametrizada para la OP 1015. La comparación local cubrió 144 registros históricos de las ocho operaciones con mapeo, sus vínculos de genealogía y cinco casos de borde.
+- **Impacto:** Funcional
+
+### 2026-12-08 — Índice de validación de trazabilidad en GM
+- **Archivos:** `CLAUDE.md` (registro operativo)
+- **Cambio:** Se creó `IX__GEN_TRACEABILITY_Traceability_ID` en `NexTrace_GM.dbo._GEN_TRACEABILITY`. El parser usa una búsqueda indexada para comprobar la clave foránea al revertir una inserción.
+- **Impacto:** Funcional
+
+### 2026-12-08 — Fragmentación de índices sin job de parseo
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/data/datasources/api.ts`, `backend/app/presentation/api/v1/trace_audit_router.py`, `backend/app/data/database.py`
+- **Cambio:** Job Monitor muestra la fragmentación aunque falte el job Parse Results o su historial. Verifica la base seleccionada en SQL Server y descarta lecturas anteriores al cambiar de base.
+- **Impacto:** Funcional
+
+### 2026-12-07 — Reanudación de drenados tras una desconexión SQL
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `backend/tests/test_drain_recovery.py`
+- **Cambio:** La verificación de reanudación permite conexiones ociosas del pool y sigue bloqueando sesiones con solicitudes o transacciones activas.
+- **Impacto:** Funcional
+
+### 2026-12-07 — Stop y Force Kill del monitor de drenados
+- **Archivos:** `frontend/src/data/datasources/api.ts`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `backend/app/presentation/api/v1/endpoints.py`
+- **Cambio:** El monitor consulta el avance con peticiones breves y conserva la solicitud de detención. Force Kill verifica la sesión SQL del drenado antes de terminarla.
+- **Impacto:** Funcional
+
+### 2026-12-07 — Compatibilidad y selector indexado desplegados en BMW
+- **Archivos:** `backend/sql/nextrace_bmw_drain_monitor_compat.sql`, `backend/sql/nextrace_indexed_drain_batch.sql`
+- **Cambio:** BMW acepta los parámetros del Monitor y conserva las llamadas posicionales anteriores. El drenado por operación sin fechas usa el índice del buffer. Ambas migraciones se aplicaron entre ejecuciones del job y se verificaron con `@TOP = 0`.
+- **Impacto:** Funcional
+
+### 2026-12-07 — Selector indexado desplegado en CD6 y GM
+- **Archivos:** `backend/sql/nextrace_indexed_drain_batch.sql`
+- **Cambio:** La búsqueda por operación sin fechas usa el índice del buffer en CD6 y GM. Se aplicó primero en CD6 y luego en GM tras la pausa por lote. Ambas versiones se verificaron con `@TOP = 0`.
+- **Impacto:** Funcional
+
+### 2026-12-06 — Genealogía histórica de la OP 1915 en CD6
+- **Archivos:** `backend/sql/nextrace_cd6_op1915_genealogy.sql`, `backend/sql/nextrace_cd6_gen_traceability_index.sql`
+- **Cambio:** El parser conserva el valor de Housing Barcode y reutiliza el vínculo activo LDSCH–MOTSN cuando es único y corresponde al serial registrado. El índice de Traceability_ID acelera la validación de la llave foránea en la limpieza.
+- **Impacto:** Funcional
+
+### 2026-12-06 — Reanudación de drenados al cerrar el stream
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `backend/tests/test_process_reconnect.py`
+- **Cambio:** La respuesta espera el cierre del lote antes de anunciar la pausa. Desconectar el stream conserva la tarea de cierre. Al reanudar en el mismo backend, distingue las conexiones inactivas del pool de las sesiones con consultas o transacciones.
+- **Impacto:** Funcional
+
+### 2026-12-05 — Pausa y reanudación en Process Monitor
+- **Archivos:** `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/viewmodels/useTaskTray.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `backend/app/presentation/api/v1/endpoints.py`, `backend/app/presentation/api/v1/trace_audit_router.py`
+- **Cambio:** Agrega «Pause» y «Resume» a drenados, clasificación, análisis y Structure Timeline. El drenado guarda su avance al terminar el lote. Los análisis retoman el mismo proceso entre consultas o lotes.
+- **Impacto:** Funcional / Visual
+
+### 2026-12-05 — Clasificación por sesión en Fix Error Wizard
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/useWizardSessions.ts`, `frontend/src/App.tsx`
+- **Cambio:** Conserva las variantes por base y operación al reparar, volver a la lista o reabrir un grupo. «Done» vuelve a la lista de errores y «Fix now» recupera la sesión abierta de la OP. Al cerrar el Wizard termina la sesión de clasificación.
+- **Impacto:** Funcional
+
+### 2026-12-05 — Reproceso sin mediciones para OP 1920
+- **Archivos:** `backend/app/core/empty_measurement_repair.py`, `backend/app/core/variant_parse_worker.py`, `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** El Fix Error Wizard separa las cuatro variantes aprobadas del grupo 151 con valor vacío. Valida el alcance y pide confirmación SQL para limpiar `DATA`, ajustar `Counter` y encolar el reproceso.
+- **Impacto:** Funcional / Visual
+
+### 2026-12-04 — Guía visual interactiva de NexTrace
+- **Archivos:** `NHC_DESIGN_SYSTEM.html`
+- **Cambio:** Documenta la interfaz vigente con medidas, variantes de tema, ejemplos interactivos y tokens CSS para replicarla en otra app.
+- **Impacto:** Visual
+
+### 2026-12-04 — Fix: build de `backend/Dockerfile` roto (`apt-key` removido en Debian trixie)
+- **Archivos:** `backend/Dockerfile`, `deploy/export-package.ps1`
+- **Cambio:** `python:3.11-slim` ahora resuelve a Debian 13 (trixie), que eliminó el binario `apt-key` — el paso que importaba la key de Microsoft para el repo de `msodbcsql17` fallaba con `apt-key: not found` (exit 127). Reemplazado por el método moderno: `gpg --dearmor` a un keyring en `/usr/share/keyrings/` + `signed-by=` en el `.list` del repo (vía `sed`), compatible con cualquier versión de Debian. De paso, `export-package.ps1` ahora revisa `$LASTEXITCODE` tras `docker compose build` y `docker save` y aborta si alguno falla — antes seguía de largo y generaba un zip de deploy "exitoso" con la imagen del backend rota adentro.
+- **Impacto:** Funcional
+
+### 2026-12-04 — Fix: volumen Docker tapaba el código en redeploys
+- **Archivos:** `backend/app/core/config.py`, `backend/app/data/database.py`, `backend/app/data/repositories/sql_repositories.py`, `backend/app/presentation/api/v1/endpoints.py`, `backend/app/presentation/api/v1/users_router.py`, `backend/app/presentation/api/v1/trace_audit_router.py`, `backend/app/usecases/index_health_usecases.py`, `backend/app/usecases/mapping_agent_usecases.py`, `backend/.dockerignore`, `docker-compose.yml`, `deploy/docker-compose.client.yml`, `deploy/.env.example`
+- **Cambio:** `docker-compose.yml` montaba un volumen nombrado sobre TODO `/app` (código + cache JSON juntos) — un rebuild de imagen con código nuevo seguía sirviendo el código viejo persistido en el volumen. Nuevo `DATA_DIR` (`backend/app/core/config.py`, env `NHC_DATA_DIR`, default = carpeta `backend/` si no está seteada → sin cambio de comportamiento local) centraliza dónde viven `db_config.json`, `db_relations.json`, `users.json`, `mapping_scan_targets.json`, `drain_state.db` y todos los `*_cache_*.json` dinámicos (antes relativos al cwd del proceso). El volumen ahora monta solo `/app/data` (`NHC_DATA_DIR=/app/data` en ambos compose), dejando el código servido por la imagen. `.dockerignore` ampliado para no hornear datos locales (`*.db`, `db_relations.json`, `users.json`, etc.) dentro de la imagen.
+- **Impacto:** Funcional / Arquitectónico
+
+### 2026-12-04 — Avance de clasificación en Fix Error Wizard
+- **Archivos:** `backend/app/core/variant_parse_worker.py`, `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** El 100% confirma el resultado completo. El análisis abre con la variante clasificada y el conteo de validación continúa en segundo plano con tiempo límite y reintento.
+- **Impacto:** Funcional / Visual
+
+### 2026-12-04 — Retry en procesos fallidos
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/data/datasources/api.ts`, `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/presentation/viewmodels/useDrainManager.ts`
+- **Cambio:** Botón «Retry» junto al error de cada proceso. Los drenados fallidos o detenidos con pendientes conservan su alcance y avance al reintentar.
+- **Impacto:** Funcional / Visual
+
+### 2026-12-04 — Reconexión en Process Monitor
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/data/datasources/api.ts`, `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** Dos reintentos ante cortes de conexión y botón manual para drenado, clasificación y análisis. El drenado recupera su alcance y comprueba los pendientes antes de continuar.
+- **Impacto:** Funcional / Visual
+
+### 2026-12-04 — Actualización del parser de NexTrace_GM
+- **Archivos:** `backend/sql/nextrace_gm_parser_upgrade.sql`
+- **Cambio:** Parametriza el INSERT a `_TRACEABILITY` para las OP 1100 y 1105. Actualiza `NexTrace_summary` por lote con índice único por estación y omite la referencia cruzada de GUID nulo.
+- **Impacto:** Funcional / Arquitectónico
+
+### 2026-12-03 — Avance de transferencia en Mapping Audit
+- **Archivos:** `backend/app/data/database.py`, `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/domain/recordPull.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** La columna «Transfer progress» sustituye a «Oldest». Calcula el avance por estación y grupo con el total elegible y los pendientes de la fuente. Muestra 100% con cero pendientes.
+- **Impacto:** Funcional / Visual
+
+### 2026-12-03 — Pendientes de Record Pull en Mapping Audit
+- **Archivos:** `backend/app/data/database.py`, `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/useRecordPullPendingByStation.ts`, `frontend/src/domain/usecases/index.ts`
+- **Cambio:** Columna «Pending in source» junto a «No errors». Captura el conteo del grupo al crear su job de Record Pull, guarda la lectura en el navegador y actualiza los conteos solo con el botón manual.
+- **Impacto:** Funcional / Visual
+
+### 2026-12-03 — Edición de Record Pull individual desde Mapping Audit
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/components/IndividualRecordPullJobEditModal.tsx`, `frontend/src/presentation/viewmodels/useIndividualRecordPullJobEditor.ts`, `frontend/src/domain/usecases/index.ts`
+- **Cambio:** El botón azul abre la edición del tamaño del lote y del estado del job de SQL Agent para la estación seleccionada.
+- **Impacto:** Funcional / Visual
+
+### 2026-12-03 — Structure Timeline conserva el escaneo al regresar del mapeo
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/useStructureSegments.ts`, `frontend/src/presentation/components/DrainChoiceModal.tsx`, `frontend/src/data/datasources/api.ts`
+- **Cambio:** Mantiene montado el timeline durante el Fix Error Wizard y actualiza las columnas mapeadas al volver, usando los segmentos en memoria.
+- **Impacto:** Funcional
+
+### 2026-12-03 — Avance real de drenados fallidos
+- **Archivos:** `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/components/ProcessMonitor.tsx`
+- **Cambio:** El monitor conserva el último avance confirmado de un drenado fallido y muestra su estado como `Failed`.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-03 — Confirmación del drenado y notificaciones centradas
+- **Archivos:** `frontend/src/App.tsx`, `frontend/src/presentation/components/DrainChoiceModal.tsx`, `frontend/src/presentation/components/RunParseModal.tsx`, `frontend/src/presentation/components/Toast.tsx`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/viewmodels/useAppViewModel.ts`
+- **Cambio:** Bloquea la confirmación repetida del drenado y avisa al recibir su estado inicial del servidor. Las notificaciones flotantes se muestran al centro con icono, título y detalle, en rojo, verde o cian según el estado.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-03 — Drenado por estación y por fechas en NexTrace_GM
+- **Archivos:** `backend/sql/nextrace_gm_parse_results_date_range.sql`
+- **Cambio:** Aplica a NexTrace_GM los parámetros `@ReturnDetails`, `@DateFrom` y `@DateTo` del drenado. Las fechas nulas seleccionan la estación completa. Un rango incluye el inicio y excluye el fin.
+- **Impacto:** Funcional
+
+### 2026-12-03 — Indicador de Record Pull individual en Mapping Audit
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/components/IndividualRecordPullWizardModal.tsx`, `frontend/src/presentation/viewmodels/useIndividualRecordPullJobs.ts`, `frontend/src/domain/recordPull.ts`, `frontend/src/domain/usecases/index.ts`, `frontend/src/domain/repositories/index.ts`, `frontend/src/data/repositories/index.ts`, `frontend/src/di.ts`
+- **Cambio:** Resalta el icono cuando la estación tiene un grupo individual en la base activa con un job de SQL Agent. Actualiza el estado al crear el job.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-03 — Confirmación de headers vacíos en Fix Error Wizard
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/emptyHeaderRepair.ts`
+- **Cambio:** Conserva el filtro de una variante única y limita la reparación al ID analizado cuando la variante carece de filtro. La vista previa usa la misma estructura que la reparación e indica por qué se bloquea la confirmación.
+- **Impacto:** Funcional
+
+### 2026-12-03 — Subtítulo del saludo en Monitor
+- **Archivos:** `frontend/src/presentation/views/DashboardView.tsx`
+- **Cambio:** Amplía el saludo y muestra debajo el día, la fecha local y Ciudad Juárez, México.
+- **Impacto:** Visual
+
+### 2026-12-03 — Indicador de drenado activo en Mapping Audit
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/drainActivity.ts`, `frontend/src/App.tsx`, `frontend/tests/drainActivity.test.ts`
+- **Cambio:** Las filas de Mapping Audit muestran un rayo dorado con pulso junto al StationID cuando esa OP tiene drenados corriendo en la base activa (con contador si hay varios y tooltip con los registros restantes). No cuenta los encolados ni los de otra base.
+- **Impacto:** Visual
+
+### 2026-12-03 — Alcance y paralelismo del drenado
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/presentation/components/DrainChoiceModal.tsx`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/viewmodels/drainPlan.ts`, `frontend/src/presentation/viewmodels/useStructureSegments.ts`, `frontend/src/presentation/viewmodels/structureTimelineRange.ts`, `frontend/src/presentation/viewmodels/useWizardSessions.ts`, `frontend/src/presentation/components/StructureSegmentCard.tsx`, `backend/app/presentation/api/v1/trace_audit_router.py`, `backend/tests/test_drain_parallel.py`, `frontend/tests/drainPlan.test.ts`, `frontend/tests/structureTimelineRange.test.ts`
+- **Cambio:** El modal de drenado permite elegir estación completa, rango de timestamp o segmentos por cambio de estructura (como Data Structure Timeline), y lanzarlos uno tras otro o en paralelo (máx. 4 rangos por envío). El backend bloquea solo arranques inmediatos de la misma OP y base con rangos que se traslapan; una corrida encolada espera a que termine cualquier otra de esa OP y base. Sin cambios al SP. Con "By structure change" el modal muestra las mismas tarjetas del Data Structure Timeline (componente compartido `StructureSegmentCard`) con "Map these columns", "Parse this range" y multi-selección; el mapeo abre el Fix Error Wizard desde `App` (el modal se oculta) y al cerrarlo las tarjetas se actualizan con `GET /trace-audit/mapped-headers/{op}` sin reescanear el buffer. Al iniciar ("Start now", "Add to queue" o "Parse this range") la ventana sigue abierta hasta que el usuario la cierre: limpia la selección y marca las tarjetas con "Draining"/"Queued" (no se pueden volver a elegir). Pendiente: medir rec/min y errores con 2 rangos en paralelo en una OP real.
+- **Impacto:** Funcional / Visual
+
+### 2026-12-03 — Uso de CPU en Monitor
+- **Archivos:** `frontend/src/presentation/views/DashboardView.tsx`, `frontend/src/presentation/views/ServerHealthView.tsx`, `frontend/src/presentation/components/KpiCard.tsx`, `frontend/src/presentation/components/ServerCpuKpi.tsx`, `frontend/src/presentation/components/CpuChart.tsx`
+- **Cambio:** Reemplaza la tarjeta X-Trace Up to Date por el porcentaje de CPU del servidor y una gráfica compacta con el historial de Rendimiento.
+- **Impacto:** Funcional
+
+### 2026-12-03 — Monitor con selección de procesos
+- **Archivos:** `frontend/src/presentation/components/ProcessMonitor.tsx`
+- **Cambio:** Muestra una lista de procesos y un panel de detalle amplio para el proceso seleccionado, incluso si solo hay uno.
+- **Impacto:** Visual
+
+### 2026-12-03 — Recuperación de drenados interrumpidos
+- **Archivos:** `backend/app/data/drain_state_store.py`, `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/data/datasources/api.ts`, `frontend/src/domain/entities/index.ts`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/App.tsx`, `backend/tests/test_drain_recovery.py`, `backend/tests/test_process_reconnect.py`
+- **Cambio:** Guarda el avance localmente y permite reanudar drenados interrumpidos tras verificar que la sesión SQL anterior terminó.
+- **Impacto:** Funcional
+
+### 2026-12-03 — Inicio estable durante drenados
+- **Archivos:** `start_services.bat`
+- **Cambio:** Desactiva la recarga automática del backend para evitar reinicios al modificar código durante drenados.
+- **Impacto:** Funcional
+
+### 2026-12-03 — Clasificación precisa de errores
+- **Archivos:** `backend/app/core/variant_parse_worker.py`, `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/domain/entities/index.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `backend/tests/test_variant_classification.py`
+- **Cambio:** Agrupa por estructura completa, distingue mapping vacío y reclasifica DATA actualizado; bloquea variantes sin filtro seguro.
+- **Impacto:** Funcional
+
+### 2026-12-03 — Indicador de ensamble durante el mapeo
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** Mantiene visible el indicador de estaciones de ensamble en Analyze y Fix, incluso al desplazar el mapeo.
+- **Impacto:** Visual
+
+### 2026-12-03 — Reparación de headers vacíos en Fix Error Wizard
+- **Archivos:** `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/data/datasources/api.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/emptyHeaderRepair.ts`, `frontend/tests/emptyHeaderRepair.test.ts`
+- **Cambio:** Recupera muestras en la base seleccionada y permite reparar headers vacíos por posición conservando valores y validando la estructura.
+- **Impacto:** Funcional
+
+### 2026-12-02 — Rangos precisos en Data Structure Timeline
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/presentation/viewmodels/structureTimelineRange.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/domain/entities/index.ts`, `backend/tests/test_drain_range.py`, `frontend/tests/structureTimelineRange.test.ts`
+- **Cambio:** Permite drenar estructuras por intervalos de milisegundos y limita los indicadores al intervalo seleccionado.
+- **Impacto:** Funcional
+
+### 2026-12-02 — Indicador de ensamble en Fix Error Wizard
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/viewmodels/useAssemblyStations.ts`
+- **Cambio:** Muestra en Analyze las estaciones cuyo grupo está configurado como operación de ensamble.
+- **Impacto:** Visual
+
+### 2026-12-02 — Monitor de procesos compacto
+- **Archivos:** `frontend/src/App.tsx`, `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/presentation/components/TaskTray.tsx`, `frontend/src/presentation/components/DrainProgressModal.tsx`, `frontend/src/presentation/viewmodels/useDrainManager.ts`
+- **Cambio:** Centraliza los procesos y controles en tarjetas individuales sobre fondo oscuro, con indicadores de trazabilidad y errores diferenciados por color.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-02 — Cola de drenados
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `frontend/src/App.tsx`, `frontend/src/data/datasources/api.ts`, `frontend/src/domain/entities/index.ts`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/viewmodels/useTaskTray.ts`, `frontend/src/presentation/components/DrainChoiceModal.tsx`, `frontend/src/presentation/components/DrainProgressModal.tsx`, `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/presentation/components/RunParseModal.tsx`, `frontend/src/presentation/components/TaskTray.tsx`, `backend/tests/test_process_reconnect.py`
+- **Cambio:** Permite encolar drenados, iniciarlos cuando se libera capacidad y cancelarlos desde el monitor.
+- **Impacto:** Funcional
+
+### 2026-12-02 — Reconexión de procesos en curso
+- **Archivos:** `backend/app/presentation/api/v1/endpoints.py`, `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/data/datasources/api.ts`, `frontend/src/presentation/viewmodels/useDrainManager.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/components/DrainProgressModal.tsx`, `frontend/src/domain/entities/index.ts`, `backend/tests/test_process_reconnect.py`
+- **Cambio:** Reintenta fallas de conexión dos veces y recupera drenados, clasificación y análisis mediante identificadores de ejecución.
+- **Impacto:** Funcional
+
+### 2026-12-02 — Monitor de procesos en paralelo
+- **Archivos:** `frontend/src/App.tsx`, `frontend/src/presentation/components/ProcessMonitor.tsx`
+- **Cambio:** Reúne procesos de drenado, clasificación y análisis en una ventana con progreso e indicadores en vivo.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-02 — Segmentación de estructuras por cambios de columnas
+- **Archivos:** `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/domain/entities/index.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `backend/tests/test_structure_timeline.py`
+- **Cambio:** Detecta cambios consecutivos de cabeceras y limita el parseo cuando los segmentos comparten fecha.
+- **Impacto:** Funcional
+
 ### 2026-12-02 — Animación de dirección al abrir Login
 - **Archivos:** `frontend/src/presentation/views/IntroLoginView.tsx`, `frontend/public/eps_sbw_despiece.html`.
 - **Cambio:** Precarga el visor pausado y sincroniza el inicio del despiece con Get Started.
@@ -292,3 +742,8 @@ def get_recurso(use_case: RecursoUseCase = Depends(get_recurso_use_case)):
 - **Archivos:** `backend/app/presentation/api/v1/trace_audit_router.py`, `backend/app/core/variant_parse_worker.py`, `frontend/src/domain/dataStringParser.ts`
 - **Cambio:** `_GLUED_TOKEN_RE`/`GLUED_TOKEN_RE` partía headers reales tipo `Pos_Robot_X P1` (letra+dígito sin espacio, puntos de robot P1-P4) como si fueran header+valor pegados, aunque el DATA ya viniera bien separado por comas — el guard existente solo evitaba probar la regex en posición de VALOR, no verificaba que realmente faltara una coma. Agregado guard de paridad total: una coma faltante siempre vuelve impar el conteo de tokens, así que si ya es par no hay nada que reparar y se omite la regex.
 - **Impacto:** Funcional
+
+### 2026-12-02 — Carga de máquinas mapeadas en Report
+- **Archivos:** `frontend/src/presentation/views/TraceInputAnalizer.tsx`, `frontend/src/presentation/viewmodels/useReportMapping.ts`
+- **Cambio:** Una carga por base de datos. Cada línea muestra su conteo al recibirlo y la tarjeta indica carga o error cuando corresponde.
+- **Impacto:** Visual / Funcional

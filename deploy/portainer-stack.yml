@@ -1,0 +1,34 @@
+services:
+  backend:
+    image: nextrace-backend:latest
+    container_name: nextrace-backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - backend-data:/app/data
+    environment:
+      - PYTHONUNBUFFERED=1
+      - NHC_DATA_DIR=/app/data
+      - AZURE_TENANT_ID=21942f3d-edf7-4805-9a5b-e03d208249c5
+      - AZURE_CLIENT_ID=05225fbb-4ec7-4cd2-8309-09d7a183901e
+      - CORS_ORIGINS=http://mxqrdoc01:3000
+      - 'NHC_SITES_JSON=[{"id":"juarez","name":"Cd. Juarez","host":"HOST_JUAREZ","port":"1433","user":"USUARIO","pass":"PASSWORD","databases":["NexTrace_CD6"]},{"id":"queretaro","name":"Queretaro","host":"HOST_QUERETARO","port":"1433","user":"USUARIO","pass":"PASSWORD","databases":["NexTrace_QRO"]}]'
+      - ANTHROPIC_API_KEY=
+      - FIX_ADVISOR_MODEL=claude-sonnet-4-6
+      - MAPPING_AGENT_MODEL=claude-sonnet-4-6
+      - INDEX_CHECK_INTERVAL_HOURS=6
+      - MAPPING_SCAN_INTERVAL_HOURS=24
+      - MAPPING_SCAN_HOUR=2
+    restart: always
+
+  frontend:
+    image: nextrace-frontend:latest
+    container_name: nextrace-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    restart: always
+
+volumes:
+  backend-data:

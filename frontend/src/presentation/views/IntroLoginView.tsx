@@ -1,38 +1,21 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { ArrowRight, Layers, MapPin, Wrench, Database, Sun, Moon } from 'lucide-react';
+import { ArrowRight, RotateCcw, Sun, Moon } from 'lucide-react';
 import { BrowserAuthError } from '@azure/msal-browser';
 import LoginCard from '../components/LoginCard';
 import { useAuth } from '../context/AuthContext';
 
 const HANDOFF_EASE = [0.22, 1, 0.36, 1] as const;
 const HANDOFF_DURATION = 0.46;
+const ASSEMBLY_DURATION_MS = 1800;
 
-function WorkflowMiniAnim({ animKey }: { animKey: number }) {
-  return (
-    <div key={animKey} className="ewm-card" aria-hidden="true">
-      <div className="ewm-hd"><span className="ewm-dot" />Workflow Builder</div>
-      <div className="ewm-node ewm-n1">
-        <Layers size={13} />
-        <div className="ewm-node-label"><span className="ewm-node-type">Line</span><span>EPS Line 07</span></div>
-      </div>
-      <div className="ewm-conn ewm-cc1" />
-      <div className="ewm-node ewm-n2">
-        <MapPin size={13} />
-        <div className="ewm-node-label"><span className="ewm-node-type">Station</span><span>SD012345678</span></div>
-      </div>
-      <div className="ewm-conn ewm-cc2" />
-      <div className="ewm-node ewm-n3">
-        <Wrench size={13} />
-        <div className="ewm-node-label"><span className="ewm-node-type">Operation</span><span>OP-010</span></div>
-      </div>
-      <div className="ewm-db-row">
-        <Database size={13} />
-        <span className="ewm-db-label">Database</span>
-        <span className="ewm-saved">✓ Saved</span>
-      </div>
-    </div>
-  );
+const POSITIONS = ['Assembled', 'Motor', 'Exploded'] as const;
+
+interface AssemblyStatus {
+  step: number;
+  total: number;
+  name: string;
+  position: typeof POSITIONS[number] | null;
 }
 
 interface Props {
@@ -49,14 +32,14 @@ export default function IntroLoginView({ onLogin }: Props) {
   const handoff = { duration: reducesMotion ? 0 : HANDOFF_DURATION, ease: HANDOFF_EASE };
   const introExit = { duration: reducesMotion ? 0 : 0.24, ease: HANDOFF_EASE };
   const loginReady = loginEntered || reducesMotion;
+  const assembling = !isIntro && !loginReady;
+  const reveal = assembling
+    ? { delay: ASSEMBLY_DURATION_MS * 0.68 / 1000, duration: ASSEMBLY_DURATION_MS * 0.32 / 1000, ease: HANDOFF_EASE }
+    : handoff;
+  const panelReveal = { initial: false, animate: { opacity: isIntro ? 0 : 1 }, transition: reveal } as const;
   const loginDockRef = useRef<HTMLDivElement>(null);
   const steeringFrameRef = useRef<HTMLIFrameElement>(null);
-  const steeringRequestedRef = useRef(false);
-  const themeRef = useRef(isLight);
-
-  useEffect(() => {
-    themeRef.current = isLight;
-  }, [isLight]);
+  const steeringStartRef = useRef<number | null>(null);
 
   // Apply dark class only while on this screen; remove it on unmount (main app is always light)
   useEffect(() => {
@@ -367,10 +350,7 @@ export default function IntroLoginView({ onLogin }: Props) {
         ctx.save();
         ctx.translate(p.x + shakeX, p.y + shakeY);
         
-        const isDark = !themeRef.current;
-        const particleColor = isDark
-          ? (p.rand < 0.90 ? '#C084FC' : '#38BDF8') // Exactly 90% purple, 10% sky blue
-          : (p.rand < 0.72 ? '#0F172A' : p.rand < 0.92 ? '#0EA5E9' : '#F97316');
+        const particleColor = p.rand < 0.90 ? '#C084FC' : '#38BDF8';
 
         // Depth opacity: particles at the back are translucent (fog effect), front are bright
         const zOpacity = 0.2 + 0.8 * (1 - (zRot + 1) / 2);
@@ -399,6 +379,18 @@ export default function IntroLoginView({ onLogin }: Props) {
 
   // ── assembly animation (3D viewer remount key) ──
   const [animKey, setAnimKey] = useState(0);
+  const [assembly, setAssembly] = useState<AssemblyStatus>({
+    step: 0, total: 50, name: 'Complete assembly', position: 'Assembled',
+  });
+
+  useEffect(() => {
+    const onStatus = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin || event.source !== steeringFrameRef.current?.contentWindow) return;
+      if (event.data?.type === 'nextrace:steering-status') setAssembly(event.data.status);
+    };
+    window.addEventListener('message', onStatus);
+    return () => window.removeEventListener('message', onStatus);
+  }, []);
 
   const replay = () => {
     setMsg('');
@@ -436,14 +428,42 @@ export default function IntroLoginView({ onLogin }: Props) {
   ].filter(Boolean).join(' ');
 
   const startSteering = () => {
-    steeringFrameRef.current?.contentWindow?.postMessage('nextrace:play-steering', window.location.origin);
+    const startedAt = steeringStartRef.current;
+    if (startedAt === null) return;
+    const message = animKey === 0 && !reducesMotion
+      ? { type: 'nextrace:assemble-steering', startedAt, duration: ASSEMBLY_DURATION_MS }
+      : 'nextrace:play-steering';
+    steeringFrameRef.current?.contentWindow?.postMessage(message, window.location.origin);
   };
 
   const handleStart = () => {
-    steeringRequestedRef.current = true;
+    if (steeringStartRef.current !== null) return;
+    steeringStartRef.current = performance.timeOrigin + performance.now();
     setPhase('login');
     startSteering();
   };
+
+  useLayoutEffect(() => {
+    const frame = steeringFrameRef.current;
+    if (!assembling || !frame) return;
+
+    // Measure the existing dock so the transition ends at its responsive layout position.
+    const bounds = frame.getBoundingClientRect();
+    const x = (window.innerWidth - bounds.width) / 2 - bounds.left;
+    const y = (window.innerHeight - bounds.height) / 2 - bounds.top;
+    const scale = Math.max(1, Math.min(1.49, 0.85 * window.innerWidth / bounds.width, 1.21 * window.innerHeight / bounds.height));
+    const center = `translate(${x}px, ${y}px) scale(${scale})`;
+    const animation = frame.animate([
+      { transform: center, offset: 0 },
+      { transform: center, offset: 0.55, easing: 'ease-in-out' },
+      { transform: 'translate(0, 0) scale(1)', opacity: 1, offset: 0.89 },
+      { transform: 'none', opacity: 1, offset: 1 },
+    ], { duration: ASSEMBLY_DURATION_MS });
+    // A busy WebGL frame may defer the compositor's default start time.
+    animation.startTime = steeringStartRef.current! - performance.timeOrigin;
+    animation.onfinish = () => setLoginEntered(true);
+    return () => animation.cancel();
+  }, [assembling]);
 
   return (
     <motion.div
@@ -455,7 +475,7 @@ export default function IntroLoginView({ onLogin }: Props) {
       <button
         type="button"
         onClick={() => setIsLight(v => !v)}
-        className="fixed top-8 right-8 z-50 p-3 rounded-full border transition-colors active:scale-95 cursor-pointer shadow-xs"
+        className={`fixed z-50 rounded-full border transition-colors active:scale-95 cursor-pointer shadow-xs ${isIntro ? 'top-8 right-8 p-3' : 'top-5 right-[6%] p-2 md:top-8 md:right-[3.66%] md:p-3'}`}
         style={{
           background: isLight ? '#ffffff' : '#111827',
           borderColor: isLight ? '#e2e8f0' : '#334155',
@@ -482,12 +502,14 @@ export default function IntroLoginView({ onLogin }: Props) {
       {/* ── TITLE — GPU-only animation: only x / y / scale ── */}
       <motion.div
         ref={brandRef}
+        aria-hidden={!isIntro}
+        className="pointer-events-none"
         style={{ position: 'fixed', top: 0, left: 0, zIndex: 10, transformOrigin: 'top left' }}
         animate={{
           x: isIntro ? brandCenter.x : 36,
           y: isIntro ? brandCenter.y : 76,
           scale: isIntro ? 1 : 0.38,
-          opacity: 1,
+          opacity: isIntro ? 1 : 0,
         }}
         initial={reducesMotion ? false : { opacity: 0 }}
         transition={!isIntro
@@ -566,67 +588,114 @@ export default function IntroLoginView({ onLogin }: Props) {
 
       <motion.div
         className={loginClass}
-        inert={isIntro}
-        aria-hidden={isIntro}
+        inert={isIntro || assembling}
+        aria-hidden={isIntro || assembling}
         style={{ position: 'fixed', inset: 0, background: 'transparent', color: isLight ? '#14181f' : '#e6e7e3', zIndex: 5 }}
         initial={false}
         animate={{ opacity: isIntro ? 0 : 1 }}
-        transition={handoff}
+        transition={assembling ? { ...handoff, duration: 0.16 } : handoff}
       >
-        <div className="eps-grid" />
-        <span className="eps-corner tl" /><span className="eps-corner tr" />
-        <span className="eps-corner bl" /><span className="eps-corner br" />
-
-        <div className="eps-stage">
-          <header style={{ visibility: 'hidden', padding: '30px 40px 0' }}>
-            <div className="eps-title">NexTrace Hierarchy Configurator</div>
-            <div className="eps-ref">Ref NHC-2.0<br />Assembly view</div>
-          </header>
-
-          <div className="eps-body">
-            <div className="eps-left">
-              <div className="eps-glow" aria-hidden="true" />
-              <div className="relative z-[1] flex flex-col items-center w-full">
-                <motion.div
-                  ref={loginDockRef}
-                  tabIndex={-1}
-                  inert={!loginReady}
-                  className="eps-dock"
-                  initial={false}
-                  animate={{ y: isIntro && !reducesMotion ? 16 : 0 }}
-                  onAnimationComplete={() => { if (!isIntro) setLoginEntered(true); }}
-                  transition={handoff}
-                >
-                  {!isIntro && !reducesMotion && <WorkflowMiniAnim animKey={animKey} />}
-
-                  <LoginCard
-                    onSignIn={handleMicrosoftSignIn}
-                    isSigningIn={isSigningIn}
-                    error={msg}
-                  />
-                </motion.div>
+        <div className="grid h-full overflow-x-hidden overflow-y-auto md:grid-cols-[39%_61%] md:grid-rows-[minmax(480px,1fr)]">
+          <motion.section
+            className="relative isolate flex flex-col justify-between gap-6 bg-[linear-gradient(145deg,#0c2038_0%,#0b192c_65%,#0f2b46)] px-[9%] py-6 text-white md:px-[10%] md:pt-8"
+            {...panelReveal}
+          >
+            <img
+              src="/engineering-blueprint.svg"
+              alt=""
+              className="pointer-events-none absolute right-0 bottom-0 -z-10 h-[27%] w-full select-none object-contain object-right-bottom md:h-[39%]"
+              style={{ maskImage: 'linear-gradient(transparent 16%, black 58%)' }}
+            />
+            <div className="flex items-center justify-between gap-2 max-md:pr-9">
+              <div>
+                <h1 className="text-[25px] leading-tight font-bold tracking-[-0.055em]">NexTrace</h1>
+                <p className="text-xs text-[#b2c6dc]">Hierarchy Configurator</p>
               </div>
+              <img src="/logo.png" alt="Nexteer Automotive" className="w-[clamp(76px,24vw,108px)] rounded-md bg-white p-1 md:hidden" />
             </div>
+            <motion.div
+              ref={loginDockRef}
+              tabIndex={-1}
+              className="w-full max-w-[440px] outline-none max-md:mx-auto max-md:py-5"
+              initial={false}
+              animate={{ y: isIntro && !reducesMotion ? 16 : 0 }}
+              transition={reveal}
+            >
+              <LoginCard onSignIn={handleMicrosoftSignIn} isSigningIn={isSigningIn} error={msg} />
+            </motion.div>
+            <p className="text-[11px] text-[#afc0d5] max-md:hidden">Manufacturing Platform · v2.0</p>
+          </motion.section>
 
-            {/* Keep the loaded iframe in place so the first animation frame can overlap the login transition. */}
-            <div className="eps-right">
-              <div className="eps-rigwrap eps-rig-frame-wrap">
-                <iframe
-                  key={animKey}
-                  ref={steeringFrameRef}
-                  src="/eps_sbw_despiece.html?autoplay=0"
-                  title="Steer-by-wire steering rack — 3D assembly and disassembly"
-                  className="eps-rig-frame"
-                  onLoad={() => { if (steeringRequestedRef.current) startSteering(); }}
-                />
+          <section
+            className="relative grid min-h-[410px] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto_auto] px-[6%] pb-6 text-[#101b2d] max-md:pt-6 md:grid-rows-[auto_auto_minmax(0,1fr)_auto_auto] dark:text-slate-100"
+            aria-label="Assembly view"
+          >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 opacity-15"
+              style={{
+                backgroundImage: 'linear-gradient(#617d9c 1px, transparent 1px), linear-gradient(90deg, #617d9c 1px, transparent 1px)',
+                backgroundSize: '34px 34px',
+                maskImage: 'radial-gradient(ellipse 70% 64% at center, black, transparent)',
+              }}
+            />
+            <motion.div
+              className="hidden h-[100px] items-center justify-end pr-16 md:flex"
+              {...panelReveal}
+            >
+              <img src="/logo.png" alt="Nexteer Automotive" className="w-[108px] dark:rounded-md dark:bg-white dark:p-1" />
+            </motion.div>
+            <motion.div className="flex items-center justify-between gap-3 md:mt-[3vh]" {...panelReveal}>
+              <div>
+                <div className="font-mono text-[11px] tracking-wider text-slate-600 uppercase dark:text-slate-400">Assembly view</div>
+                <h2 className="text-[clamp(15px,1.7vw,20px)] leading-tight font-semibold tracking-tight">Steer-by-wire steering rack</h2>
               </div>
-            </div>
-          </div>
+              <span className="text-right font-mono text-[11px] tracking-wider text-slate-600 dark:text-slate-400">REF 38356255</span>
+            </motion.div>
 
-          <footer>
-            <span>Assembly sequence</span>
-            <button className="eps-replay" onClick={replay}>Replay</button>
-          </footer>
+            {/* Keep the viewer mounted so its first frame is ready when Get started is pressed. */}
+            <iframe
+              key={animKey}
+              ref={steeringFrameRef}
+              src={animKey === 0 ? '/eps_sbw_despiece.html?autoplay=0&entry=reverse' : '/eps_sbw_despiece.html?autoplay=0'}
+              title="Steer-by-wire steering rack — 3D assembly and disassembly"
+              className="eps-rig-frame relative min-h-0 min-w-0"
+              onLoad={startSteering}
+            />
+
+            <motion.div
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 max-lg:justify-center dark:border-slate-700"
+              {...panelReveal}
+            >
+              <div className="min-w-0 basis-48 grow max-lg:basis-full max-lg:text-center">
+                <div className="font-mono text-[11px] tracking-wider text-sky-700 dark:text-sky-300">
+                  STEP {String(assembly.step).padStart(2, '0')} / {assembly.total}
+                </div>
+                <p className="text-xs font-medium text-slate-600 dark:text-slate-300">{assembly.name}</p>
+              </div>
+              <div role="group" aria-label="Assembly positions" className="flex rounded-full border border-slate-200 bg-slate-100 p-[3px] dark:border-slate-700 dark:bg-slate-800">
+                {POSITIONS.map(position => (
+                  <button
+                    key={position}
+                    type="button"
+                    aria-pressed={assembly.position === position}
+                    onClick={() => steeringFrameRef.current?.contentWindow?.postMessage(
+                      { type: 'nextrace:steering-position', position }, window.location.origin
+                    )}
+                    className="cursor-pointer rounded-full px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200 focus-visible:outline-sky-500 aria-pressed:bg-[#0b192c] aria-pressed:text-white dark:text-slate-300 dark:hover:bg-slate-700 dark:aria-pressed:bg-sky-700"
+                  >
+                    {position}
+                  </button>
+                ))}
+              </div>
+              <button type="button" onClick={replay} title="Replay" aria-label="Replay" className="cursor-pointer rounded-full p-2 text-slate-500 hover:bg-slate-100 focus-visible:outline-sky-500 dark:text-slate-300 dark:hover:bg-slate-800">
+                <RotateCcw size={16} />
+              </button>
+            </motion.div>
+            <motion.p className="mt-6 text-right text-[11px] text-slate-600 max-md:text-center md:mt-[6vh] dark:text-slate-400" {...panelReveal}>
+              For Nexteer employees only. Some modules may require additional approval.
+            </motion.p>
+          </section>
         </div>
       </motion.div>
     </motion.div>

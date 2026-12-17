@@ -1,14 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+type PauseStatus = 'pausing' | 'paused' | 'resuming';
 
 export interface TaskSummary {
   id: string;
   kind: string;
   title: string;
-  status: 'running' | 'done' | 'error' | 'cancelled';
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled' | PauseStatus;
   pct: number;
   detail?: string;
   onStop?: () => void;
+  onRetry?: () => void;
   onDismiss?: () => void;
+  onPause?: () => void;
+  onResume?: () => void;
+  setPaused?: (paused: boolean) => Promise<void>;
+  pauseStatus?: PauseStatus;
+  pauseError?: string;
 }
 
 // Bandeja compartida de procesos en segundo plano (drenados de estación, clasificación
@@ -18,9 +26,35 @@ export interface TaskSummary {
 export function useTaskTray() {
   const [tasks, setTasks] = useState<Record<string, TaskSummary>>({});
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const pauseInFlight = useRef(new Map<string, TaskSummary['setPaused']>());
 
   const upsert = (task: TaskSummary) => {
-    setTasks(t => ({ ...t, [task.id]: task }));
+    setTasks(t => {
+      const previous = t[task.id];
+      const keepPause = task.setPaused && previous?.setPaused === task.setPaused;
+      const next = keepPause ? { ...task, pauseStatus: previous.pauseStatus, pauseError: previous.pauseError } : task;
+      return { ...t, [task.id]: next };
+    });
+  };
+
+  const changePause = async (task: TaskSummary, paused: boolean) => {
+    const control = task.setPaused;
+    if (!control || pauseInFlight.current.get(task.id) === control) return;
+    pauseInFlight.current.set(task.id, control);
+    const update = (pauseStatus?: PauseStatus, pauseError?: string) => setTasks(current => {
+      const latest = current[task.id];
+      if (latest?.setPaused !== control) return current;
+      return { ...current, [task.id]: { ...latest, pauseStatus, pauseError } };
+    });
+    update(paused ? 'pausing' : 'resuming');
+    try {
+      await control(paused);
+      update(paused ? 'paused' : undefined);
+    } catch (error) {
+      update(paused ? undefined : 'paused', error instanceof Error ? error.message : 'Could not change pause state.');
+    } finally {
+      if (pauseInFlight.current.get(task.id) === control) pauseInFlight.current.delete(task.id);
+    }
   };
 
   const remove = (id: string) => {
@@ -42,7 +76,7 @@ export function useTaskTray() {
 
   // Avisa (confirm nativo del navegador) antes de recargar/cerrar si hay algo corriendo,
   // para no perder en silencio drenados o clasificaciones en curso por un refresh accidental.
-  const hasRunning = Object.values<TaskSummary>(tasks).some(t => t.status === 'running');
+  const hasRunning = Object.values<TaskSummary>(tasks).some(t => t.status === 'running' || t.status === 'queued' || t.status === 'pausing');
   useEffect(() => {
     if (!hasRunning) return;
     const handler = (e: BeforeUnloadEvent) => {
@@ -54,7 +88,12 @@ export function useTaskTray() {
   }, [hasRunning]);
 
   return {
-    tasks: Object.values<TaskSummary>(tasks),
+    tasks: Object.values<TaskSummary>(tasks).map(task => !task.setPaused ? task : {
+      ...task,
+      status: task.pauseStatus ?? task.status,
+      onPause: task.pauseStatus === undefined ? () => { void changePause(task, true); } : undefined,
+      onResume: task.pauseStatus === 'paused' ? () => { void changePause(task, false); } : undefined,
+    }),
     expandedId,
     upsert,
     remove,

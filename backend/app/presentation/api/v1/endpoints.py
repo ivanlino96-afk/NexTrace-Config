@@ -1,11 +1,16 @@
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from sqlalchemy import text
+from collections import deque
 from typing import List, Optional
+from contextlib import closing, suppress
+import logging
+from threading import Lock
 
 from ....data.database import get_db_session, db_manager
 from ....data.repositories.server_health_repository import ServerHealthRepository
+from ....data.repositories.process_monitor_repository import ProcessMonitorRepository
 from ....data.repositories.sql_repositories import (
     CellRepositoryImpl,
     AssemblyRepositoryImpl,
@@ -23,6 +28,7 @@ from ....usecases.hierarchy_usecases import (
     OperationsUseCase,
     DbConfigUseCase,
     ServerHealthUseCase,
+    ProcessMonitorUseCase,
     UpdateStationFieldsUseCase,
     GroupComponentsUseCase,
     DashboardKpiUseCase,
@@ -35,7 +41,7 @@ from ...schemas.hierarchy_schemas import (
     AssemblyCreate, AssemblyUpdate, AssemblyResponse,
     GroupCreate, GroupResponse, GroupAssemblyUpdate, GroupAsmFlagUpdate,
     OperationCreate, OperationResponse,
-    DbConfigSchema, DashboardMetricsResponse, ServerHealthResponse,
+    DbConfigSchema, SwitchSiteRequest, DashboardMetricsResponse, ServerHealthResponse, ProcessMonitorResponse,
     DashboardKpiSnapshotRequest, DashboardKpiSnapshotResponse,
     StationReadyUpdateRequest, StationReadyStateResponse,
     AssistantQueryRequest, AssistantQueryResponse,
@@ -44,12 +50,21 @@ from ...schemas.hierarchy_schemas import (
     StationFieldsUpdateRequest,
     GroupComponentItem, GroupComponentsResponse,
     MappingRowRename,
+    IndividualRecordPullJobRequest, IndividualRecordPullSourceRequest,
 )
-from ....domain.entities import AssemblyDef, LineGroup, LineOperation, DbConfig
+from ....domain.entities import (
+    AssemblyDef, LineGroup, LineOperation, DbConfig,
+    IndividualRecordPullJobCreated, IndividualRecordPullJobSetup,
+    IndividualRecordPullSourceChange, IndividualRecordPullSourceState,
+)
 from ....domain.exceptions import EntityInUseError
 from ....core.security import require_admin
+from ....core.process_connection import (
+    DEADLOCK_RETRY_DELAYS, PROCESS_RETRY_DELAYS, is_deadlock_error, is_process_connection_error,
+)
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # Exception Handler Helper
 def handle_exception(e: Exception):
@@ -74,7 +89,12 @@ def handle_exception(e: Exception):
                 detail="Error de Estructura: No se puede registrar la entidad debido a que el elemento padre referenciado no es válido."
             )
             
-    if isinstance(e, (OperationalError, _pyodbc.OperationalError)) or "shared memory connection failure" in err_str.lower() or "timeout" in err_str.lower():
+    if (
+        is_process_connection_error(e)
+        or isinstance(e, (OperationalError, _pyodbc.OperationalError))
+        or "shared memory connection failure" in err_str.lower()
+        or "timeout" in err_str.lower()
+    ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="No se pudo conectar al servidor de base de datos. Verifica la conexión e intenta de nuevo."
@@ -105,6 +125,9 @@ def get_config_usecase() -> DbConfigUseCase:
 
 def get_server_health_usecase(session: Session = Depends(get_db_session)) -> ServerHealthUseCase:
     return ServerHealthUseCase(ServerHealthRepository(session))
+
+def get_process_monitor_usecase(session: Session = Depends(get_db_session)) -> ProcessMonitorUseCase:
+    return ProcessMonitorUseCase(ProcessMonitorRepository(session))
 
 def get_update_station_fields_usecase(session: Session = Depends(get_db_session)) -> UpdateStationFieldsUseCase:
     return UpdateStationFieldsUseCase(OperationRepositoryImpl(session), GroupRepositoryImpl(session))
@@ -356,19 +379,34 @@ def get_server_health(
 @router.get("/config", response_model=DbConfigSchema)
 def get_db_config(config_uc: DbConfigUseCase = Depends(get_config_usecase)):
     try:
-        cfg = config_uc.get_config()
-        # map driver and password securely
-        return {
-            "host": cfg.host,
-            "port": cfg.port,
-            "database": cfg.database,
-            "user": cfg.user,
-            "pass": cfg.pass_,
-            "driver": cfg.driver,
-            "status": cfg.status,
-            "isSimulation": cfg.is_simulation,
-            "availableDatabases": cfg.available_databases
-        }
+        return _config_response(config_uc.get_config(), config_uc.list_sites())
+    except Exception as e:
+        handle_exception(e)
+
+
+def _config_response(cfg: DbConfig, sites) -> dict:
+    return {
+        "host": cfg.host,
+        "port": cfg.port,
+        "database": cfg.database,
+        "user": cfg.user,
+        "pass": cfg.pass_,
+        "driver": cfg.driver,
+        "status": cfg.status,
+        "isSimulation": cfg.is_simulation,
+        "availableDatabases": cfg.available_databases,
+        "sites": [
+            {"id": s.id, "name": s.name, "databases": s.databases, "active": s.active}
+            for s in sites
+        ],
+    }
+
+
+@router.post("/config/switch-site", response_model=DbConfigSchema, dependencies=[Depends(require_admin)])
+def switch_site(body: SwitchSiteRequest, config_uc: DbConfigUseCase = Depends(get_config_usecase)):
+    try:
+        cfg = config_uc.switch_site(body.site_id)
+        return _config_response(cfg, config_uc.list_sites())
     except Exception as e:
         handle_exception(e)
 
@@ -442,8 +480,9 @@ import os
 import json
 from pydantic import BaseModel
 from typing import Optional as Opt
+from ....core.config import DATA_DIR
 
-RELATIONS_FILE = "db_relations.json"
+RELATIONS_FILE = str(DATA_DIR / "db_relations.json")
 
 # ── Record Pull Sources schemas ──────────────────────────────────────────────
 
@@ -606,6 +645,20 @@ def create_agent_job(payload: AgentJobCreate):
     except Exception as e:
         handle_exception(e)
 
+@router.get("/config/process-monitor", response_model=ProcessMonitorResponse)
+def get_process_monitor(
+    response: Response,
+    include_history: bool = False,
+    use_case: ProcessMonitorUseCase = Depends(get_process_monitor_usecase),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return use_case.get_snapshot(include_history)
+    except SQLAlchemyError:
+        logger.exception("Could not read the Process Monitor")
+        raise HTTPException(status_code=503, detail="SQL process activity is unavailable.")
+
+
 @router.get("/config/agent-jobs")
 def list_agent_jobs():
     try:
@@ -634,9 +687,9 @@ def test_record_pull_sp(group_id: int, debug: int = 1):
         handle_exception(e)
 
 @router.get("/config/record-pull-groups/{group_id}/pending-counts")
-def get_record_pull_pending_counts(group_id: int):
+def get_record_pull_pending_counts(group_id: int, include_total: bool = False):
     try:
-        return db_manager.get_record_pull_pending_counts(group_id)
+        return db_manager.get_record_pull_pending_counts(group_id, include_total=include_total)
     except Exception as e:
         handle_exception(e)
 
@@ -685,6 +738,32 @@ def update_record_pull_group(group_id: int, req: RecordPullGroupUpdate):
         )
     except Exception as e:
         handle_exception(e)
+
+@router.post("/config/record-pull-groups/individual-job", status_code=status.HTTP_201_CREATED,
+             dependencies=[Depends(require_admin)])
+def create_individual_record_pull_job(
+    req: IndividualRecordPullJobRequest,
+    use_case: DbConfigUseCase = Depends(get_config_usecase),
+) -> IndividualRecordPullJobCreated:
+    try:
+        return use_case.create_individual_record_pull_job(IndividualRecordPullJobSetup(**req.model_dump()))
+    except Exception as e:
+        handle_exception(e)
+
+
+@router.patch("/config/record-pull-groups/{group_id}/individual-source", dependencies=[Depends(require_admin)])
+def update_individual_record_pull_source(
+    group_id: int,
+    req: IndividualRecordPullSourceRequest,
+    use_case: DbConfigUseCase = Depends(get_config_usecase),
+) -> IndividualRecordPullSourceState:
+    try:
+        return use_case.update_individual_record_pull_source(
+            group_id, IndividualRecordPullSourceChange(**req.model_dump()),
+        )
+    except Exception as e:
+        handle_exception(e)
+
 
 @router.get("/config/record-pull-groups/job-status")
 def get_record_pull_groups_job_status():
@@ -873,7 +952,7 @@ class QuickQueryRequest(BaseModel):
     station_ids: List[str]
     database: str
 
-@router.post("/query/quick")
+@router.post("/query/quick", dependencies=[Depends(require_admin)])
 def quick_query(req: QuickQueryRequest):
     try:
         return db_manager.execute_quick_query(req.station_ids, req.database)
@@ -1351,26 +1430,120 @@ def run_parse_results(req: RunParseRequest):
 # carrera: ni _TA_PARSE_RESULTS ni _TA_PARSE_RESULTS_NHC usan locking hints).
 
 from fastapi import Query as _Query  # noqa: E402
+import hashlib as _hashlib
+from ....data.drain_state_store import DrainStateStore as _DrainStateStore
 
 _DRAIN_CANCEL: dict = {}
 
 # Registro en memoria de drenados activos — permite que el frontend "redescubra"
 # procesos huérfanos (ej. tras un reload accidental) en vez de perder su visibilidad.
 _ACTIVE_DRAINS: dict = {}
+_DRAIN_RUNS: dict = {}
+_DRAIN_QUEUE: list[str] = []
+_DRAIN_TASKS: set = set()
+_DRAIN_RATE_BATCHES = 5
+_DRAIN_ERROR_12_PAUSE_LIMIT = 5000
 
-# Cursor pyodbc en curso por run_id — _DRAIN_CANCEL solo se revisa ENTRE lotes, así que
-# un EXEC colgado (ej. dynamic EXEC lento del SP) lo ignora.
-_DRAIN_CURSORS: dict = {}
+class _DrainCursor:
+    """Keep SQLCancel from racing with rollback or cursor teardown."""
 
-# @@SPID de la conexión del drain — force-kill ejecuta KILL <spid> desde una conexión
-# admin aparte: SQLCancel (cursor.cancel()) solo pide cancelación al driver ODBC y no
-# garantiza que SQL Server termine la sesión si está bloqueada; KILL sí la mata de verdad.
+    def __init__(self, cursor: _pyodbc.Cursor):
+        self._cursor: _pyodbc.Cursor | None = cursor
+        self._lock = Lock()
+
+    def cancel(self) -> None:
+        with self._lock:
+            if self._cursor is not None:
+                try:
+                    self._cursor.cancel()
+                except _pyodbc.Error as error:
+                    logger.warning("Drain SQLCancel failed (SQLSTATE %s)", error.args[0] if error.args else "unknown")
+
+    def detach(self) -> None:
+        with self._lock:
+            self._cursor = None
+
+
+_DRAIN_CURSORS: dict[str, _DrainCursor] = {}
+
+# The administrative fallback verifies this session before issuing KILL.
 _DRAIN_SPIDS: dict = {}
+_DRAIN_STORE = _DrainStateStore(DATA_DIR / 'drain_state.db')
+
+
+def _drain_application_name(run_id: str) -> str:
+    return 'NHC_DRAIN_' + _hashlib.sha256(run_id.encode('utf-8')).hexdigest()
+
+
+def _drain_server_identity() -> str:
+    url = db_manager.engine.url
+    return f'{url.host or ""}:{url.port or ""}'.casefold()
+
+
+class _PreviousDrainSessionActive(HTTPException):
+    def __init__(self):
+        super().__init__(status.HTTP_409_CONFLICT, 'La sesión SQL anterior sigue activa. Espera a que termine antes de reanudar.')
+
+
+def _verify_recovery_session(run_id: str, saved: dict, db_name: str) -> None:
+    if saved.get('server') != _drain_server_identity():
+        raise HTTPException(status.HTTP_409_CONFLICT, 'El servidor actual no coincide con el drenado guardado.')
+    try:
+        conn = _pyodbc.connect(_drain_conn_string(db_name), autocommit=True, timeout=10)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE'), HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE')")
+            permissions = cur.fetchone()
+            if not permissions or not any(permissions):
+                raise HTTPException(status.HTTP_403_FORBIDDEN, 'Se necesita permiso para verificar sesiones SQL antes de reanudar.')
+            # ODBC can keep a closed connection visible in its pool after the worker exits.
+            cur.execute("""
+                SELECT COUNT(*)
+                FROM sys.dm_exec_sessions s WITH (NOLOCK)
+                WHERE s.program_name = ?
+                  AND (s.status NOT IN ('sleeping', 'dormant')
+                       OR s.open_transaction_count > 0
+                       OR EXISTS (SELECT 1 FROM sys.dm_exec_requests r WITH (NOLOCK) WHERE r.session_id = s.session_id))
+            """, _drain_application_name(run_id))
+            if cur.fetchone()[0]:
+                raise _PreviousDrainSessionActive()
+        finally:
+            conn.close()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f'No se pudo verificar la sesión anterior: {str(e)[:200]}')
 
 
 @router.get("/parse/active-drains", dependencies=[Depends(require_admin)])
 def get_active_drains():
-    return {"drains": list(_ACTIVE_DRAINS.values())}
+    saved = _DRAIN_STORE.unfinished()
+    interrupted = [
+        {**item, 'interrupted': item['state'] != 'paused', 'paused': item['state'] == 'paused'}
+        for item in saved if item['run_id'] not in _ACTIVE_DRAINS
+    ]
+    return {"drains": list(_ACTIVE_DRAINS.values()) + interrupted}
+
+
+def _read_drain_buffer_stats(cur, station_op: int, dt_from, dt_to) -> dict:
+    cur.execute(
+        "SELECT PROCESSING_ERROR, COUNT_BIG(*) AS cnt "
+        "FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) WHERE StationOP = ? "
+        "AND (? IS NULL OR [Timestamp] >= ?) AND (? IS NULL OR [Timestamp] < ?) "
+        "GROUP BY PROCESSING_ERROR ORDER BY cnt DESC, PROCESSING_ERROR",
+        station_op, dt_from, dt_from, dt_to, dt_to,
+    )
+    remaining = 0
+    errors_total = 0
+    breakdown = []
+    for code, count in cur.fetchall():
+        if code == 0:
+            remaining = count
+        else:
+            errors_total += count
+            if code is not None:
+                breakdown.append({'code': int(code), 'count': int(count)})
+    return {'remaining': remaining, 'errors_total': errors_total, 'error_breakdown': breakdown}
 
 
 @router.get("/parse/station-live-stats/{station_op}", dependencies=[Depends(require_admin)])
@@ -1385,7 +1558,7 @@ def get_station_live_stats(
     un lote entero en volver a consultar): deja que el frontend refresque
     'With Error' / 'Remaining' bajo demanda (o por polling) mientras un drain
     largo sigue corriendo, en vez de esperar al próximo EXEC del SP.
-    date_from/date_to (YYYY-MM-DD, opcionales): acota a un drenado por rango
+    date_from/date_to (fecha o fecha y hora, opcionales): acota a un drenado por rango
     (botón "Parse this range" del Data Structure Timeline) — sin ellos, mismo
     comportamiento de siempre (estación completa).
     db_name (opcional): base contra la que corre ESE drain — si no se manda,
@@ -1393,34 +1566,10 @@ def get_station_live_stats(
     """
     if db_manager.is_simulation:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Sin conexión a SQL Server.")
-    dt_from = _parse_drain_date(date_from, "date_from")
-    dt_to = _parse_drain_date(date_to, "date_to")
+    dt_from, dt_to = _parse_drain_bounds(date_from, date_to)
     try:
-        conn = _pyodbc.connect(_drain_conn_string(db_name), autocommit=True, timeout=20)
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT COUNT(*), SUM(CASE WHEN PROCESSING_ERROR = 0 THEN 1 ELSE 0 END) "
-            "FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) WHERE StationOP = ? "
-            "AND (? IS NULL OR [Timestamp] >= ?) AND (? IS NULL OR [Timestamp] < ?)",
-            station_op, dt_from, dt_from, dt_to, dt_to,
-        )
-        total, pending = cur.fetchone()
-        total = total or 0
-        pending = pending or 0
-        cur.execute(
-            "SELECT TOP 8 PROCESSING_ERROR, COUNT(*) AS cnt "
-            "FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) "
-            "WHERE StationOP = ? AND PROCESSING_ERROR <> 0 "
-            "GROUP BY PROCESSING_ERROR ORDER BY cnt DESC",
-            station_op,
-        )
-        breakdown = [{'code': int(r[0]), 'count': int(r[1])} for r in cur.fetchall()]
-        conn.close()
-        return {
-            "remaining": pending,
-            "errors_total": max(0, total - pending),
-            "error_breakdown": breakdown,
-        }
+        with closing(_pyodbc.connect(_drain_conn_string(db_name), autocommit=True, timeout=20)) as conn:
+            return _read_drain_buffer_stats(conn.cursor(), station_op, dt_from, dt_to)
     except Exception as e:
         handle_exception(e)
 
@@ -1441,19 +1590,42 @@ def _drain_conn_string(db_name: Optional[str] = None) -> str:
 
 
 def _parse_drain_date(value: Optional[str], field_name: str):
-    """YYYY-MM-DD -> datetime, o None. Usado para acotar drain_station/station-live-stats
-    a un rango (botón "Parse this range" del Data Structure Timeline)."""
+    """Fecha o fecha y hora sin zona horaria, con precisión máxima de milisegundos."""
     if not value:
         return None
     try:
-        return _datetime.datetime.strptime(value, "%Y-%m-%d")
+        if not _re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?)?", value):
+            raise ValueError
+        return _datetime.datetime.fromisoformat(value)
     except ValueError:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{field_name} inválido, usar YYYY-MM-DD")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{field_name} inválido, usar YYYY-MM-DD o YYYY-MM-DDTHH:MM:SS[.mmm]")
+
+
+def _parse_drain_bounds(date_from: Optional[str], date_to: Optional[str]):
+    dt_from = _parse_drain_date(date_from, "date_from")
+    dt_to = _parse_drain_date(date_to, "date_to")
+    if dt_from is not None and dt_to is not None and dt_from >= dt_to:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "date_from debe ser anterior a date_to")
+    return dt_from, dt_to
+
+
+def _drain_ranges_overlap(a_from, a_to, b_from, b_to) -> bool:
+    return ((a_from is None or b_to is None or a_from < b_to)
+            and (b_from is None or a_to is None or b_from < a_to))
+
+
+def _drain_conflicts(station_op: int, db_name: str, bounds: tuple, other_op: int, other_db: str, other_bounds: tuple) -> bool:
+    return (station_op == other_op and db_name.casefold() == other_db.casefold()
+            and _drain_ranges_overlap(*bounds, *other_bounds))
 
 
 def _parse_job_name(db_name) -> str:
     job_prefix = (db_name or 'NexTrace CD6').replace('_', ' ')
     return f"{job_prefix} - Parse Results"
+
+
+def _can_retry_drain(event: dict | None) -> bool:
+    return bool(event and event.get('done') and not event.get('cancelled') and (event.get('error') or event.get('stalled') or event.get('paused')))
 
 
 def _is_parse_job_enabled(db_name) -> bool:
@@ -1467,10 +1639,51 @@ class DrainCancelRequest(BaseModel):
     run_id: str
 
 
+@router.post("/parse/drain-station/pause", dependencies=[Depends(require_admin)])
+async def pause_drain_station(req: DrainCancelRequest):
+    run = _ACTIVE_DRAINS.get(req.run_id)
+    if run is None or _DRAIN_RUNS[req.run_id].get('finished_at') is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Drenado activo no encontrado.')
+    run['pause_requested'] = True
+    return {'ok': True}
+
+
 @router.post("/parse/drain-station/cancel", dependencies=[Depends(require_admin)])
-def cancel_drain_station(req: DrainCancelRequest):
-    _DRAIN_CANCEL[req.run_id] = True
+def cancel_drain_station(req: DrainCancelRequest, background_tasks: BackgroundTasks):
+    active = _request_drain_stop(req.run_id)
+    if active is not None and _ACTIVE_DRAINS.get(req.run_id) is active:
+        command = _DRAIN_CURSORS.get(req.run_id)
+        if command is not None:
+            background_tasks.add_task(command.cancel)
     return {"ok": True}
+
+
+def _request_drain_stop(run_id: str) -> dict | None:
+    active = _ACTIVE_DRAINS.get(run_id)
+    if active is None:
+        saved = _DRAIN_STORE.get(run_id)
+        if saved and saved.get('state') == 'finished':
+            return None
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Drenado activo no encontrado.')
+    requested_at = active.get('cancel_requested_at') or int(_time.time() * 1000)
+    changes = {'cancel_requested': True, 'cancel_requested_at': requested_at}
+    _DRAIN_CANCEL[run_id] = True
+    active.update(changes)
+    _DRAIN_STORE.update(run_id, changes)
+    return active
+
+
+@router.post("/parse/drain-station/discard-recovery", dependencies=[Depends(require_admin)])
+def discard_drain_recovery(req: DrainCancelRequest):
+    if req.run_id in _ACTIVE_DRAINS:
+        raise HTTPException(status.HTTP_409_CONFLICT, 'El drenado está activo en esta instancia.')
+    saved = _DRAIN_STORE.get(req.run_id)
+    if not saved or saved.get('state') not in ('queued', 'running', 'interrupted', 'paused'):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Drenado interrumpido no encontrado.')
+    _verify_recovery_session(req.run_id, saved, saved['db_name'])
+    _DRAIN_STORE.update(req.run_id, {'state': 'dismissed'})
+    _DRAIN_RUNS.pop(req.run_id, None)
+    return {'ok': True}
 
 
 @router.post("/parse/drain-station/force-kill", dependencies=[Depends(require_admin)])
@@ -1478,20 +1691,44 @@ def force_kill_drain_station(req: DrainCancelRequest):
     """Mata la sesión SQL Server del drenado (KILL <spid>) cuando cancel() normal no surte
     efecto porque el lote actual sigue ejecutando. Las filas ya commiteadas no se pierden;
     el resto queda pendiente para el próximo drenado."""
-    _DRAIN_CANCEL[req.run_id] = True
-    spid = _DRAIN_SPIDS.get(req.run_id)
-    if spid is None:
-        # Ya no hay sesión activa (terminó/erroró justo antes de este click) — no es un fallo.
-        return {"ok": True, "already_stopped": True}
+    run_id = req.run_id
+    active = _request_drain_stop(run_id)
+    if active is None:
+        return {"ok": True, "kill_sent": False}
+    saved = _DRAIN_STORE.get(run_id)
+    if not saved or saved.get('server') != _drain_server_identity():
+        raise HTTPException(status.HTTP_409_CONFLICT, 'El servidor actual no coincide con el drenado guardado.')
+    spid = _DRAIN_SPIDS.get(run_id)
     try:
-        conn = _pyodbc.connect(_drain_conn_string(), autocommit=True, timeout=10)
+        conn = _pyodbc.connect(_drain_conn_string(active['db_name']), autocommit=True, timeout=10)
         try:
-            conn.cursor().execute(f"KILL {int(spid)}")
+            conn.timeout = 8
+            cur = conn.cursor()
+            cur.execute("""
+                SET NOCOUNT ON;
+                DECLARE @expected int = ?, @target int, @sent bit = 0;
+                SELECT TOP (1) @target = s.session_id
+                FROM sys.dm_exec_sessions s WITH (NOLOCK)
+                WHERE s.program_name = ? AND s.database_id = DB_ID()
+                  AND s.session_id <> @@SPID
+                  AND (s.session_id = @expected OR
+                    (@expected IS NULL AND (s.open_transaction_count > 0 OR EXISTS (
+                        SELECT 1 FROM sys.dm_exec_requests r WITH (NOLOCK) WHERE r.session_id = s.session_id
+                    ))));
+                IF @target IS NOT NULL
+                BEGIN
+                    DECLARE @statement nvarchar(32) = N'KILL ' + CONVERT(nvarchar(12), @target);
+                    EXEC (@statement);
+                    SET @sent = 1;
+                END;
+                SELECT @sent;
+            """, spid, _drain_application_name(run_id))
+            kill_sent = bool(cur.fetchone()[0])
         finally:
             conn.close()
     except Exception as e:
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Error matando SPID {spid}: {str(e)[:300]}")
-    return {"ok": True}
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f'No se pudo terminar la sesión SQL: {str(e)[:300]}') from e
+    return {"ok": True, "kill_sent": kill_sent}
 
 
 @router.get("/parse/drain-station", dependencies=[Depends(require_admin)])
@@ -1502,190 +1739,426 @@ async def drain_station(
     chunk_size: int = _Query(500, ge=10, le=2500),
     date_from: str = _Query(None),
     date_to: str = _Query(None),
+    queue: bool = False,
+    recover: bool = False,
+    reconnect: bool = False,
+    retry_id: Optional[str] = None,
+    snapshot: bool = False,
 ):
     """
     SSE: drena el pendiente (PROCESSING_ERROR=0) de una estación en lotes de
     _TA_PARSE_RESULTS_NHC, emitiendo {processed_total, errors_total, remaining} por lote.
-    date_from/date_to (YYYY-MM-DD, opcionales): acota el drenado a [Timestamp] en ese
+    date_from/date_to (fecha o fecha y hora, opcionales): acota el drenado a [Timestamp] en ese
     rango — botón "Parse this range" del Data Structure Timeline. Sin ellos, estación completa.
     """
     if db_manager.is_simulation:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Sin conexión a SQL Server.")
 
-    dt_from = _parse_drain_date(date_from, "date_from")
-    dt_to = _parse_drain_date(date_to, "date_to")
+    db_name = db_name or db_manager.engine.url.database
+    dt_from, dt_to = _parse_drain_bounds(date_from, date_to)
 
-    if _is_parse_job_enabled(db_name):
+    now = _time.monotonic()
+    for old_id, old_run in list(_DRAIN_RUNS.items()):
+        if old_run.get('finished_at') is not None and now - old_run['finished_at'] > 86400:
+            del _DRAIN_RUNS[old_id]
+    identity = (station_op, db_name, chunk_size, date_from, date_to, queue)
+    existing = _DRAIN_RUNS.get(run_id)
+    if existing is not None:
+        if existing["identity"] != identity:
+            raise HTTPException(status.HTTP_409_CONFLICT, "El identificador de drenado ya está en uso.")
+        if recover and retry_id and retry_id != existing.get('retry_id') and _can_retry_drain(existing.get('event')):
+            previous_task = existing['task']
+            try:
+                await _asyncio.shield(previous_task)
+            except _asyncio.CancelledError:
+                if not previous_task.cancelled():
+                    raise
+            existing = _DRAIN_RUNS.get(run_id)
+
+    if existing is not None:
+        if existing['identity'] != identity:
+            raise HTTPException(status.HTTP_409_CONFLICT, 'El identificador de drenado ya está en uso.')
+        can_recover = existing['state'] == 'interrupted' and (retry_id is None or retry_id != existing.get('retry_id'))
+        can_retry = bool(retry_id and retry_id != existing.get('retry_id') and _can_retry_drain(existing.get('event')))
+    else:
+        can_recover = can_retry = False
+
+    if existing is not None and not (recover and (can_recover or can_retry)):
+        if snapshot:
+            return dict(_ACTIVE_DRAINS.get(run_id) or existing['event'] or {})
+
+        async def _follow():
+            version = -1
+            ticks = 0
+            while True:
+                current = existing
+                if current["version"] != version:
+                    version = current["version"]
+                    event = current["event"]
+                    if event is not None:
+                        yield f"data: {_json_db.dumps(event)}\n\n"
+                        if event.get("done"):
+                            return
+                else:
+                    ticks += 1
+                    if ticks % 4 == 0:
+                        yield ': keepalive\n\n'
+                await _asyncio.sleep(1)
+
+        return _StreamingResponse(
+            _follow(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    saved = _DRAIN_STORE.get(run_id)
+    if saved:
+        saved_identity = (saved['station_op'], saved['db_name'], saved['chunk_size'], saved.get('date_from'), saved.get('date_to'), saved['queue'])
+        if saved_identity != identity:
+            raise HTTPException(status.HTTP_409_CONFLICT, 'Los parámetros no coinciden con el drenado guardado.')
+        terminal_event = saved.get('terminal_event')
+        retrying_failure = bool(
+            saved['state'] == 'finished' and recover and retry_id
+            and retry_id != saved.get('retry_id') and _can_retry_drain(terminal_event)
+        )
+        same_attempt = saved['state'] in ('interrupted', 'paused') and retry_id and retry_id == saved.get('retry_id')
+        if terminal_event and not retrying_failure and (saved['state'] == 'finished' or same_attempt or (saved['state'] == 'paused' and not recover)):
+            if snapshot:
+                return terminal_event
+
+            async def _replay():
+                yield f"data: {_json_db.dumps(terminal_event)}\n\n"
+            return _StreamingResponse(_replay(), media_type="text/event-stream")
+        if not recover or (not retrying_failure and saved['state'] not in ('running', 'queued', 'interrupted', 'paused')):
+            raise HTTPException(status.HTTP_409_CONFLICT, 'Este identificador ya pertenece a un drenado guardado.')
+        if saved.get('cancel_requested'):
+            raise HTTPException(status.HTTP_409_CONFLICT, 'Este drenado tenía una cancelación pendiente y no puede reanudarse.')
+        _verify_recovery_session(run_id, saved, db_name)
+    elif recover and not reconnect:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'No existe un drenado interrumpido con ese identificador.')
+
+    for other in _DRAIN_STORE.unfinished():
+        if (other['run_id'] != run_id and other['run_id'] not in _ACTIVE_DRAINS
+                and other.get('server') == _drain_server_identity()
+                and _drain_conflicts(station_op, db_name, (dt_from, dt_to), other['station_op'], other['db_name'],
+                                     _parse_drain_bounds(other.get('date_from'), other.get('date_to')))):
+            if not recover:
+                raise HTTPException(status.HTTP_409_CONFLICT, 'Hay un drenado interrumpido de esta operación. Revísalo en Processes antes de iniciar otro.')
+            _verify_recovery_session(other['run_id'], other, db_name)
+
+    if not queue and any(run.get('state') == 'running'
+                         and _drain_conflicts(station_op, db_name, (dt_from, dt_to), run['identity'][0], run['identity'][1], run['bounds'])
+                         for run in _DRAIN_RUNS.values()):
+        raise HTTPException(status.HTTP_409_CONFLICT, 'Ya existe un drenado activo para esta operación y base en un rango que se traslapa.')
+
+    try:
+        job_enabled = _is_parse_job_enabled(db_name)
+    except Exception as error:
+        if is_process_connection_error(error):
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, 'No se pudo consultar el job de Parse Results.') from error
+        raise
+    if job_enabled:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"El job '{_parse_job_name(db_name)}' sigue activo. Desactívalo antes de drenar manualmente.",
         )
 
-    _DRAIN_CANCEL.pop(run_id, None)
+    previous_processed = saved.get('processed_total', 0) if saved else 0
+    started_at = None if queue else (saved or {}).get('started_at') or int(_time.time() * 1000)
+    saved_record = {
+        'run_id': run_id, 'station_op': station_op, 'db_name': db_name,
+        'server': _drain_server_identity(), 'chunk_size': chunk_size, 'queue': queue,
+        'date_from': date_from, 'date_to': date_to, 'state': 'queued' if queue else 'running',
+        'processed_total': previous_processed, 'errors_total': saved.get('errors_total', 0) if saved else 0,
+        'remaining': saved.get('remaining', 0) if saved else 0,
+        'initial_remaining': saved.get('initial_remaining') if saved else None,
+        'error_breakdown': saved.get('error_breakdown', []) if saved else [],
+        'buffer_total': saved.get('buffer_total') if saved else None,
+        'started_at': started_at, 'cancel_requested': False, 'retry_id': retry_id,
+    }
+    try:
+        _DRAIN_STORE.put(run_id, saved_record)
+    except Exception as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f'No se pudo guardar el drenado: {str(e)[:200]}')
 
-    q: _asyncio.Queue = _asyncio.Queue()
+    _DRAIN_CANCEL.pop(run_id, None)
+    running_count = sum(1 for run in _DRAIN_RUNS.values() if run.get("state") == "running")
+    if not queue:
+        for waiting_id in _DRAIN_QUEUE:
+            _DRAIN_RUNS[waiting_id]["capacity"] += 1
+    _DRAIN_RUNS[run_id] = {
+        "identity": identity, "bounds": (dt_from, dt_to), "event": None, "version": 0, "finished_at": None,
+        "state": "queued" if queue else "running", "capacity": max(1, running_count),
+        "started_at": started_at, "retry_id": retry_id,
+    }
+    if queue:
+        _DRAIN_QUEUE.append(run_id)
+    _ACTIVE_DRAINS[run_id] = {
+        'run_id': run_id, 'station_op': station_op, 'db_name': db_name,
+        'processed_total': previous_processed, 'errors_total': saved_record['errors_total'], 'remaining': saved_record['remaining'],
+        'initial_remaining': saved_record['initial_remaining'],
+        'error_breakdown': saved_record['error_breakdown'], 'date_from': date_from, 'date_to': date_to,
+        'queue': queue, 'chunk_size': chunk_size,
+        'queued': queue, 'starting': not queue, 'started_at': _DRAIN_RUNS[run_id]["started_at"],
+        'recent_records_per_minute': None,
+    }
+
+    q = None if snapshot else _asyncio.Queue()
+    stream_open = not snapshot
     loop = _asyncio.get_event_loop()
 
     def _put(event: dict):
-        loop.call_soon_threadsafe(q.put_nowait, event)
+        run = _DRAIN_RUNS[run_id]
+        changes = {key: event[key] for key in ('processed_total', 'errors_total', 'remaining', 'initial_remaining', 'error_breakdown', 'started_at', 'buffer_total', 'msg') if key in event}
+        changes['state'] = 'paused' if event.get('paused') else 'interrupted' if event.get('recoverable') else 'finished' if event.get('done') else run['state']
+        if event.get('done'):
+            changes['terminal_event'] = event
+        _DRAIN_STORE.update(run_id, changes)
+        run["event"] = event
+        run["version"] += 1
+        if event.get("done"):
+            run["finished_at"] = _time.monotonic()
+        if stream_open and q is not None:
+            loop.call_soon_threadsafe(q.put_nowait, event)
 
     def _execute():
-        try:
-            conn = _pyodbc.connect(_drain_conn_string(db_name), autocommit=True, timeout=30)
-        except Exception as e:
-            _put({'done': True, 'error': True, 'msg': f'Error conectando a SQL Server: {str(e)[:300]}'})
-            return
-
-        cur = conn.cursor()
-        _DRAIN_CURSORS[run_id] = cur
-        try:
-            _DRAIN_SPIDS[run_id] = int(cur.execute("SELECT @@SPID").fetchone()[0])
-        except Exception:
-            pass
-        processed_total = 0
-        errors_total = 0
-        stalled = 0
-        MAX_ITER = 5000
-
-        def _counts():
-            """(pendientes PROCESSING_ERROR=0, total filas) de la estación — ambos cubiertos por
-            el índice IX_TA_BUF_StationOP_ProcError (StationOP, PROCESSING_ERROR). Si hay
-            date_from/date_to, acota también por [Timestamp] (drenado por rango) — predicados
-            NULL-gated, mismo plan cuando no se usa rango."""
-            cur.execute(
-                "SELECT COUNT(*), SUM(CASE WHEN PROCESSING_ERROR = 0 THEN 1 ELSE 0 END) "
-                "FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) WHERE StationOP = ? "
-                "AND (? IS NULL OR [Timestamp] >= ?) AND (? IS NULL OR [Timestamp] < ?)",
-                station_op, dt_from, dt_from, dt_to, dt_to,
+        recent_batches: deque[tuple[int, float]] = deque(maxlen=_DRAIN_RATE_BATCHES)
+        checkpoint = {
+            key: saved_record[key] for key in (
+                'processed_total', 'errors_total', 'remaining', 'initial_remaining',
+                'error_breakdown', 'buffer_total',
             )
-            total, pending = cur.fetchone()
-            return total or 0, pending or 0
+        }
+        iteration = stalled = retry_index = 0
+        had_sql_connection = False
+        check_queued_job = queue
 
-        def _error_breakdown():
-            """Top códigos de error actuales de la estación — misma idea que Mapping Audit,
-            para ver EN VIVO qué está fallando sin esperar a que termine el drenado."""
-            cur.execute(
-                "SELECT TOP 8 PROCESSING_ERROR, COUNT(*) AS cnt "
-                "FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) "
-                "WHERE StationOP = ? AND PROCESSING_ERROR <> 0 "
-                "GROUP BY PROCESSING_ERROR ORDER BY cnt DESC",
-                station_op,
-            )
-            return [{'code': int(r[0]), 'count': int(r[1])} for r in cur.fetchall()]
+        def _record_counts(cur) -> int:
+            stats = _read_drain_buffer_stats(cur, station_op, dt_from, dt_to)
+            total = stats['remaining'] + stats['errors_total']
+            before = checkpoint['buffer_total']
+            if before is not None:
+                checkpoint['processed_total'] += max(0, before - total)
+            if checkpoint['initial_remaining'] is None:
+                checkpoint['initial_remaining'] = stats['remaining']
+            checkpoint.update(stats, buffer_total=total)
+            return next((error['count'] for error in stats['error_breakdown'] if error['code'] == 12), 0)
 
-        def _track(remaining_now: int, breakdown=None):
-            _ACTIVE_DRAINS[run_id] = {
-                'run_id': run_id, 'station_op': station_op, 'db_name': db_name,
-                'processed_total': processed_total, 'errors_total': errors_total,
-                'remaining': remaining_now, 'error_breakdown': breakdown or [],
-                'date_from': date_from, 'date_to': date_to,
-            }
+        def _progress(**event):
+            elapsed = sum(seconds for _, seconds in recent_batches)
+            rate = sum(records for records, _ in recent_batches) * 60 / elapsed if elapsed > 0 else None
+            current = _ACTIVE_DRAINS.get(run_id)
+            if current is not None:
+                current.update(checkpoint, retry_attempt=event.get('retry_attempt'), recent_records_per_minute=rate)
+                if checkpoint['initial_remaining'] is not None:
+                    current['starting'] = False
+            _put({**checkpoint, 'recent_records_per_minute': rate, **event})
 
-        try:
-            total_before, remaining = _counts()
-            errors_total = max(0, total_before - remaining)
-            breakdown = _error_breakdown()
-            _track(remaining, breakdown)
-            _put({'processed_total': 0, 'errors_total': errors_total, 'remaining': remaining, 'error_breakdown': breakdown})
+        def _stop_at_boundary(error_12_count: int = 0):
+            if _DRAIN_CANCEL.get(run_id):
+                _progress(done=True, cancelled=True)
+                return True
+            if error_12_count > _DRAIN_ERROR_12_PAUSE_LIMIT:
+                _progress(
+                    done=True, paused=True,
+                    msg=f'Automatically paused at {error_12_count:,} records with error 12 (limit {_DRAIN_ERROR_12_PAUSE_LIMIT:,}).',
+                )
+                return True
+            if _ACTIVE_DRAINS[run_id].get('pause_requested'):
+                _progress(done=True, paused=True)
+                return True
+            return False
 
-            iteration = 0
-            while remaining > 0 and iteration < MAX_ITER:
-                iteration += 1
+        while True:
+            if _stop_at_boundary():
+                return
+
+            conn = cur = None
+            command = None
+            recount_after_cancel = False
+            stage = 'conectando a SQL Server'
+            try:
+                if check_queued_job:
+                    if _is_parse_job_enabled(db_name):
+                        _progress(done=True, error=True, msg=f"El job '{_parse_job_name(db_name)}' está activo.")
+                        return
+                    check_queued_job = False
+                if had_sql_connection:
+                    _verify_recovery_session(run_id, saved_record, db_name)
+                conn = _pyodbc.connect(
+                    _drain_conn_string(db_name) + f'APP={_drain_application_name(run_id)};',
+                    autocommit=True, timeout=10,
+                )
+                had_sql_connection = True
+                cur = conn.cursor()
+                command = _DrainCursor(cur)
+                _DRAIN_CURSORS[run_id] = command
                 if _DRAIN_CANCEL.get(run_id):
-                    _put({'done': True, 'cancelled': True, 'processed_total': processed_total,
-                          'errors_total': errors_total, 'remaining': remaining})
-                    return
-
-                remaining_before = remaining
-
+                    continue
                 try:
+                    _DRAIN_SPIDS[run_id] = int(cur.execute("SELECT @@SPID").fetchone()[0])
+                except Exception as error:
+                    if _DRAIN_CANCEL.get(run_id) or is_process_connection_error(error):
+                        raise
+
+                stage = 'consultando el buffer'
+                if _DRAIN_CANCEL.get(run_id):
+                    continue
+                # SQL Server may have committed part of the last batch before the socket closed.
+                error_12_count = _record_counts(cur)
+                if _stop_at_boundary(error_12_count):
+                    return
+                _progress()
+
+                while checkpoint['remaining'] > 0 and iteration < 5000:
+                    if _stop_at_boundary():
+                        return
+                    remaining_before = checkpoint['remaining']
+                    stage = 'ejecutando SP'
+                    recount_after_cancel = True
+                    batch_started_at = _time.monotonic()
                     cur.execute(
                         "EXEC dbo._TA_PARSE_RESULTS_NHC @TOP=?, @StatOP=?, @Debug=0, "
                         "@ReturnDetails=0, @DateFrom=?, @DateTo=?;",
                         chunk_size, station_op, dt_from, dt_to,
                     )
-                    # Drenar todos los result sets del EXEC antes de volver a consultar
                     while True:
                         if cur.description:
-                            try:
-                                cur.fetchall()
-                            except Exception:
-                                pass
-                        try:
-                            if not cur.nextset():
-                                break
-                        except Exception:
+                            cur.fetchall()
+                        if not cur.nextset():
                             break
-                except Exception as e:
-                    _put({'done': True, 'error': True, 'msg': f'Error ejecutando SP: {str(e)[:300]}',
-                          'processed_total': processed_total, 'errors_total': errors_total, 'remaining': remaining})
-                    return
 
-                total_after, remaining = _counts()
-
-                # chunk_success = filas que de verdad se insertaron en _TRACEABILITY y se
-                # borraron de TA_BUFFER_TABLE (la tabla encogió). chunk_attempted = filas que
-                # salieron del bucket PROCESSING_ERROR=0 (éxito + recién marcadas con error) —
-                # se usa solo para detectar estancamiento (ningún avance en este lote).
-                chunk_success = max(0, total_before - total_after)
-                chunk_attempted = max(0, remaining_before - remaining)
-
-                stalled = 0 if chunk_attempted > 0 else stalled + 1
-                # Backoff antes del próximo intento: la mayoría de los "sin avance" son
-                # contención transitoria (otros jobs de Parse Results del mismo servidor
-                # corriendo cada minuto sobre otras bases) — un pequeño respiro suele
-                # alcanzar para que se libere. Crece con cada intento fallido (1s, 2s, 3s...).
-                if stalled > 0:
+                    if _DRAIN_CANCEL.get(run_id):
+                        break
+                    stage = 'consultando el buffer'
+                    error_12_count = _record_counts(cur)
+                    recount_after_cancel = False
+                    if _DRAIN_CANCEL.get(run_id):
+                        break
+                    iteration += 1
+                    retry_index = 0
+                    chunk_attempted = max(0, remaining_before - checkpoint['remaining'])
+                    stalled = 0 if chunk_attempted else stalled + 1
+                    recent_batches.append((chunk_attempted, _time.monotonic() - batch_started_at))
+                    if _stop_at_boundary(error_12_count):
+                        return
+                    _progress(chunk_attempted=chunk_attempted)
+                    if stalled >= 20:
+                        _progress(done=True, stalled=True)
+                        return
                     for _ in range(min(stalled, 5)):
-                        if _DRAIN_CANCEL.get(run_id):
+                        if _DRAIN_CANCEL.get(run_id) or _ACTIVE_DRAINS[run_id].get('pause_requested'):
                             break
                         _time.sleep(1)
-                processed_total += chunk_success
-                # Vivo, no acumulado: si mientras tanto se resetearon errores desde el Fix
-                # Wizard (Fix now), esas filas vuelven a PROCESSING_ERROR=0 y dejan de contar
-                # acá de inmediato, en vez de quedar sumadas para siempre en el total del run.
-                errors_total = max(0, total_after - remaining)
-                total_before = total_after
-                breakdown = _error_breakdown()
-                _track(remaining, breakdown)
 
-                _put({
-                    'processed_total': processed_total,
-                    'errors_total': errors_total,
-                    'remaining': remaining,
-                    'chunk_attempted': chunk_attempted,
-                    'error_breakdown': breakdown,
-                })
+                if _DRAIN_CANCEL.get(run_id):
+                    continue
+                if checkpoint['remaining']:
+                    _progress(done=True, stalled=True, msg='Drain reached the batch limit with records remaining.')
+                else:
+                    _progress(done=True)
+                return
+            except Exception as error:
+                recent_batches.clear()
+                deadlocked = is_deadlock_error(error)
+                retryable = deadlocked or is_process_connection_error(error) or isinstance(error, _PreviousDrainSessionActive) or (
+                    isinstance(error, HTTPException) and error.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+                )
+                detail = error.detail if isinstance(error, HTTPException) else str(error)[:300]
+                message = f'Error {stage}: {detail}'
+            finally:
+                _DRAIN_CURSORS.pop(run_id, None)
+                _DRAIN_SPIDS.pop(run_id, None)
+                if command is not None:
+                    command.detach()
+                if cur is not None:
+                    if _DRAIN_CANCEL.get(run_id):
+                        try:
+                            # SQLCancel stops the statement. An explicit SQL transaction can survive it.
+                            cur.execute("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
+                            if recount_after_cancel:
+                                _record_counts(cur)
+                        except _pyodbc.Error as error:
+                            logger.warning("Could not refresh the stopped drain (SQLSTATE %s)",
+                                           error.args[0] if error.args else "unknown")
+                    with suppress(_pyodbc.Error):
+                        cur.close()
+                if conn is not None:
+                    with suppress(_pyodbc.Error):
+                        conn.close()
 
-                # Umbral alto (antes 3): "sin avance" casi siempre es contención transitoria
-                # de otro job en el mismo servidor, no un bloqueo permanente — con el backoff
-                # de arriba, unos pocos reintentos suelen bastar para pasarlo solos.
-                if stalled >= 20:
-                    _put({'done': True, 'stalled': True, 'processed_total': processed_total,
-                          'errors_total': errors_total, 'remaining': remaining})
-                    return
+            if _stop_at_boundary():
+                return
+            delays = DEADLOCK_RETRY_DELAYS if deadlocked else PROCESS_RETRY_DELAYS
+            if not retryable or retry_index >= len(delays):
+                _progress(done=True, error=True, recoverable=retryable, msg=message)
+                return
+            delay = delays[retry_index]
+            retry_index += 1
+            _progress(retry_attempt=retry_index)
+            _time.sleep(delay)
 
-            _put({'done': True, 'processed_total': processed_total, 'errors_total': errors_total,
-                  'remaining': remaining})
+    async def _run():
+        try:
+            if queue:
+                _put({'queued': True, 'processed_total': previous_processed, 'errors_total': saved_record['errors_total'], 'remaining': saved_record['remaining']})
+                while True:
+                    cancelled = _DRAIN_CANCEL.get(run_id, False)
+                    paused = _ACTIVE_DRAINS[run_id].get('pause_requested', False)
+                    if cancelled or paused:
+                        _put({'done': True, 'cancelled': cancelled, 'paused': paused and not cancelled,
+                              'processed_total': previous_processed, 'errors_total': saved_record['errors_total'],
+                              'remaining': saved_record['remaining']})
+                        return
+                    running = [run for run in _DRAIN_RUNS.values() if run.get("state") == "running"]
+                    same_station = any(
+                        run["identity"][0] == station_op and run["identity"][1].casefold() == db_name.casefold()
+                        for run in running
+                    )
+                    if _DRAIN_QUEUE[0] == run_id and len(running) < _DRAIN_RUNS[run_id]["capacity"] and not same_station:
+                        _DRAIN_QUEUE.pop(0)
+                        _DRAIN_RUNS[run_id]["state"] = "running"
+                        _DRAIN_RUNS[run_id]["started_at"] = int(_time.time() * 1000)
+                        _ACTIVE_DRAINS[run_id].update(queued=False, starting=True, started_at=_DRAIN_RUNS[run_id]["started_at"])
+                        _put({'queued': False, 'starting': True, 'started_at': _DRAIN_RUNS[run_id]["started_at"], 'processed_total': previous_processed, 'errors_total': saved_record['errors_total'], 'remaining': saved_record['remaining']})
+                        break
+                    await _asyncio.sleep(1)
+            await loop.run_in_executor(None, _execute)
+        except Exception as e:
+            _put({'done': True, 'error': True, 'msg': f'Error iniciando el drenado: {str(e)[:300]}'})
         finally:
-            cur.close()
-            conn.close()
-            _DRAIN_CANCEL.pop(run_id, None)
+            if run_id in _DRAIN_QUEUE:
+                _DRAIN_QUEUE.remove(run_id)
+            run = _DRAIN_RUNS[run_id]
+            result = run['event'] or {}
+            run['state'] = 'paused' if result.get('paused') else 'interrupted' if result.get('recoverable') else 'finished'
             _ACTIVE_DRAINS.pop(run_id, None)
-            _DRAIN_CURSORS.pop(run_id, None)
-            _DRAIN_SPIDS.pop(run_id, None)
+            _DRAIN_CANCEL.pop(run_id, None)
+
+    task = loop.create_task(_run())
+    _DRAIN_RUNS[run_id]['task'] = task
+    _DRAIN_TASKS.add(task)
+    task.add_done_callback(_DRAIN_TASKS.discard)
+
+    if snapshot:
+        return dict(_ACTIVE_DRAINS[run_id])
 
     async def _stream():
-        task = loop.run_in_executor(None, _execute)
-        while True:
-            try:
-                event = await _asyncio.wait_for(q.get(), timeout=4.0)
-                yield f"data: {_json_db.dumps(event)}\n\n"
-                if event.get('done'):
-                    break
-            except _asyncio.TimeoutError:
-                yield ': keepalive\n\n'
-        await task
+        nonlocal stream_open
+        try:
+            while True:
+                try:
+                    event = await _asyncio.wait_for(q.get(), timeout=4.0)
+                    if event.get('done'):
+                        # The client closes the stream as soon as it sees the terminal event.
+                        await _asyncio.shield(task)
+                    yield f"data: {_json_db.dumps(event)}\n\n"
+                    if event.get('done'):
+                        return
+                except _asyncio.TimeoutError:
+                    yield ': keepalive\n\n'
+        finally:
+            stream_open = False
 
     return _StreamingResponse(
         _stream(),

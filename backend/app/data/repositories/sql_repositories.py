@@ -2,8 +2,13 @@ import json
 import os
 from typing import List, Optional
 from sqlalchemy.orm import Session
-from sqlalchemy import select, delete, update
-from ...domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponent, GroupComponentsResult
+from sqlalchemy import select, delete, text, update
+from ...domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponent, GroupComponentsResult, SiteInfo
+from .. import site_store
+from ...domain.entities import (
+    IndividualRecordPullJobCreated, IndividualRecordPullJobSetup,
+    IndividualRecordPullSourceChange, IndividualRecordPullSourceState,
+)
 from ...domain.repositories import (
     ICellRepository,
     IAssemblyRepository,
@@ -18,8 +23,12 @@ from ...domain.repositories import (
 )
 from ..models import ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, ta_buffer_table, ta_line_operation_map
 from ..database import db_manager
+from .queued_empty_tokens import queued_empty_token_count_sql, queued_empty_token_update_sql
+from .plc_header_history import preview_plc_header_repair, station_header_samples
+from ...domain.plc_header_repair import PlcHeaderPreview, StationHeaderSample
+from app.core.config import DATA_DIR
 
-CONFIG_FILE = "db_config.json"
+CONFIG_FILE = str(DATA_DIR / "db_config.json")
 
 class CellRepositoryImpl(ICellRepository):
     def __init__(self, session: Session):
@@ -329,6 +338,14 @@ class OperationRepositoryImpl(IOperationRepository):
 
 
 class DbConfigRepositoryImpl(IDbConfigRepository):
+    def create_individual_record_pull_job(self, setup: IndividualRecordPullJobSetup) -> IndividualRecordPullJobCreated:
+        return db_manager.create_individual_record_pull_job(setup)
+
+    def update_individual_record_pull_source(
+        self, group_id: int, change: IndividualRecordPullSourceChange,
+    ) -> IndividualRecordPullSourceState:
+        return db_manager.update_individual_record_pull_source(group_id, change)
+
     def get_config(self) -> DbConfig:
         if os.path.exists(CONFIG_FILE):
             try:
@@ -374,10 +391,41 @@ class DbConfigRepositoryImpl(IDbConfigRepository):
             "available_databases": config.available_databases
         }
         with open(CONFIG_FILE, 'w') as f:
-            json.dump(data, f, indent=4)
+            json.dump({**data, "sites": site_store.load_sites()}, f, indent=4)
 
         # When config is saved, let the DatabaseManager reinitialize with it!
         db_manager.initialize(data)
+
+    def list_sites(self) -> List[SiteInfo]:
+        current = self.get_config()
+        active_server = {"host": current.host, "port": current.port}
+        return [
+            SiteInfo(
+                id=s["id"], name=s["name"], databases=s["databases"],
+                active=site_store.same_server(active_server, s),
+            )
+            for s in site_store.load_sites()
+        ]
+
+    def switch_site(self, site_id: str) -> DbConfig:
+        site = next((s for s in site_store.load_sites() if s["id"] == site_id), None)
+        if site is None:
+            raise ValueError(f"Unknown site '{site_id}'.")
+        database = site_store.initial_database(site)
+        ok, message = db_manager.test_connection({
+            "host": site["host"], "port": site["port"], "database": database,
+            "user": site["user"], "pass": site["pass"], "driver": site["driver"],
+        })
+        if not ok:
+            raise ValueError(f"Could not connect to site '{site['name']}': {message}")
+        cfg = DbConfig(
+            host=site["host"], port=site["port"], database=database,
+            user=site["user"], pass_=site["pass"], driver=site["driver"],
+            status="connected", is_simulation=False,
+            available_databases=site["databases"],
+        )
+        self.save_config(cfg)
+        return cfg
 
     def test_connection(self, config: DbConfig) -> bool:
         data = {
@@ -412,6 +460,33 @@ class DbConfigRepositoryImpl(IDbConfigRepository):
 class TraceRepositoryImpl(ITraceRepository):
     def __init__(self, session: Session):
         self.session = session
+
+    def station_header_samples(self, db_name: str, station_op: int, station_id: str) -> list[StationHeaderSample]:
+        return station_header_samples(self.session.connection(), db_name, station_op, station_id)
+
+    def preview_plc_header_repair(self, db_name: str, station_op: int, sample_id: int, verify_buffer: bool = False) -> PlcHeaderPreview:
+        connection = self.session.connection()
+        odbc = connection.connection.driver_connection
+        previous_timeout = odbc.timeout
+        odbc.timeout = 75 if verify_buffer else 30
+        try:
+            return preview_plc_header_repair(connection, db_name, station_op, sample_id, verify_buffer)
+        finally:
+            odbc.timeout = previous_timeout
+
+    def preview_queued_empty_token_repair(self, db_name: str, station_op: int) -> tuple[int, str | None]:
+        connection = self.session.connection()
+        odbc = connection.connection.driver_connection
+        previous_timeout = odbc.timeout
+        odbc.timeout = 95
+        try:
+            count, latest_id = connection.execute(
+                text(queued_empty_token_count_sql(db_name)), {"station_op": station_op},
+            ).one()
+        finally:
+            odbc.timeout = previous_timeout
+
+        return count, queued_empty_token_update_sql(db_name, station_op, latest_id) if count else None
 
     def get_buffer_records(self, top: int = 200) -> List[dict]:
         result = self.session.execute(

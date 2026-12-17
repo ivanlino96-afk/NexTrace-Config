@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { RecordPullGroup } from '../../domain/entities';
 import { ApiService } from '../../data/datasources/api';
+import { captureInitialRecordPullCounts } from '../viewmodels/useRecordPullPendingByStation';
 import { ToastType } from './Toast';
 
 type Phase = 'input' | 'preview' | 'executing' | 'success' | 'error';
@@ -249,17 +250,19 @@ export default function CreateAgentJobModal({ pullGroups, onClose, onToast }: Pr
   }
 
   async function handleCreate() {
-    if (form.groupId === '') return;
+    const groupId = form.groupId;
+    if (groupId === '') return;
     setPhase('executing');
     try {
       const result = await ApiService.createAgentJob({
         job_name:             form.jobName.trim(),
-        group_id:             form.groupId as number,
+        group_id:             groupId,
         freq_subday_type:     FREQ_SUBDAY_MAP[form.scheduleType],
         freq_subday_interval: form.scheduleType === 'once' ? 0 : parseInt(form.interval) || 30,
         start_time_int:       toStartTimeInt(form.startTime),
         enabled:              form.enabled,
       });
+      if (result.success) void captureInitialRecordPullCounts(groupId);
       setCreatedJobName(result.job_name);
       setPhase('success');
       onToast(`Job "${result.job_name}" created successfully`, 'success');

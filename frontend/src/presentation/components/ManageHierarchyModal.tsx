@@ -50,7 +50,7 @@ export default function ManageHierarchyModal({ onClose, onToast }: ManageHierarc
           </button>
         </div>
 
-        <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-slate-800 h-[420px]">
+        <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-slate-800 max-h-[70vh] overflow-y-auto sm:overflow-visible sm:h-[420px]">
           <HierarchyColumn
             icon={<Factory className="w-3.5 h-3.5" />}
             title="Plants"

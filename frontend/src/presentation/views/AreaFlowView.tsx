@@ -377,7 +377,7 @@ function AreaFlowViewInner({ onOpenWorkflow, onToast }: AreaFlowViewProps) {
 
   return (
     <div className="flex-1 flex overflow-hidden h-full bg-slate-100 dark:bg-slate-950">
-      <aside className="w-72 shrink-0 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+      <aside className="w-44 sm:w-56 lg:w-72 shrink-0 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="px-4 pt-4 pb-3 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
           <p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Scope</p>
           <select

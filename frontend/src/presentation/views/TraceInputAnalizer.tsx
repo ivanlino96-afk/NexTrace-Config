@@ -46,7 +46,7 @@ import OwnerPicker, { Avatar as OwnerAvatar, TEAM_MEMBERS } from '../components/
 import MachinesByCellModal from '../components/MachinesByCellModal';
 import Plt68MachinesByAreaModal from '../components/Plt68MachinesByAreaModal';
 import { exportReportToPptx, ReportPptxExportInput, PptxTimelineData, PptxStatusKey } from '../viewmodels/reportPptxExport';
-import { getStationsByErrorForDbUseCase, getMappingAuditStateUseCase } from '../../di';
+import { useReportMapping } from '../viewmodels/useReportMapping';
 
 interface ParsedStation {
   opNumber: number;
@@ -180,14 +180,6 @@ export default function TraceInputAnalizer({
     try { return localStorage.getItem(ACTIVE_PLANT_KEY); } catch { return null; }
   });
   const keyFor = (base: string) => activePlantId ? `${base}__${activePlantId}` : base;
-  const setActivePlantId = (id: string | null) => {
-    setActivePlantIdRaw(id);
-    try {
-      if (id) localStorage.setItem(ACTIVE_PLANT_KEY, id);
-      else localStorage.removeItem(ACTIVE_PLANT_KEY);
-    } catch { /* ignore */ }
-  };
-
   // P68's dbs exist but have no lines/stations mapped yet — seed its Time Plan from
   // the schedule the user shared (Ford/BMW/GM/Stellantis, 3 weeks each in series,
   // starting Mon Dec 21, 2026 right after P61) so it shows up the first time P68 is
@@ -257,19 +249,31 @@ export default function TraceInputAnalizer({
       });
     } catch { return []; }
   };
-  const loadProjectsForActivePlant = (): NHCProject[] => {
-    const existing = loadProjects(keyFor(PROJECTS_KEY));
-    if (existing.length === 0 && activePlantId === P68_PLANT_ID) {
+  const projectStorageKey = (plantId: string | null) => plantId ? `${PROJECTS_KEY}__${plantId}` : PROJECTS_KEY;
+  const loadProjectsForPlant = (plantId: string | null): NHCProject[] => {
+    const storageKey = projectStorageKey(plantId);
+    const existing = loadProjects(storageKey);
+    if (existing.length === 0 && plantId === P68_PLANT_ID) {
       const seeded = buildP68Projects();
-      localStorage.setItem(keyFor(PROJECTS_KEY), JSON.stringify(seeded));
+      localStorage.setItem(storageKey, JSON.stringify(seeded));
       return seeded;
     }
     return existing;
   };
-  const [projects, setProjects] = useState<NHCProject[]>(() => loadProjectsForActivePlant());
+  const [projects, setProjects] = useState<NHCProject[]>(() => loadProjectsForPlant(activePlantId));
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [reportSettingsOpen, setReportSettingsOpen] = useState(false);
   const [selectedProject, setSelectedProject] = useState<NHCProject | null>(null);
+
+  const setActivePlantId = (id: string | null) => {
+    if (id === activePlantId) return;
+    setProjects(loadProjectsForPlant(id));
+    setActivePlantIdRaw(id);
+    try {
+      if (id) localStorage.setItem(ACTIVE_PLANT_KEY, id);
+      else localStorage.removeItem(ACTIVE_PLANT_KEY);
+    } catch { /* ignore */ }
+  };
 
   const handleSaveProject = (p: NHCProject) => {
     const next = [{ ...p, updatedAt: p.createdAt }, ...projects];
@@ -290,73 +294,7 @@ export default function TraceInputAnalizer({
     localStorage.setItem(keyFor(PROJECTS_KEY), JSON.stringify(next));
   };
 
-  // Auto-calc "Information Mapping" (phase4) for every project from its own db's Mapping
-  // Audit, and persist it so the project list reflects new checkboxes right away — without
-  // needing to open each project's detail modal. Keyed by id+targetDb only (not phases), so
-  // this doesn't refire when it writes back the computed value.
-  const projectSignature = projects.map(p => `${p.id}:${p.targetDb}:${p.manualMachines?.enabled ? `m${p.manualMachines.total}-${p.manualMachines.mapped}` : ''}`).join('|');
-  // Mapped/total counts per project's own db (raw, pre-rounding) — feeds the Progress by
-  // Label cards and the project-list summary strip so they show real Mapping Audit counts
-  // instead of re-deriving them from the already-rounded phase4 percent.
-  const [mappingCounts, setMappingCounts] = useState<Record<string, { mapped: number; total: number; withError: number }>>({});
-  // Surfaced instead of swallowed so a broken fetch (wrong targetDb, unreachable sibling db,
-  // auth issue) shows up next to the numbers instead of just leaving them blank with no clue.
-  const [mappingErrors, setMappingErrors] = useState<Record<string, string>>({});
-  useEffect(() => {
-    if (!projects.length) return;
-    let cancelled = false;
-    (async () => {
-      const pctById = new Map<string, number>();
-      const countsById = new Map<string, { mapped: number; total: number; withError: number }>();
-      const errorsById = new Map<string, string>();
-      await Promise.all(projects.map(async (project) => {
-        // Manual override (Report Settings): no live db for this line yet — skip the
-        // network fetch entirely and feed the typed-in numbers through the same path.
-        if (project.manualMachines?.enabled) {
-          const { total, mapped } = project.manualMachines;
-          pctById.set(project.id, total > 0 ? Math.round((mapped / total) * 100) : 0);
-          countsById.set(project.id, { mapped, total, withError: 0 });
-          return;
-        }
-        try {
-          const [state, stationsForDb] = await Promise.all([
-            getMappingAuditStateUseCase.execute(project.targetDb),
-            getStationsByErrorForDbUseCase.execute(project.targetDb),
-          ]);
-          const mappedSet = new Set(state.mappedStationKeys);
-          const total = stationsForDb.length;
-          const mapped = stationsForDb.filter(s => mappedSet.has(`${s.StationOP}_${s.StationID}`)).length;
-          const withError = stationsForDb.filter(s => s.With_Error > 0).length;
-          pctById.set(project.id, total > 0 ? Math.round((mapped / total) * 100) : 0);
-          countsById.set(project.id, { mapped, total, withError });
-        } catch (e) {
-          errorsById.set(project.id, e instanceof Error ? e.message : 'Mapping Audit fetch failed');
-        }
-      }));
-      if (cancelled) return;
-      setMappingCounts(prev => countsById.size > 0 ? { ...prev, ...Object.fromEntries(countsById) } : prev);
-      setMappingErrors(Object.fromEntries(errorsById));
-      if (pctById.size === 0) return;
-      setProjects(prev => {
-        let changed = false;
-        const next = prev.map(p => {
-          const pct = pctById.get(p.id);
-          if (pct === undefined || p.phases.phase4 === pct) return p;
-          changed = true;
-          const nextPhases = { ...p.phases, phase0: p.phases.phase0 ?? 100, phase4: pct };
-          if (nextPhases.phase3 >= 10) { nextPhases.phase1 = 100; nextPhases.phase2 = 100; }
-          const implementationPercent = Math.round(
-            (nextPhases.phase0 + nextPhases.phase1 + nextPhases.phase2 + nextPhases.phase3 + nextPhases.phase4 + nextPhases.phase5) / 6
-          );
-          return { ...p, phases: nextPhases, implementationPercent };
-        });
-        if (changed) localStorage.setItem(keyFor(PROJECTS_KEY), JSON.stringify(next));
-        return changed ? next : prev;
-      });
-    })();
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectSignature]);
+  const { mappingCounts, mappingErrors, updateMappingCounts } = useReportMapping(projects, projectStorageKey(activePlantId), setProjects);
 
   // The plant list itself is NOT plant-scoped — it's the thing you switch between,
   // so it always lives at this one fixed key regardless of activePlantId.
@@ -656,13 +594,10 @@ export default function TraceInputAnalizer({
   const isFirstPlantRender = useRef(true);
   useEffect(() => {
     if (isFirstPlantRender.current) { isFirstPlantRender.current = false; return; }
-    setProjects(loadProjectsForActivePlant());
     setAreaLabels(loadLabelsForActivePlant());
     setExecReport(loadExecReport(keyFor(EXEC_REPORT_KEY)));
     setTimePlanConfig(loadTimePlanConfig(keyFor(TIME_PLAN_CONFIG_KEY)));
     setLineOrder(loadLineOrderForActivePlant());
-    setMappingCounts({});
-    setMappingErrors({});
     setSelectedLabelFilter(null);
     setSelectedProject(null);
     setCreateProjectOpen(false);
@@ -697,19 +632,17 @@ export default function TraceInputAnalizer({
   }, [projects]);
 
   const labelStats = useMemo(() => {
-    const map: Record<string, { count: number; totalImpl: number; totalMachines: number; configuredMachines: number; completed: number; mappingMapped: number; mappingTotal: number; mappingWithError: number; mappingErrors: { project: string; targetDb: string; message: string }[] }> = {};
+    const map: Record<string, { count: number; totalImpl: number; totalMachines: number; configuredMachines: number; completed: number; mappingMapped: number; mappingTotal: number; mappingWithError: number }> = {};
     const seenDbByLabel: Record<string, Set<string>> = {};
     projects.forEach(p => {
       const key = p.area?.trim() || '';
       if (!key) return;
-      if (!map[key]) map[key] = { count: 0, totalImpl: 0, totalMachines: 0, configuredMachines: 0, completed: 0, mappingMapped: 0, mappingTotal: 0, mappingWithError: 0, mappingErrors: [] };
+      if (!map[key]) map[key] = { count: 0, totalImpl: 0, totalMachines: 0, configuredMachines: 0, completed: 0, mappingMapped: 0, mappingTotal: 0, mappingWithError: 0 };
       map[key].count++;
       map[key].totalImpl += p.implementationPercent ?? 0;
       map[key].totalMachines += p.totalMachines;
       map[key].configuredMachines += Math.round((p.phases?.phase3 ?? 0) / 100 * p.totalMachines);
       if ((p.implementationPercent ?? 0) === 100) map[key].completed++;
-      const err = mappingErrors[p.id];
-      if (err) map[key].mappingErrors.push({ project: p.name, targetDb: p.targetDb, message: err });
       // Dedup by targetDb: projects sharing a db would otherwise double-count its stations.
       // A manual-override project has no real shared db, so it dedups by its own id instead.
       const dedupKey = p.manualMachines?.enabled ? `manual:${p.id}` : p.targetDb;
@@ -721,7 +654,7 @@ export default function TraceInputAnalizer({
       }
     });
     return map;
-  }, [projects, mappingCounts, mappingErrors]);
+  }, [projects, mappingCounts]);
 
   // PPTX export — same 6 phases/colors as ProjectDetailModal's PHASES and the same
   // ok/contained/warning/risk status palette the Project Status card uses on screen, kept
@@ -2525,12 +2458,14 @@ export default function TraceInputAnalizer({
               const displayImpl = isAllSelected ? avgImplAll : (hasSelData ? Math.round(selStats!.totalImpl / selStats!.count) : 0);
               const displayMappingTotal = isAllSelected ? mappingAllAgg.total : (hasSelData ? selStats!.mappingTotal : 0);
               const displayMappingMapped = isAllSelected ? mappingAllAgg.mapped : (hasSelData ? selStats!.mappingMapped : 0);
-              // Surfaced so a wrong/unreachable number is diagnosable from the screen itself
-              // instead of silently showing 0 — this was dropped when the old label cards
-              // were replaced and is restored here.
-              const activeMappingErrors = hasSelData
-                ? selStats!.mappingErrors
-                : areaLabels.flatMap(l => labelStats[l]?.mappingErrors ?? []);
+              const activeMappingProjects = isAllSelected ? projects : projects.filter(p => p.area?.trim() === selectedLabelFilter);
+              const isMappingLoading = isAllSelected
+                ? !mappingDataReady
+                : activeMappingProjects.some(p => mappingCounts[p.id] === undefined && mappingErrors[p.id] === undefined);
+              const activeMappingErrors = activeMappingProjects.flatMap(p => {
+                const message = mappingErrors[p.id];
+                return message === undefined ? [] : [`${p.name} (${p.targetDb}) — ${message}`];
+              });
               const selProjectForDb = selectedLabelFilter ? projects.find(p => p.area?.trim() === selectedLabelFilter) : undefined;
               const activeTargetDb = selProjectForDb
                 ? (selProjectForDb.manualMachines?.enabled ? 'Manual entry (no live db)' : selProjectForDb.targetDb)
@@ -2598,10 +2533,10 @@ export default function TraceInputAnalizer({
               const fmtDateTime = (iso?: string) => iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 
               return (
-                <div style={{ display: 'flex', gap: 28 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 28 }}>
 
                   {/* ── Sidebar: status narrative, always visible ── */}
-                  <div style={{ width: 360, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 16 }}>
+                  <div style={{ width: 360, maxWidth: '100%', flex: '0 1 360px', display: 'flex', flexDirection: 'column', gap: 16 }}>
                     <div>
                       <span style={{ fontSize: 9.5, fontWeight: 800, letterSpacing: '0.12em', color: '#DC0202' }}>NEXTRACE HIERARCHY ROLLOUT</span>
                       <h2 style={{ margin: '4px 0 0', fontSize: 16, fontWeight: 800, color: '#0F172A', lineHeight: 1.25 }}>Weekly Executive Status Report</h2>
@@ -2619,7 +2554,7 @@ export default function TraceInputAnalizer({
                     )}
                     {activeMappingErrors.length > 0 && (
                       <p style={{ margin: 0, fontSize: 10, fontWeight: 700, color: '#DC2626', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 8, padding: '7px 10px' }}>
-                        ⚠ Mapping Audit unreachable: {activeMappingErrors.map(e => `${e.project} (${e.targetDb}) — ${e.message}`).join(' · ')}
+                        ⚠ Mapping Audit unreachable: {activeMappingErrors.join(' · ')}
                       </p>
                     )}
 
@@ -2655,10 +2590,24 @@ export default function TraceInputAnalizer({
                       style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 18, padding: 18, minHeight: 210, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 10px rgba(15,23,42,0.06)', cursor: selProjectForDb && (activePlantId === P68_PLANT_ID || !selProjectForDb.manualMachines?.enabled) ? 'pointer' : 'default' }}
                     >
                       <p style={{ margin: 0, fontSize: 11, fontWeight: 800, letterSpacing: '0.08em', color: '#94A3B8' }}>MACHINES MAPPED</p>
-                      <p style={{ margin: '8px 0 8px', fontSize: 42, fontWeight: 900, color: '#0F172A', lineHeight: 1 }}>{displayMappingMapped} <span style={{ fontSize: 18, fontWeight: 700, color: '#94A3B8' }}>/ {displayMappingTotal}</span></p>
-                      <div style={{ width: '100%', height: 9, borderRadius: 999, backgroundColor: '#E2E8F0' }}><div style={{ width: `${mappingPct}%`, height: '100%', borderRadius: 999, backgroundColor: '#0284C7', transition: 'width 0.6s ease-out' }} /></div>
-                      <div style={{ marginTop: 12, paddingTop: 10, width: '100%', borderTop: '1px solid #F1F5F9', textAlign: 'center' }}>
-                        <span style={{ fontSize: 10.5, fontWeight: 700, color: '#0284C7' }}>{mappingPct}% complete</span>
+                      <div className="flex min-h-[112px] w-full items-center justify-center">
+                        <AnimatePresence initial={false}>
+                          {isMappingLoading ? (
+                            <motion.div key="loading" role="status" exit={{ opacity: 0, transition: { duration: 0 } }} className="flex items-center gap-2 text-xs font-bold text-sky-700">
+                              <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" /> Loading machines…
+                            </motion.div>
+                          ) : activeMappingErrors.length > 0 ? (
+                            <motion.p key="error" exit={{ opacity: 0, transition: { duration: 0 } }} className="text-xs font-bold text-slate-500">Count unavailable</motion.p>
+                          ) : (
+                            <motion.div key="counts" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0 } }} className="w-full text-center">
+                              <p style={{ margin: '8px 0', fontSize: 42, fontWeight: 900, color: '#0F172A', lineHeight: 1 }}>{displayMappingMapped} <span style={{ fontSize: 18, fontWeight: 700, color: '#94A3B8' }}>/ {displayMappingTotal}</span></p>
+                              <div style={{ width: '100%', height: 9, borderRadius: 999, backgroundColor: '#E2E8F0' }}><div style={{ width: `${mappingPct}%`, height: '100%', borderRadius: 999, backgroundColor: '#0284C7', transition: 'width 0.6s ease-out' }} /></div>
+                              <div style={{ marginTop: 12, paddingTop: 10, width: '100%', borderTop: '1px solid #F1F5F9', textAlign: 'center' }}>
+                                <span style={{ fontSize: 10.5, fontWeight: 700, color: '#0284C7' }}>{mappingPct}% complete</span>
+                              </div>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
                       </div>
                     </div>
 
@@ -2705,7 +2654,7 @@ export default function TraceInputAnalizer({
                   </div>
 
                   {/* ── Main: execution ── */}
-                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+                  <div style={{ flex: '1 1 420px', display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
 
                     {/* Working Today / Completed / Decisions Needed / Risks — one box, 4 sections */}
                     <div style={{ backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: 16, padding: 14, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
@@ -3068,7 +3017,7 @@ export default function TraceInputAnalizer({
                       targetDb={selProjectForDb.targetDb}
                       lineLabel={selectedLabelFilter ?? selProjectForDb.area}
                       onClose={() => setMachinesModalOpen(false)}
-                      onCountsChange={counts => setMappingCounts(prev => ({ ...prev, [selProjectForDb.id]: counts }))}
+                      onCountsChange={counts => updateMappingCounts(selProjectForDb.targetDb, counts)}
                     />
                   )}
 

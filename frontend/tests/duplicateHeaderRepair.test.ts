@@ -1,0 +1,60 @@
+import { scopeHeaderVariant } from '../src/presentation/viewmodels/mappingVariant';
+import assert from 'node:assert/strict';
+import { planDuplicateRepair, simulateHeaderRepair, suggestDuplicateEdits } from '../src/presentation/viewmodels/duplicateHeaderRepair';
+import { buildScopedHeaderUpdate } from '../src/presentation/viewmodels/emptyHeaderRepair';
+import type { ErrorVariantDetail } from '../src/domain/entities';
+
+const headers = [
+  'TORQUE', 'ANGLE', 'RUNDOWN ANGLE', 'EA STRAP PART NUMBER', 'SUB STRAP PART NUMBER',
+  'SUB STRAP LOT NUMBER', 'SUB STRAP PART NUMBER', 'TORQUE RETRY 1', 'ANGLE RETRY 1',
+  'RUNDOWN RETRY 1', 'TORQUE RETRY 2', 'ANGLE RETRY 2', 'RUNDOWN RETRY 2',
+  'TORQUE RETRY 3', 'ANGLE RETRY 3', 'RUNDOWN RETRY 3', 'PRIMERA PIEZA',
+];
+const variant: ErrorVariantDetail = {
+  variant: 'duplicate_columns', station_id: 'SD803099X01', sample_id: 129712558, Records: 4145,
+  pattern_sql: null, headers, dup_headers: [headers[6]], message: 'UNKNOWN COLUMN(s) PRIMERA PIEZA.',
+};
+const scoped = scopeHeaderVariant(variant, 133933441);
+const filter = scoped.pattern_sql!;
+assert.match(filter, /StationID COLLATE Latin1_General_100_BIN2 = N'SD803099X01'/);
+assert.match(filter, /ID BETWEEN 129712558 AND 133933441/);
+assert.match(filter, /OPENJSON.* = 34 AND NOT EXISTS/);
+assert.match(filter, /WHEN 8 THEN N'SUB STRAP PART NUMBER'.*WHEN 12 THEN N'SUB STRAP PART NUMBER'/);
+assert.ok(!filter.includes('ERROR_MESSAGE'));
+assert.equal(scopeHeaderVariant({ ...variant, station_id: null }, 133933441).pattern_sql, null);
+assert.equal(scopeHeaderVariant(variant, 0).pattern_sql, null);
+assert.equal(scopeHeaderVariant({ ...variant, variant: 'missing_columns' }, 133933441).pattern_sql, null);
+assert.match(scopeHeaderVariant({ ...variant, pattern_sql: '(ID = 42)' }, 133933441).pattern_sql!, /ID = 42/);
+assert.match(scopeHeaderVariant({ ...variant, station_id: "S'1" }, 133933441).pattern_sql!, /S''1/);
+
+const rows = headers.map((header, pos) => ({ header, pos }));
+const mapping = [...new Set(headers)].map(NAME_IN_HEADER => ({ NAME_IN_HEADER, Numeric: 0 }));
+mapping.push({ NAME_IN_HEADER: 'SUB STRAP PART NUMBER 2', Numeric: 1 });
+const edits = suggestDuplicateEdits(rows, mapping);
+const plan = planDuplicateRepair(rows, edits, mapping);
+assert.equal(plan.error, '');
+assert.deepEqual(plan.missing, ['SUB STRAP PART NUMBER 2 TEXT']);
+assert.deepEqual(plan.textAlternatives, ['SUB STRAP PART NUMBER 2']);
+assert.deepEqual(plan.actions, [{ pairIndex: 6, action: 'rename', newName: plan.missing[0] }]);
+const sql = buildScopedHeaderUpdate('NexTrace_CD6', 1430, 12, filter, plan.actions, true);
+assert.ok(sql.includes(filter));
+assert.match(sql, /WHEN 12 THEN N'SUB STRAP PART NUMBER 2 TEXT'/);
+assert.match(sql, /PROCESSING_ERROR = 0/);
+assert.match(sql, /b.StationOP = 1430 AND b.PROCESSING_ERROR = 12/);
+assert.ok(!sql.includes('CHARINDEX'));
+const raw = headers.flatMap((h, i) => [h, i === 6 ? 'S4630331' : i === 3 ? headers[6] : '00']).join(',');
+const expected = raw.split(',');
+expected[12] = plan.missing[0];
+assert.equal(simulateHeaderRepair(raw, plan.actions), expected.join(','));
+assert.equal(simulateHeaderRepair('A,1,A,2', [{ pairIndex: 1, action: 'delete', newName: '' }]), 'A,1');
+assert.equal(planDuplicateRepair(rows, edits, [...mapping, { NAME_IN_HEADER: plan.missing[0], Numeric: 0 }]).missing.length, 0);
+for (const invalid of [headers[6].toLowerCase(), 'bad,name', '', 'SUB STRAP PART NUMBER 2']) {
+  const bad = edits.map(e => e.pos === 6 ? { ...e, newHeader: invalid } : e);
+  assert.ok(planDuplicateRepair(rows, bad, mapping).error);
+}
+const deleted = planDuplicateRepair(rows, edits.map(e => ({ ...e, delete: e.pos === 6 })), mapping);
+assert.equal(deleted.error, '');
+assert.deepEqual(deleted.missing, []);
+assert.match(buildScopedHeaderUpdate('db', 1430, 12, filter, deleted.actions, true), /\[Counter\] = \[Counter\] - 1/);
+const collisions = ['A', 'A', 'A 2', 'A'].map((header, pos) => ({ header, pos }));
+assert.deepEqual(suggestDuplicateEdits(collisions, []).map(e => e.newHeader), ['A', 'A 3', 'A 2', 'A 4']);

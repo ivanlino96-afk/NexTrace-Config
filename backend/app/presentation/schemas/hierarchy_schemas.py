@@ -1,10 +1,15 @@
 from pydantic import BaseModel, Field, RootModel, field_validator
 from typing import List, Optional
 
-from ...domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry
+from ...domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot
+from ...domain.plc_header_repair import PlcHeaderPreview, StationHeaderSample
 
 
 class ServerHealthResponse(RootModel[ServerHealth]):
+    pass
+
+
+class ProcessMonitorResponse(RootModel[ProcessMonitorSnapshot]):
     pass
 
 
@@ -14,6 +19,44 @@ class ParseJobProgressResponse(RootModel[ParseJobProgress]):
 
 class ParseJobHistoryResponse(RootModel[ParseJobHistoryEntry]):
     pass
+
+
+class IndividualRecordPullSourceRequest(BaseModel):
+    destination_database: str = Field(min_length=1, max_length=128)
+    station_id: str = Field(min_length=1, max_length=128)
+    job_name: str = Field(min_length=1, max_length=128)
+    expected_source_id: int = Field(ge=1, le=2_147_483_647)
+    source_id: Optional[int] = Field(default=None, ge=1, le=2_147_483_647)
+    reset_last_rec_id: bool = False
+    records_per_pull: Optional[int] = Field(default=None, ge=1, le=2_147_483_647)
+    job_enabled: Optional[bool] = None
+
+
+class IndividualRecordPullJobRequest(BaseModel):
+    station_id: str = Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9_-]+$")
+    area: str = Field(min_length=1, max_length=50)
+    source_id: int = Field(ge=1, le=2_147_483_647)
+    destination_id: int = Field(ge=1, le=2_147_483_647)
+    data_functions: str = Field(max_length=100, pattern=r"^\d+(?:\s*,\s*\d+)*$")
+    records_per_pull: int = Field(ge=1, le=2_147_483_647)
+    interval_seconds: int = Field(ge=10, le=86_399)
+    start_time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    initial_cursor: Optional[int] = Field(default=None, ge=0, le=2_147_483_647)
+    migrate_assignment_id: Optional[int] = Field(default=None, ge=1, le=2_147_483_647)
+    existing_group_id: Optional[int] = Field(default=None, ge=1, le=2_147_483_647)
+    job_name: Optional[str] = Field(default=None, max_length=117)
+
+    @field_validator('area')
+    @classmethod
+    def validate_area(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError('Enter an area name.')
+        return value.strip()
+
+    @field_validator('job_name')
+    @classmethod
+    def normalize_job_name(cls, value: Optional[str]) -> Optional[str]:
+        return (value or '').strip() or None
 
 
 class CellCreate(BaseModel):
@@ -157,6 +200,20 @@ class OperationResponse(BaseModel):
     DoNotMove: int
 
 
+class SiteSchema(BaseModel):
+    id: str
+    name: str
+    databases: str = ""
+    active: bool = False
+
+
+class SwitchSiteRequest(BaseModel):
+    site_id: str = Field(..., alias="siteId", min_length=1)
+
+    class Config:
+        populate_by_name = True
+
+
 class DbConfigSchema(BaseModel):
     host: str = Field(..., description="Servidor SQL Host")
     port: str = Field("1433")
@@ -167,6 +224,7 @@ class DbConfigSchema(BaseModel):
     status: str = Field("disconnected")
     is_simulation: bool = Field(True, alias="isSimulation")
     available_databases: str = Field("NexTrace_CD6", alias="availableDatabases")
+    sites: List[SiteSchema] = Field(default_factory=list)
 
     class Config:
         populate_by_name = True
@@ -353,6 +411,19 @@ class StationFieldsUpdateRequest(BaseModel):
         if not v.strip():
             raise ValueError('El identificador de estación es obligatorio')
         return v.strip().upper()
+
+
+class QueuedEmptyTokenRepairPreview(BaseModel):
+    records: int
+    sql: str | None
+
+
+class StationHeaderSamplesResponse(RootModel[list[StationHeaderSample]]):
+    pass
+
+
+class PlcHeaderRepairResponse(RootModel[PlcHeaderPreview]):
+    pass
 
 
 class TraceBufferRecord(BaseModel):

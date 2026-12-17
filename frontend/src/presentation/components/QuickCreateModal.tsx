@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Layers, Cpu, Compass, Plus, ArrowLeft, CheckCircle2, ChevronRight, GitBranch } from 'lucide-react';
+import { X, Layers, Cpu, Compass, Plus, ArrowLeft, CheckCircle2, ChevronRight, GitBranch, Pencil } from 'lucide-react';
 import { AssemblyDef } from '../../domain/entities';
 import { CustomDropdown } from './CustomDropdown';
-import AssemblyGenealogyTree from './AssemblyGenealogyTree';
+import AssemblyGenealogyTree, { getDescendantNames } from './AssemblyGenealogyTree';
 
 type Mode = 'cell' | 'component';
 type ComponentStep = 'table' | 'genealogy' | 'form';
@@ -29,6 +29,7 @@ export default function QuickCreateModal({
 }: Props) {
   const [mode, setMode] = useState<Mode>(initialMode);
   const [componentStep, setComponentStep] = useState<ComponentStep>('table');
+  const [editingAssembly, setEditingAssembly] = useState<AssemblyDef | null>(null);
 
   // Cell form state
   const [cellName, setCellName] = useState('');
@@ -41,6 +42,19 @@ export default function QuickCreateModal({
   const [asmLength, setAsmLength] = useState('12');
   const [asmMainSerial, setAsmMainSerial] = useState(true);
   const [asmLoading, setAsmLoading] = useState(false);
+
+  const parentOptions = useMemo(() => {
+    const excluded = editingAssembly ? getDescendantNames(assemblies, editingAssembly.Name) : new Set<string>();
+    if (editingAssembly) excluded.add(editingAssembly.Name);
+    return [
+      { value: '', label: 'No Parent Component', sublabel: 'Root Assembly Component' },
+      ...assemblies.filter(a => !excluded.has(a.Name)).map(a => ({
+        value: a.Name,
+        label: a.Name,
+        sublabel: a.Description,
+      })),
+    ];
+  }, [assemblies, editingAssembly]);
 
   const handleModeSwitch = (m: Mode) => {
     setMode(m);
@@ -63,7 +77,17 @@ export default function QuickCreateModal({
     }
   };
 
-  const handleCreateAssembly = async () => {
+  const openAssemblyForm = (assembly: AssemblyDef | null) => {
+    setEditingAssembly(assembly);
+    setAsmName(assembly?.Name ?? '');
+    setAsmDesc(assembly?.Description ?? '');
+    setAsmParent(assembly?.Parent ?? '');
+    setAsmLength(assembly ? (assembly.SerialLength?.toString() ?? '') : '12');
+    setAsmMainSerial(assembly ? assembly.MainSerial === 1 : true);
+    setComponentStep('form');
+  };
+
+  const handleSaveAssembly = async () => {
     const processedName = asmName.trim().toUpperCase().replace(/\s/g, '_');
     if (!processedName) {
       onToast('Assembly Name is required', 'error');
@@ -73,16 +97,28 @@ export default function QuickCreateModal({
       onToast('Component Name must be 5 characters or fewer', 'error');
       return;
     }
+    const serialLength = asmLength.trim() ? Number(asmLength) : null;
+    if (serialLength !== null && (!Number.isInteger(serialLength) || serialLength < 1)) {
+      onToast('Serial Length must be a positive whole number', 'error');
+      return;
+    }
     setAsmLoading(true);
     try {
-      await onAddAssembly({
+      const definition: Omit<AssemblyDef, 'id'> = {
         Name: processedName,
-        Description: asmDesc.trim() || 'No description',
+        Description: editingAssembly ? asmDesc.trim() : (asmDesc.trim() || 'No description'),
         Parent: asmParent.trim() || null,
         MainSerial: asmMainSerial ? 1 : 0,
-        SerialLength: asmLength ? parseInt(asmLength) || null : null,
-      });
-      onClose();
+        SerialLength: serialLength,
+      };
+      if (editingAssembly) {
+        const updated = await onUpdateAssembly(editingAssembly.id, definition);
+        onToast(`Component '${updated.Name}' updated`, 'success');
+        setComponentStep('table');
+      } else {
+        await onAddAssembly(definition);
+        onClose();
+      }
     } catch {
       // toast handled upstream
     } finally {
@@ -123,6 +159,7 @@ export default function QuickCreateModal({
                 <button
                   type="button"
                   onClick={() => setComponentStep('table')}
+                  aria-label="Back to components"
                   className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -137,6 +174,8 @@ export default function QuickCreateModal({
                     ? 'Assembly Definition Components'
                     : componentStep === 'genealogy'
                     ? 'Component Genealogy'
+                    : editingAssembly
+                    ? `Edit Component ${editingAssembly.Name}`
                     : 'New Assembly Component'}
                 </h2>
               </div>
@@ -232,7 +271,7 @@ export default function QuickCreateModal({
                   className="space-y-4"
                 >
                   {/* Assembly table */}
-                  <div className="border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden">
+                  <div className="border border-slate-200 dark:border-slate-700 rounded-2xl overflow-x-auto">
                     <div className="max-h-72 overflow-y-auto">
                       <table className="w-full text-xs">
                         <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
@@ -242,19 +281,20 @@ export default function QuickCreateModal({
                             <th className="text-left px-4 py-2.5 text-[10px] font-black uppercase tracking-widest text-slate-400">Parent</th>
                             <th className="text-center px-4 py-2.5 text-[10px] font-black uppercase tracking-widest text-slate-400">Serial Len</th>
                             <th className="text-center px-4 py-2.5 text-[10px] font-black uppercase tracking-widest text-slate-400">Main</th>
+                            <th scope="col" className="px-3 py-2.5"><span className="sr-only">Edit</span></th>
                           </tr>
                         </thead>
                         <tbody>
                           {assemblies.length === 0 ? (
                             <tr>
-                              <td colSpan={5} className="text-center py-8 text-slate-400 text-xs">
+                              <td colSpan={6} className="text-center py-8 text-slate-400 text-xs">
                                 No components registered yet
                               </td>
                             </tr>
                           ) : (
                             assemblies.map((asm, idx) => (
                               <tr
-                                key={asm.Name}
+                                key={asm.id}
                                 className={`border-b border-slate-100 dark:border-slate-800 last:border-0 ${
                                   idx % 2 === 0
                                     ? 'bg-white dark:bg-slate-900'
@@ -289,6 +329,17 @@ export default function QuickCreateModal({
                                     <span className="text-slate-300 dark:text-slate-600">—</span>
                                   )}
                                 </td>
+                                <td className="px-3 py-2 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => openAssemblyForm(asm)}
+                                    aria-label={`Edit component ${asm.Name}`}
+                                    title={`Edit component ${asm.Name}`}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-indigo-50 hover:text-indigo-600 focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-slate-400 dark:hover:bg-indigo-950/40 dark:hover:text-indigo-400"
+                                  >
+                                    <Pencil className="w-4 h-4" aria-hidden="true" />
+                                  </button>
+                                </td>
                               </tr>
                             ))
                           )}
@@ -312,7 +363,7 @@ export default function QuickCreateModal({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setComponentStep('form')}
+                        onClick={() => openAssemblyForm(null)}
                         className="bg-sky-600 hover:bg-sky-700 text-white rounded-full px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
                       >
                         <Plus className="w-4 h-4" /> Add New Component
@@ -355,7 +406,7 @@ export default function QuickCreateModal({
 
                     <div className="grid grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase flex items-center justify-between">
+                        <label htmlFor="qcComponentName" className="text-[10px] font-bold tracking-widest text-slate-400 uppercase flex items-center justify-between">
                           Component Name
                           <span className={`font-mono normal-case tracking-normal ${asmName.length >= 5 ? 'text-rose-400' : 'text-slate-400'}`}>
                             {asmName.length}/5
@@ -363,6 +414,7 @@ export default function QuickCreateModal({
                         </label>
                         <input
                           type="text"
+                          id="qcComponentName"
                           maxLength={5}
                           value={asmName}
                           onChange={(e) => setAsmName(e.target.value)}
@@ -372,11 +424,13 @@ export default function QuickCreateModal({
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
+                        <label htmlFor="qcSerialLength" className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
                           Serial Length
                         </label>
                         <input
                           type="number"
+                          id="qcSerialLength"
+                          min={1}
                           value={asmLength}
                           onChange={(e) => setAsmLength(e.target.value)}
                           className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-3 py-2.5 text-xs font-medium focus:outline-none focus:border-indigo-500 dark:text-slate-100"
@@ -386,11 +440,13 @@ export default function QuickCreateModal({
                     </div>
 
                     <div className="space-y-1">
-                      <label className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
+                      <label htmlFor="qcDescription" className="text-[10px] font-bold tracking-widest text-slate-400 uppercase block">
                         Description
                       </label>
                       <input
                         type="text"
+                        id="qcDescription"
+                        maxLength={150}
                         value={asmDesc}
                         onChange={(e) => setAsmDesc(e.target.value)}
                         className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-xl px-4 py-2.5 text-xs font-medium focus:outline-none focus:border-indigo-500 dark:text-slate-100"
@@ -403,14 +459,7 @@ export default function QuickCreateModal({
                         Parent Component
                       </label>
                       <CustomDropdown
-                        options={[
-                          { value: '', label: 'No Parent Component', sublabel: 'Root Assembly Component' },
-                          ...assemblies.map((a) => ({
-                            value: a.Name,
-                            label: a.Name,
-                            sublabel: a.Description,
-                          })),
-                        ]}
+                        options={parentOptions}
                         selectedValue={asmParent}
                         onSelect={(val) => setAsmParent(String(val))}
                         placeholder="No Parent Component"
@@ -435,11 +484,11 @@ export default function QuickCreateModal({
 
                   <button
                     type="button"
-                    onClick={handleCreateAssembly}
+                    onClick={handleSaveAssembly}
                     disabled={asmLoading}
                     className="w-full bg-[#0B192C] hover:bg-slate-800 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md disabled:opacity-50"
                   >
-                    {asmLoading ? 'Registering…' : 'Register Component in TA_ASSEMBLY_DEF'}
+                    {editingAssembly ? (asmLoading ? 'Saving…' : 'Save Changes') : (asmLoading ? 'Registering…' : 'Register Component in TA_ASSEMBLY_DEF')}
                   </button>
                 </motion.div>
               )}

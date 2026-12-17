@@ -12,7 +12,7 @@ echo  [1/2] Sincronizando dependencias del Backend...
 "C:\Users\nz5662\AppData\Local\Python\bin\python.exe" -m pip install -q -r "C:\Users\nz5662\Documents\NexTrace\NexTarce Configurator\backend\requirements.txt"
 
 echo  [1/2] Levantando Backend en puerto 8000...
-start "NexTrace Backend" cmd /k "cd /d "C:\Users\nz5662\Documents\NexTrace\NexTarce Configurator\backend" && "C:\Users\nz5662\AppData\Local\Python\bin\python.exe" -m uvicorn app.main:app --port 8000 --reload || pause"
+start "NexTrace Backend" cmd /k "cd /d "C:\Users\nz5662\Documents\NexTrace\NexTarce Configurator\backend" && "C:\Users\nz5662\AppData\Local\Python\bin\python.exe" -m uvicorn app.main:app --port 8000 || pause"
 
 REM Espera 2 segundos para que el backend inicie primero
 timeout /t 2 /nobreak > nul

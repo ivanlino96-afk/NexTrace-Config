@@ -26,6 +26,7 @@ export interface KpiCardProps {
   trend?: KpiTrend | null;
   caption?: string;
   progress?: KpiCardProgress;
+  children?: ReactNode;
 }
 
 function TrendBadge({ trend }: { trend: KpiTrend }) {
@@ -44,11 +45,11 @@ function TrendBadge({ trend }: { trend: KpiTrend }) {
   );
 }
 
-export default function KpiCard({ label, value, icon, accent = 'sky', trend, caption, progress }: KpiCardProps) {
+export default function KpiCard({ label, value, icon, accent = 'sky', trend, caption, progress, children }: KpiCardProps) {
   const fallbackCaption = trend && caption === undefined && progress === undefined ? trend.caption : undefined;
 
   return (
-    <div className="flex-1 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-100 dark:border-neutral-800 shadow-sm px-4 py-5 flex flex-col gap-3">
+    <div className="flex-1 min-w-0 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-100 dark:border-neutral-800 shadow-sm px-4 py-5 flex flex-col gap-3">
       <div className="flex items-center gap-3">
         <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${KPI_ACCENT[accent]}`}>
           {icon}
@@ -64,7 +65,7 @@ export default function KpiCard({ label, value, icon, accent = 'sky', trend, cap
         </div>
       </div>
 
-      {progress ? (
+      {children ?? (progress ? (
         <div>
           <div className="h-1.5 rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden">
             <div
@@ -76,7 +77,7 @@ export default function KpiCard({ label, value, icon, accent = 'sky', trend, cap
         </div>
       ) : (
         (caption ?? fallbackCaption) && <p className="text-[10px] text-neutral-400 mt-0.5">{caption ?? fallbackCaption}</p>
-      )}
+      ))}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   ShieldAlert, Wifi, Key, Save, Loader2, Server, Database, Sun, Palette,
   Plus, Trash2, ClipboardCheck, Link2, SlidersHorizontal, ArrowLeftRight, Layers, MapPin, Cpu, FlaskConical, BriefcaseBusiness, Search, Power,
-  Users, Mail, X, Upload, UserPlus, Building2,
+  Users, Mail, X, ShieldCheck, Upload, UserPlus, Building2,
   Flame, Coffee, FileText, Code2, Table2, CheckCircle2, Circle, AlertCircle, Sparkles, Activity,
 } from 'lucide-react';
 import { DbConfig, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SqlAgentJob, PlantUser } from '../../domain/entities';
@@ -11,6 +11,7 @@ import { ApiService } from '../../data/datasources/api';
 import { useSettingsViewModel } from '../viewmodels/useSettingsViewModel';
 import { ToastType } from '../components/Toast';
 import { CustomDropdown } from '../components/CustomDropdown';
+import UserAccessSection from '../components/UserAccessSection';
 import { useDatabase } from '../context/DatabaseContext';
 import { useAuth } from '../context/AuthContext';
 import CreateRecordPullDestinationWizardModal from '../components/CreateRecordPullDestinationWizardModal';
@@ -27,13 +28,13 @@ import RecordPullGroupHistoryModal from '../components/RecordPullGroupHistoryMod
 import DangerConfirmModal from '../components/DangerConfirmModal';
 import ServerHealthView from './ServerHealthView';
 
-type SectionId = 'generals' | 'database' | 'server-health' | 'relations' | 'record-pulls' | 'sql-jobs' | 'users';
+type SectionId = 'generals' | 'database' | 'server-health' | 'relations' | 'record-pulls' | 'sql-jobs' | 'users' | 'access';
 
 
 interface DbConnectionSettingsProps {
   dbConfig: DbConfig | null;
   setDbConfig: (config: DbConfig) => void;
-  userRole: 'admin' | 'engineer';
+  userRole: 'admin' | 'viewer';
   onToast: (msg: string, type: ToastType) => void;
 }
 
@@ -381,7 +382,7 @@ export default function DbConnectionSettings({
     .map(db => db.trim())
     .filter(Boolean);
 
-  const isLocked = userRole === 'engineer';
+  const isLocked = userRole === 'viewer';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -400,6 +401,7 @@ export default function DbConnectionSettings({
     { id: 'record-pulls', label: 'Record Pulls', icon: <Link2 className="w-5 h-5" /> },
     { id: 'sql-jobs',     label: 'SQL Jobs',     icon: <BriefcaseBusiness className="w-5 h-5" /> },
     { id: 'users',        label: 'Users',        icon: <Users className="w-5 h-5" /> },
+    { id: 'access',       label: 'User Access',  icon: <ShieldCheck className="w-5 h-5" /> },
   ];
 
   const sectionTitles: Record<SectionId, string> = {
@@ -410,6 +412,7 @@ export default function DbConnectionSettings({
     'record-pulls':'Record Pull Sources',
     'sql-jobs':    'SQL Agent Jobs',
     users:         'Users by Plant',
+    access:        'User Access',
   };
 
   return (
@@ -1569,6 +1572,18 @@ export default function DbConnectionSettings({
                       </div>
                     )}
                   </div>
+                </motion.div>
+              )}
+
+              {activeSection === 'access' && (
+                <motion.div
+                  key="access"
+                  initial={{ opacity: 0, y: 15 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -15 }}
+                  transition={{ duration: 0.18 }}
+                >
+                  <UserAccessSection onToast={onToast} />
                 </motion.div>
               )}
 

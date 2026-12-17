@@ -17,7 +17,8 @@ import {
   TraceMappingRow, TraceAuditGroup, TraceBufferDataSample,
   TraceBufferRecord, TraceErrorCodeSummary, JobHistoryRecord, JobStepHistoryRecord,
   IndexFragmentationRecord, AssemblyDef, ErrorVariantDetail, LookupQueryResult, LookupFilter, RecordPullSource,
-  LineCell, StructureTimelineResponse, StructureTimelineSegment, StructureTimelineProgress, DrainDateRange, IndividualRecordPullJob
+  LineCell, StructureTimelineResponse, StructureTimelineSegment, StructureTimelineProgress, DrainDateRange, IndividualRecordPullJob,
+  WizardErrorSummary
 } from '../../domain/entities';
 import { ERROR_CATALOG_MAP, TraceErrorEntry, CATEGORY_LABELS } from '../../domain/traceErrorCatalog';
 import { recordPullProgressPercent, recordPullStationKey } from '../../domain/recordPull';
@@ -29,6 +30,10 @@ import FixAdvisorAgent from '../components/FixAdvisorAgent';
 import IndividualRecordPullJobEditModal from '../components/IndividualRecordPullJobEditModal';
 import IndividualRecordPullWizardModal from '../components/IndividualRecordPullWizardModal';
 import ParseJobProgressPanel from '../components/ParseJobProgressPanel';
+import PlcHeaderRepair from '../components/PlcHeaderRepair';
+import StationHeaderSearch from '../components/StationHeaderSearch';
+import QueuedEmptyTokenRepair from '../components/QueuedEmptyTokenRepair';
+import { useAuth } from '../context/AuthContext';
 import { useParseJobProgress } from '../viewmodels/useParseJobProgress';
 import { useAssemblyStations } from '../viewmodels/useAssemblyStations';
 import { useIndividualRecordPullJobs } from '../viewmodels/useIndividualRecordPullJobs';
@@ -36,9 +41,13 @@ import { useRecordPullPendingByStation } from '../viewmodels/useRecordPullPendin
 import { applyMappedHeaders, buildSegmentOptions } from '../viewmodels/structureTimelineRange';
 import { formatStructureScanProgress, shouldApplyScanProgressPoll } from '../viewmodels/structureTimelineProgress';
 import { useStructureMappedHeaders } from '../viewmodels/useStructureSegments';
+import { useWizardErrorAnalysis } from '../viewmodels/useWizardErrorAnalysis';
+import { describeWizardErrorProgress } from '../viewmodels/wizardErrorProgress';
 import StructureSegmentCard from '../components/StructureSegmentCard';
 import { runningDrainsByOp, type DrainActivityInput } from '../viewmodels/drainActivity';
-import { buildEmptyHeaderRepairSql, buildHeaderStructureGuard, getEmptyHeaderRepairScope } from '../viewmodels/emptyHeaderRepair';
+import { buildMappedRetryFilter, scopeHeaderVariant } from '../viewmodels/mappingVariant';
+import { planDuplicateRepair, simulateHeaderRepair, suggestDuplicateEdits } from '../viewmodels/duplicateHeaderRepair';
+import { buildScopedHeaderUpdate, buildEmptyHeaderRepairSql, buildHeaderStructureGuard, canAnalyzeMissingHeader, getEmptyHeaderRepairScope, getPlcHeaderTarget } from '../viewmodels/emptyHeaderRepair';
 import type { TaskTray } from '../viewmodels/useTaskTray';
 import { bindRemotePause, createAnalysisPause } from '../viewmodels/processPause';
 import { getMappingAuditStateUseCase, setMappingAuditReadyUseCase } from '../../di';
@@ -394,8 +403,7 @@ function buildSplitHeaderFixSql(
 
 function buildPatternSql(
   variant: string | null,
-  emptyRows: { value: string }[],
-  dupHeaders?: string[]
+  emptyRows: { value: string }[]
 ): string | null {
   if (variant === 'trailing_empty_tokens') {
     return "PATINDEX('%[^, ]%', REVERSE(CAST(DATA AS NVARCHAR(MAX)))) > 1";
@@ -405,8 +413,6 @@ function buildPatternSql(
       return `CHARINDEX(',,', ',' + CAST(DATA AS NVARCHAR(MAX))) > 0`;
     }
   }
-  // duplicate_columns no usa esta función — ver buildFixGuardSql, que valida exactamente
-  // lo que el UPDATE real va a tocar (no solo presencia de header por nombre).
   return null;
 }
 
@@ -590,77 +596,6 @@ function buildFixDataSql(
   );
 }
 
-// Applies the fix edits to a raw DATA string in JavaScript (mirrors the SQL logic).
-// Used to simulate the result before execution.
-function simulateDataFix(raw: string, edits: FixDataEdit[]): string {
-  const parts = raw.split(',');
-  const pairs: [string, string][] = [];
-  for (let i = 0; i < parts.length - 1; i += 2) {
-    pairs.push([parts[i]?.trim() ?? '', parts[i + 1]?.trim() ?? '']);
-  }
-
-  interface Op { pos: number; header: string; occNum: number; type: 'delete' | 'rename'; newHeader?: string; }
-  const ops: Op[] = [];
-  const seen = new Set<string>();
-
-  for (const edit of edits) {
-    if (edit.pos >= pairs.length) continue;
-    const [rawH] = pairs[edit.pos];
-    const occNum = pairs.slice(0, edit.pos).filter(p => p[0] === rawH).length + 1;
-    const key = `${rawH}:${occNum}`;
-    if (seen.has(key)) continue;
-    if (edit.delete) {
-      seen.add(key);
-      ops.push({ pos: edit.pos, header: rawH, occNum, type: 'delete' });
-    } else if (edit.newHeader && edit.newHeader !== rawH) {
-      seen.add(key);
-      ops.push({ pos: edit.pos, header: rawH, occNum, type: 'rename', newHeader: edit.newHeader });
-    }
-  }
-
-  if (!ops.length) return raw;
-
-  // Apply right-to-left on the string directly
-  ops.sort((a, b) => b.pos - a.pos);
-
-  let result = raw;
-  for (const op of ops) {
-    // Find Nth occurrence of 'header,' in result
-    let idx = -1;
-    let searchFrom = 0;
-    for (let n = 0; n < op.occNum; n++) {
-      idx = result.indexOf(`${op.header},`, searchFrom);
-      if (idx === -1) break;
-      searchFrom = idx + op.header.length + 1;
-    }
-    if (idx === -1) continue;
-
-    if (op.type === 'delete') {
-      // Remove 'header,value,' — find the comma after the value
-      const afterHeader = idx + op.header.length + 1; // position after 'header,'
-      const valueEnd = result.indexOf(',', afterHeader);
-      if (valueEnd === -1) continue;
-      result = result.slice(0, idx) + result.slice(valueEnd + 1);
-    } else {
-      result = result.slice(0, idx) + op.newHeader! + ',' + result.slice(idx + op.header.length + 1);
-    }
-  }
-  return result;
-}
-
-// Keep the preview aligned with the token positions used by the SQL repair.
-function simulateEmptyHeaderFix(raw: string, actions: EmptyHeaderAction[]): string {
-  const parts = raw.split(',');
-  const result: string[] = [];
-  for (let i = 0; i < parts.length; i += 2) {
-    const action = actions.find(item => item.pairIndex === i / 2);
-    if (action?.action === 'delete') continue;
-    result.push(action?.action === 'rename' && action.newName.trim() ? action.newName.trim() : parts[i]);
-    if (i + 1 < parts.length) result.push(parts[i + 1]);
-  }
-  return result.join(',');
-}
-
 // Generates a REPLACE-based UPDATE to rename a header token inside DATA strings.
 function buildHeaderRenameSql(
   stationOp: number, errorCode: number, dbName: string,
@@ -703,8 +638,8 @@ function buildMappingHeaderRenameSql(
 type TabKey = 'dashboard' | 'audit' | 'mapping_config' | 'job_monitor';
 
 type RecordPullTarget =
-  | { mode: 'setup'; op: string; stationId: string }
-  | { mode: 'edit'; dbName: string; stationId: string; job: IndividualRecordPullJob };
+  | { mode: 'setup'; dbName: string; op: string; stationId: string; cellName: string | null }
+  | { mode: 'edit'; dbName: string; op: string; stationId: string; cellName: string | null; job: IndividualRecordPullJob };
 
 interface EditableMapRow {
   NAME_IN_HEADER: string;
@@ -770,6 +705,8 @@ interface AnalysisState {
   splitHeaderExecuted: boolean;
   emptyHeaderRepair?: ReturnType<typeof getEmptyHeaderRepairScope>;
   emptyMeasurementSql?: string;
+  duplicateFilter?: string;
+  mappedRetry?: boolean;
 }
 
 function selectErrorVariant(entry: TraceActiveError, variant: ErrorVariantDetail): TraceActiveError {
@@ -1072,6 +1009,7 @@ export function SqlBox({ sql, onExec, onStop, loading, done, label, onSqlChange 
 // ── Main component ────────────────────────────────────────────────────────────
 
 export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStructureTimeline, drains, taskTray, openWizard, registerLoadStations, onConfirmSql }: Props) {
+  const { isAdmin } = useAuth();
   const drainActivity = useMemo(() => runningDrainsByOp(drains ?? [], dbName), [drains, dbName]);
   const [tab, setTab] = useState<TabKey>('dashboard');
   const { jobs: individualRecordPullJobs, refresh: refreshIndividualRecordPullJobs, updateJob: updateIndividualRecordPullJob } = useIndividualRecordPullJobs(dbName, tab === 'audit');
@@ -1765,12 +1703,13 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
 
   // ── Render ───────────────────────────────────────────────────────────────────
 
-  const TABS: { key: TabKey; label: string; icon: ReactNode }[] = [
+  const ALL_TABS: { key: TabKey; label: string; icon: ReactNode }[] = [
     { key: 'dashboard', label: 'Buffer Dashboard', icon: <BarChart3 className="w-4 h-4" /> },
     { key: 'audit', label: 'Mapping Audit', icon: <AlertCircle className="w-4 h-4" /> },
     { key: 'mapping_config', label: 'Mapping Config.', icon: <Settings2 className="w-4 h-4" /> },
     { key: 'job_monitor',    label: 'Job Monitor',     icon: <Activity className="w-4 h-4" /> },
   ];
+  const TABS = isAdmin ? ALL_TABS : ALL_TABS.filter(t => t.key === 'dashboard');
 
   const bufferSegments = useMemo(() => {
     if (!totals || totals.total <= 0) return [];
@@ -1839,7 +1778,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
               className="space-y-5"
             >
               {/* Header */}
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-[15px] font-semibold text-neutral-800 dark:text-neutral-100">Buffer Status</h2>
                   <p className="text-[12px] text-neutral-400 dark:text-neutral-500 mt-0.5">Summary of records and detected errors</p>
@@ -1952,7 +1891,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
               )}
 
               {/* Main 3-col grid */}
-              <div className="grid grid-cols-[9fr_5fr_6fr] gap-5 items-stretch">
+              <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,9fr)_minmax(0,5fr)_minmax(0,6fr)] gap-5 items-stretch">
 
                 {/* Left: Registros del Buffer */}
                 <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
@@ -2389,11 +2328,12 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
                                   ? 'text-amber-600 bg-amber-50/70 dark:bg-amber-900/20'
                                   : 'text-neutral-400 bg-neutral-100 dark:bg-neutral-800 dark:text-neutral-500';
                             const activity = drainActivity.get(s.StationOP);
-                            const recordPullJob = individualRecordPullJobs.get(s.StationID);
+                            const recordPullJobs = individualRecordPullJobs.get(recordPullStationKey(s.StationID)) ?? [];
+                            const recordPullRunning = recordPullJobs.filter(job => job.running).length;
                             const pendingGroups = sourcePending?.get(recordPullStationKey(s.StationID));
-                            const recordPullTitle = recordPullJob
-                              ? `Edit individual Record Pull · ${recordPullJob.job_name} (${recordPullJob.enabled ? 'enabled' : 'disabled'})`
-                              : 'Configure individual Record Pull (group + station + job)';
+                            const recordPullTitle = recordPullJobs.length
+                              ? `Configure individual Record Pull · ${recordPullJobs.length} jobs · ${recordPullRunning} running`
+                              : 'Configure individual Record Pull';
                             return (
                               <tr
                                 key={`${s.StationOP}_${s.StationID}`}
@@ -2513,19 +2453,18 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          setRecordPullTarget(recordPullJob
-                                            ? { mode: 'edit', dbName, stationId: s.StationID, job: recordPullJob }
-                                            : { mode: 'setup', op: s.StationOP, stationId: s.StationID });
+                                          setRecordPullTarget({ mode: 'setup', dbName, op: s.StationOP, stationId: s.StationID, cellName: s.CellName });
                                         }}
                                         title={recordPullTitle}
                                         aria-label={recordPullTitle}
-                                        className={`w-6 h-6 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                                          recordPullJob
+                                        className={`relative w-6 h-6 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                                          recordPullJobs.length
                                             ? 'bg-sky-100 text-sky-700 hover:bg-sky-200 dark:bg-sky-900/40 dark:text-sky-300 dark:hover:bg-sky-900/60'
                                             : 'text-neutral-400 hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-900/20 dark:hover:text-indigo-400'
                                         }`}
                                       >
-                                        {recordPullJob ? <Pencil className="w-3.5 h-3.5" /> : <Wand2 className="w-3.5 h-3.5" />}
+                                        {recordPullJobs.length ? <Database className="w-3.5 h-3.5" /> : <Wand2 className="w-3.5 h-3.5" />}
+                                        {recordPullRunning > 0 && <span className="absolute right-0 top-0 h-1.5 w-1.5 rounded-full bg-sky-600" aria-hidden="true" />}
                                       </button>
                                     )}
                                     <ChevronRight className="w-3.5 h-3.5 text-neutral-300 group-hover:text-sky-500 transition-colors inline-block" />
@@ -2812,7 +2751,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
                 const srAccent: KpiAccent = successRate >= 90 ? 'emerald' : successRate >= 70 ? 'amber' : 'rose';
 
                 return (
-                  <div className="grid grid-cols-4 gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                     <KpiCard label="Last Run"       value={lastJobRun.run_datetime.slice(11, 19)}  sub={lastJobRun.run_datetime.slice(0, 10)}          icon={<Clock className="w-4 h-4" />}        accent="sky" />
                     <KpiCard label="Last Duration"  value={formatJobDuration(lastJobRun.duration_seconds)} sub="most recent execution"                icon={<Timer className="w-4 h-4" />}        accent="slate" />
                     <KpiCard label="Success Rate"   value={`${successRate}%`}                sub="last 50 executions"                      icon={<CheckCircle2 className="w-4 h-4" />} accent={srAccent} />
@@ -3436,7 +3375,7 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
                     </div>
                     <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
                       {TABLA_GLOSARIO.map(entry => (
-                        <div key={entry.tabla} className="px-5 py-3.5 grid grid-cols-[180px_80px_1fr] gap-4 items-start hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
+                        <div key={entry.tabla} className="px-5 py-3.5 grid grid-cols-1 sm:grid-cols-[180px_80px_1fr] gap-4 items-start hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors">
                           <div>
                             <p className="font-mono text-[11px] font-bold text-sky-600 dark:text-sky-400">{entry.tabla}</p>
                             <p className="text-[10px] text-neutral-400 mt-0.5 uppercase tracking-wide">{entry.schema}</p>
@@ -3468,12 +3407,17 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
         onToast={onToast}
       />
       <AnimatePresence>
-        {recordPullTarget?.mode === 'setup' && (
+        {recordPullTarget?.mode === 'setup' && recordPullTarget.dbName === dbName && (
           <IndividualRecordPullWizardModal
+            dbName={recordPullTarget.dbName}
             stationOp={recordPullTarget.op}
             stationId={recordPullTarget.stationId}
+            cellName={recordPullTarget.cellName}
             onClose={() => setRecordPullTarget(null)}
             onSuccess={refreshIndividualRecordPullJobs}
+            onJobUpdated={job => updateIndividualRecordPullJob(recordPullTarget.stationId, job)}
+            onEditJob={job => setRecordPullTarget({ ...recordPullTarget, mode: 'edit', job })}
+            onConfirmSql={onConfirmSql}
             onToast={onToast}
           />
         )}
@@ -3483,7 +3427,10 @@ export default function TraceAuditView({ onToast, dbName, onRunParse, onOpenStru
             stationId={recordPullTarget.stationId}
             job={recordPullTarget.job}
             onUpdated={job => updateIndividualRecordPullJob(recordPullTarget.stationId, job)}
-            onClose={() => setRecordPullTarget(null)}
+            onClose={() => {
+              refreshIndividualRecordPullJobs();
+              setRecordPullTarget({ ...recordPullTarget, mode: 'setup' });
+            }}
             onToast={onToast}
           />
         )}
@@ -3647,7 +3594,7 @@ function AnalysisPanel({
         <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 mb-3">
           Unmapped headers ({onlyInData.length}) — OP {result.station_op} · Group {result.group_id}
         </p>
-        <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+        <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
           <table className="w-full">
             <thead>
               <tr className="bg-neutral-50 dark:bg-neutral-800/50 border-b border-neutral-200 dark:border-neutral-800">
@@ -4183,16 +4130,23 @@ function AnalysisPipelineOverlay({
   onCancel,
   onRetry,
   onMinimize,
+  title,
+  cancelLabel = 'Cancel',
 }: {
   state: PipelineState;
   paused: boolean;
   onCancel: () => void;
   onRetry: () => void;
   onMinimize: () => void;
+  title?: string;
+  cancelLabel?: string;
 }) {
   const { phase, pct, label, error } = state;
   return (
     <motion.div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title ?? 'Analysis progress'}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -4203,7 +4157,7 @@ function AnalysisPipelineOverlay({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: -15, scale: 0.97 }}
         transition={{ type: 'spring', stiffness: 400, damping: 22 }}
-        className="relative w-[420px] rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xl p-10 flex flex-col items-center gap-6"
+        className="relative w-full max-w-[420px] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xl p-6 sm:p-10 flex flex-col items-center gap-6 break-words"
       >
         {!error && (
           <button
@@ -4248,16 +4202,24 @@ function AnalysisPipelineOverlay({
 
         {error ? (
           <div className="flex flex-col items-center gap-1.5 text-center">
-            <p className="text-sm font-bold text-neutral-800 dark:text-neutral-100">Could not complete analysis</p>
+            <p className="text-sm font-bold text-neutral-800 dark:text-neutral-100">
+              {title ? `${title} · interrupted` : 'Could not complete analysis'}
+            </p>
             <p className="text-[12px] text-rose-500 max-w-[320px]">{error}</p>
+            {title && pct > 0 && <p className="text-xs font-semibold text-slate-500">Last progress {Math.round(pct)}%</p>}
           </div>
         ) : (
           <div className="flex flex-col items-center gap-1.5 text-center w-full">
             <p className="text-sm font-bold text-neutral-800 dark:text-neutral-100">
-              {paused ? 'Paused' : phase === 'classify' ? 'Classifying error records…' : 'Analyzing error…'}
+              {paused ? (title ? `${title} · paused` : 'Paused') : title ?? (phase === 'classify' ? 'Classifying error records…' : 'Analyzing error…')}
             </p>
             <p className="text-[12px] text-neutral-400">{paused ? 'Resume from the Process Monitor.' : label}</p>
-            <div className="w-full h-2 rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden mt-2">
+            <div
+              role="progressbar"
+              aria-label={title ?? 'Analysis progress'}
+              aria-valuenow={Math.round(pct)}
+              className="w-full h-2 rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden mt-2"
+            >
               <motion.div
                 className="h-full rounded-full bg-sky-500"
                 animate={{ width: `${Math.max(4, Math.min(100, pct))}%` }}
@@ -4273,14 +4235,14 @@ function AnalysisPipelineOverlay({
             onClick={onCancel}
             className="px-5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 text-[12px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-all active:scale-95 cursor-pointer"
           >
-            Cancel
+            {cancelLabel}
           </button>
           {error && (
             <button
               onClick={onRetry}
               className="flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0B192C] hover:bg-sky-600 text-white text-[12px] font-bold transition-all active:scale-95 cursor-pointer shadow-md"
             >
-              <RefreshCw className="w-3.5 h-3.5" /> Retry
+              <RefreshCw className="w-3.5 h-3.5" /> {title ? 'Resume analysis' : 'Retry'}
             </button>
           )}
         </div>
@@ -4338,12 +4300,22 @@ export function FixErrorWizardModal({
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [opInput, setOpInput] = useState('');
   const [activeOp, setActiveOp] = useState<number | null>(null);
-  const [errors, setErrors] = useState<TraceActiveError[]>([]);
+  const [errors, setErrors] = useState<WizardErrorSummary[]>([]);
+  const [loadedSummaryScope, setLoadedSummaryScope] = useState<string | null>(null);
   const [loadingErrors, setLoadingErrors] = useState(false);
   const [selectedError, setSelectedError] = useState<TraceActiveError | null>(null);
-  const [classifiedVariants, setClassifiedVariants] = useState<Record<string, Record<number, ErrorVariantDetail[]>>>({});
   const classificationScope = JSON.stringify([dbName.toLowerCase(), activeOp]);
-  const [loadingVariantsCode, setLoadingVariantsCode] = useState<number | null>(null);
+  const summaryLoaded = loadedSummaryScope === classificationScope;
+  const classificationTaskId = `${taskId}-classification`;
+  const backgroundAnalysis = useWizardErrorAnalysis(dbName, classificationTaskId, taskTray);
+  const backgroundPaused = taskTray.tasks.some(task =>
+    task.id === classificationTaskId && task.status === 'paused');
+  const selectedCode = backgroundAnalysis.status?.error_code ?? null;
+  const selectedCodeProgress = selectedCode === null ? null : describeWizardErrorProgress(
+    backgroundAnalysis.status, selectedCode, Boolean(backgroundAnalysis.connectionError), backgroundPaused,
+  );
+  const summaryRequest = useRef<AbortController | null>(null);
+  const staleErrorScopes = useRef(new Set<string>());
   const [pipelineState, setPipelineState] = useState<{ phase: 'classify' | 'analyze'; pct: number; label: string; error: string | null } | null>(null);
   const pipelineRetryRef = useRef<(() => void) | null>(null);
   const pipelinePauseRef = useRef<((paused: boolean) => Promise<void>) | undefined>(undefined);
@@ -4364,7 +4336,6 @@ export function FixErrorWizardModal({
       onStop: () => {
         abortMapRef.current.get('pipeline')?.abort();
         abortMapRef.current.delete('pipeline');
-        setLoadingVariantsCode(null);
         setFixValidLoading(false);
         setPipelineState(null);
         taskTray.remove(taskId);
@@ -4378,7 +4349,7 @@ export function FixErrorWizardModal({
   // indicador de la bandeja. El padre (TraceAuditView) es quien guarda este flag, para
   // poder tener varias sesiones del wizard en paralelo.
   useEffect(() => {
-    if (taskTray.expandedId === taskId) onMinimizeChange(false);
+    if (taskTray.expandedId === taskId || taskTray.expandedId === classificationTaskId) onMinimizeChange(false);
   }, [taskTray.expandedId]);
 
   // Cleanup al desmontar esta sesión (se cierra quitándola del arreglo del padre, no
@@ -4389,6 +4360,12 @@ export function FixErrorWizardModal({
       taskTray.remove(taskId);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setLoadingErrors(false);
+    fetchingRef.current = false;
+    return () => summaryRequest.current?.abort();
+  }, [dbName]);
 
   const finishPipelineTask = (success: boolean) => {
     pipelineRetryRef.current = null;
@@ -4410,6 +4387,7 @@ export function FixErrorWizardModal({
   const [expandedCodes, setExpandedCodes] = useState<Set<number>>(new Set());
   const [analysis, setAnalysis] = useState<AnalysisState | null>(null);
   const [execLoading, setExecLoading] = useState<Record<string, boolean>>({});
+  const sqlExecuting = Object.values(execLoading).some(Boolean);
   const abortMapRef = useRef<Map<string, AbortController>>(new Map());
   const [showGlosario, setShowGlosario] = useState(false);
   const [assemblyList, setAssemblyList] = useState<AssemblyDef[]>([]);
@@ -4418,7 +4396,6 @@ export function FixErrorWizardModal({
   const [step3NoHeadersMode, setStep3NoHeadersMode] = useState<'manual_columns' | 'clear_data'>('manual_columns');
   const [sqlOverrides, setSqlOverrides] = useState<Record<string, string>>({});
   const [dupDataSamples, setDupDataSamples] = useState<TraceBufferDataSample[]>([]);
-  const [dupDataLoading, setDupDataLoading] = useState(false);
   const [fixValidation, setFixValidation] = useState<{ total: number; matching_pattern: number | null; all_match: boolean } | null>(null);
   const [fixValidLoading, setFixValidLoading] = useState(false);
   const [fixValidationError, setFixValidationError] = useState<string | null>(null);
@@ -4438,7 +4415,6 @@ export function FixErrorWizardModal({
   const [mappingHeaderEdits, setMappingHeaderEdits] = useState<{ id: number; oldName: string; newName: string }[]>([]);
   const [mappingEditSqlOverrides, setMappingEditSqlOverrides] = useState<Record<string, string>>({});
   const [mappingEditExecuted, setMappingEditExecuted] = useState<Record<string, boolean>>({});
-  const [copiedIndexSql, setCopiedIndexSql] = useState(false);
   const [e11Samples, setE11Samples] = useState<TraceBufferDataSample[]>([]);
   const [e11SamplesLoading, setE11SamplesLoading] = useState(false);
   const [e11HeaderName, setE11HeaderName] = useState('');
@@ -4491,8 +4467,8 @@ export function FixErrorWizardModal({
       setErrors([]);
       setLoadingErrors(false);
       setSelectedError(null);
-      setClassifiedVariants({});
-      setLoadingVariantsCode(null);
+      setLoadedSummaryScope(null);
+      backgroundAnalysis.reset();
       setExpandedCodes(new Set());
       setAnalysis(null);
       setExecLoading({});
@@ -4500,7 +4476,6 @@ export function FixErrorWizardModal({
       setStep3NoHeadersMode('manual_columns');
       setSqlOverrides({});
       setDupDataSamples([]);
-      setDupDataLoading(false);
       setFixValidation(null);
       setFixValidLoading(false);
       setFixValidationError(null);
@@ -4576,14 +4551,19 @@ export function FixErrorWizardModal({
   const fetchErrors = async (opOverride?: string) => {
     const op = parseInt((opOverride ?? opInput).trim());
     if (isNaN(op)) { onToast('Enter a valid numeric StationOP.', 'error'); return; }
+    const scope = JSON.stringify([dbName.toLowerCase(), op]);
+    summaryRequest.current?.abort();
+    const request = new AbortController();
+    summaryRequest.current = request;
+    backgroundAnalysis.reset();
     fetchingRef.current = true;
     setActiveOp(op);
     onOperationChange?.(op);
     setLoadingErrors(true);
+    setLoadedSummaryScope(null);
     setErrors([]);
     setStationInfo([]);
     setSelectedError(null);
-    setLoadingVariantsCode(null);
     if (op !== activeOp) setExpandedCodes(new Set());
     setStep(1);
     setAnalysis(null);
@@ -4598,19 +4578,22 @@ export function FixErrorWizardModal({
     setEhPreviewConfirmed(false);
     setEhStepExecuted({});
     setEhSamples([]);
+    void ApiService.getTraceStationInfo(op).then(info => {
+      if (!request.signal.aborted) setStationInfo(info);
+    }).catch(() => {});
     try {
-      const [e, info] = await Promise.all([
-        ApiService.getTraceActiveErrors(op),
-        ApiService.getTraceStationInfo(op).catch(() => [] as TraceStationInfo[]),
-      ]);
+      const e = await backgroundAnalysis.getSummary(op, request.signal);
+      if (request.signal.aborted) return;
       setErrors(e);
-      setStationInfo(info);
-      setLoadingErrors(false);
+      staleErrorScopes.current.delete(scope);
+      setLoadedSummaryScope(scope);
     } catch (err: unknown) {
-      onToast((err as Error).message, 'error');
-      setLoadingErrors(false);
+      if (!request.signal.aborted) onToast((err as Error).message, 'error');
     } finally {
-      fetchingRef.current = false;
+      if (!request.signal.aborted) {
+        fetchingRef.current = false;
+        setLoadingErrors(false);
+      }
     }
   };
 
@@ -4645,6 +4628,7 @@ export function FixErrorWizardModal({
     pipelinePauseRef.current = pause.setPaused;
     pipelineRetryRef.current = () => { void runAnalysisPipeline(errorEntry, basePct, pctSpan, true); };
     setFixValidation(null);
+    setVariantValidation(null);
     setFixValidLoading(false);
     setFixValidationError(null);
 
@@ -4672,6 +4656,9 @@ export function FixErrorWizardModal({
     setEhPreviewExpanded(false);
     setEhStepExecuted({});
     setEhSamples([]);
+    setDupPreviewConfirmed(false);
+    setDupPreviewExpanded(false);
+    setDupDataSamples([]);
     setSqlOverrides(prev => {
       const next = { ...prev };
       delete next.eh_update;
@@ -4721,7 +4708,7 @@ export function FixErrorWizardModal({
     };
     const requestAnalysis = <T,>(request: () => Promise<T>) =>
       ApiService.retryConnection(() => atCheckpoint(request), signal, onConnectionRetry);
-    const validate = async (dataFilterSql: string | null, patternSql: string | null) => {
+    const validate = async (dataFilterSql: string | null, patternSql: string | null, retryFilter?: string) => {
       setFixValidLoading(true);
       report('Validating fix pattern…');
       try {
@@ -4732,7 +4719,17 @@ export function FixErrorWizardModal({
           data_filter_sql: dataFilterSql,
           pattern_sql: patternSql,
         }, signal));
-        setFixValidation(result);
+        if (retryFilter) {
+          if (result.total !== errorEntry.Records) throw new Error('Record count changed. Reload the error variants before retrying.');
+          const eligible = await requestAnalysis(() => ApiService.validateFix({
+            station_op: activeOp, error_code: code, db_name: dbName,
+            data_filter_sql: retryFilter, pattern_sql: null,
+          }, signal));
+          if (eligible.total > result.total) throw new Error('Record count changed. Reload the error variants before retrying.');
+          setFixValidation({ total: result.total, matching_pattern: eligible.total, all_match: eligible.total === result.total });
+        } else {
+          setFixValidation(result);
+        }
       } finally {
         if (abortMapRef.current.get('pipeline') === ctrl) setFixValidLoading(false);
       }
@@ -4882,20 +4879,29 @@ export function FixErrorWizardModal({
       const dfsC = (error12Variant === 'no_headers' && dataRows.length === 0)
         ? NULL_DATA_FILTER
         : (errorEntry.data_filter_sql ?? null);
-      const resetSql = buildResetSql(activeOp, code, dbName, dfsC, errorEntry.Records);
-      // Duplicate headers default to a rename (append occurrence number) rather than
-      // deletion, so the value survives under a distinct column (e.g. "HEAT SP 2").
-      const dupOccurrence = new Map<string, number>();
-      const fixEdits: FixDataEdit[] = dataRows.map(r => {
-        const occ = (dupOccurrence.get(r.header) ?? 0) + 1;
-        dupOccurrence.set(r.header, occ);
-        const isDuplicate = error12Variant === 'duplicate_columns' && r.issue === 'Duplicate';
-        return {
-          pos: r.pos,
-          delete: false,
-          newHeader: isDuplicate ? `${r.header} ${occ}` : r.header,
-        };
-      });
+      const classifiedMapping = errorEntry.detected_variant === 'missing_columns';
+      if (classifiedMapping && (!dataFilterSql || errorEntry.headers?.length !== dataRows.length
+        || dataRows.some(row => row.header !== errorEntry.headers?.[row.pos]))) {
+        throw new Error('The DATA structure changed. Reload the error variants before repairing.');
+      }
+      const retryFilter = classifiedMapping && error12Variant === 'missing_columns' && !missingDataRows.length
+        && groupId && dataFilterSql && (result.station_op == null || result.station_op === activeOp)
+        ? buildMappedRetryFilter(dbName, groupId, dataFilterSql) : undefined;
+      const resetSql = buildResetSql(activeOp, code, dbName, retryFilter ?? dfsC, errorEntry.Records);
+      const isDuplicate = error12Variant === 'duplicate_columns';
+      let duplicateFilter: string | undefined;
+      if (isDuplicate) {
+        const scope = getEmptyHeaderRepairScope(recordId, dataFilterSql, raw, dataRows);
+        const classified = errorEntry.detected_variant === 'duplicate_columns';
+        if (!scope || (classified && (!dataFilterSql || errorEntry.headers?.length !== dataRows.length
+          || dataRows.some(row => row.header !== errorEntry.headers?.[row.pos])))) {
+          throw new Error('The DATA structure has changed. Reload the error variants before repairing.');
+        }
+        duplicateFilter = classified ? scope.filter : `(${scope.filter}) AND (${buildHeaderStructureGuard(scope.headers)})`;
+      }
+      const fixEdits: FixDataEdit[] = isDuplicate
+        ? suggestDuplicateEdits(dataRows, mappingRows)
+        : dataRows.map(r => ({ pos: r.pos, delete: false, newHeader: r.header }));
       const activeFixes = fixEdits.filter(f => f.delete || f.newHeader !== dataRows[f.pos]?.header);
       const gluedHeaders = dataRows.filter(r => r.issue === 'Missing comma (auto-repaired)').map(r => r.header);
       const glueFixSql = gluedHeaders.length > 0
@@ -4931,26 +4937,21 @@ export function FixErrorWizardModal({
       setAnalysis({
         loading: false, result, rawData: raw, dataRows, error: null,
         insertSql, resetSql, nextOffset: startPos, editRows, fixEdits,
-        fixSql: buildFixDataSql(raw, activeFixes, activeOp, code, dbName),
+        duplicateFilter, mappedRetry: !!retryFilter,
+        fixSql: isDuplicate ? '' : buildFixDataSql(raw, activeFixes, activeOp, code, dbName),
         sqlExecuted: false, resetExecuted: false, fixExecuted: false,
         catalogEntry, error12Variant, trailingCommaCount, mappingRows, sampleRecords,
         glueFixSql, glueExecuted: false,
         splitHeaderFixSql, splitHeaderPairs, splitHeaderExecuted: false,
         emptyHeaderRepair,
       });
-      if (error12Variant === 'duplicate_columns') {
-        setDupDataLoading(true);
-        atCheckpoint(() => ApiService.getTraceBufferDataSamples(activeOp, code, undefined, signal))
-          .then(rows => setDupDataSamples(rows.slice(0, 5)))
-          .catch(() => {})
-          .finally(() => setDupDataLoading(false));
+      if (duplicateFilter) {
+        report('Loading matching duplicate samples…');
+        const samples = await requestAnalysis(() => ApiService.getTraceBufferDataSamples(activeOp, code, duplicateFilter, signal, dbName));
+        setDupDataSamples(samples);
       }
       openAnalysis();
-      await validate(dataFilterSql,
-        error12Variant === 'duplicate_columns'
-          ? buildFixGuardSql(deriveFixOps(raw, activeFixes))
-          : buildPatternSql(error12Variant, emptyHeaderRows)
-      );
+      await validate(duplicateFilter ?? dataFilterSql, buildPatternSql(error12Variant, emptyHeaderRows), retryFilter);
       finish();
     } catch (err: unknown) {
       if (abortMapRef.current.get('pipeline') !== ctrl) return;
@@ -5051,19 +5052,7 @@ export function FixErrorWizardModal({
       if (!prev) return prev;
       const fixEdits = prev.fixEdits.map(f => f.pos === pos ? { ...f, [field]: val } : f);
       const changed = fixEdits.filter(f => f.delete || f.newHeader !== (prev.dataRows[f.pos]?.header ?? ''));
-      if (prev.error12Variant === 'duplicate_columns' && activeOp !== null) {
-        setFixValidLoading(true);
-        setFixValidation(null);
-        ApiService.validateFix({
-          station_op: activeOp,
-          error_code: errorCode,
-          data_filter_sql: selectedError?.data_filter_sql ?? null,
-          pattern_sql: buildFixGuardSql(deriveFixOps(prev.rawData, changed)),
-        })
-          .then(r => setFixValidation(r))
-          .catch(() => {})
-          .finally(() => setFixValidLoading(false));
-      }
+      if (prev.error12Variant === 'duplicate_columns') return { ...prev, fixEdits };
       return { ...prev, fixEdits, fixSql: buildFixDataSql(prev.rawData, changed, activeOp ?? 0, errorCode, dbName) };
     });
   };
@@ -5080,7 +5069,12 @@ export function FixErrorWizardModal({
     try {
       const res = await ApiService.runTraceAuditSql(sql, ctrl.signal);
       if (!res.success) throw new Error('SQL execution failed.');
+      if (activeOp !== null) {
+        staleErrorScopes.current.add(classificationScope);
+        backgroundAnalysis.invalidate(activeOp);
+      }
       if (res.rows_affected === 0) {
+        if (step === 1 && activeOp !== null) void fetchErrors(String(activeOp));
         onToast('No rows were changed. Refresh the analysis and review the SQL.', 'info');
         return;
       }
@@ -5148,6 +5142,10 @@ export function FixErrorWizardModal({
   ];
 
   const backToErrors = () => {
+    if (activeOp !== null && staleErrorScopes.current.has(classificationScope)) {
+      void fetchErrors(String(activeOp));
+      return;
+    }
     setStep(1);
     setSelectedError(null);
     setAnalysis(null);
@@ -5163,31 +5161,45 @@ export function FixErrorWizardModal({
 
   // Agrupar errors por Error_Code para el nuevo diseño de Active Errors
   const errorGroups = useMemo(() => {
-    const variantsByCode = classifiedVariants[classificationScope] ?? {};
-    const map = new Map<number, TraceActiveError[]>();
-    for (const err of errors) {
-      const list = map.get(err.Error_Code) ?? [];
-      list.push(err);
-      map.set(err.Error_Code, list);
-    }
-    return [...map.entries()].map(([code, entries]) => {
-      const variants = variantsByCode[code] ?? [];
-      return {
-        code,
-        totalRecords: entries.reduce((s, e) => s + e.Records, 0),
-        dateFrom: entries.map(e => e.Date_From).filter(Boolean).sort()[0] ?? null,
-        dateTo: entries.map(e => e.Date_To).filter(Boolean).sort().reverse()[0] ?? null,
-        sampleMessage: entries[0]?.sample_message ?? null,
-        allVariants: [...variants].sort((a, b) =>
-          (a.date_from ?? '').localeCompare(b.date_from ?? '') || a.sample_id - b.sample_id
-        ),
-        variantsLoaded: code in variantsByCode,
-        entries,
-      };
-    }).sort((a, b) =>
-      (a.dateFrom ?? '').localeCompare(b.dateFrom ?? '') || a.code - b.code
-    );
-  }, [errors, classifiedVariants, classificationScope]);
+    if (!summaryLoaded) return [];
+    const variantsByCode = backgroundAnalysis.results;
+    return errors.map(entry => ({
+      code: entry.Error_Code,
+      totalRecords: entry.Records,
+      dateFrom: entry.Date_From,
+      dateTo: entry.Date_To,
+      messages: entry.messages,
+      messageGroups: entry.message_groups,
+      allVariants: (variantsByCode[entry.Error_Code] ?? []).map(variant =>
+        entry.Error_Code === 12 ? scopeHeaderVariant(variant, entry.Latest_ID) : variant
+      ),
+      variantsLoaded: Object.hasOwn(variantsByCode, entry.Error_Code),
+      entry,
+    }));
+  }, [errors, summaryLoaded, backgroundAnalysis.results]);
+  const selectedErrorGroup = errorGroups.find(group => group.code === selectedError?.Error_Code);
+  const plcRepairTarget = step === 2 || step === 3
+    ? getPlcHeaderTarget(dbName, activeOp, selectedError, selectedErrorGroup?.entry, selectedErrorGroup?.allVariants)
+    : null;
+  const headerSearch = plcRepairTarget && 'sampleId' in plcRepairTarget;
+  const plcRepairKey = plcRepairTarget
+    ? ('sampleId' in plcRepairTarget ? `plc-header-${plcRepairTarget.sampleId}` : `zero-data-${plcRepairTarget.stationId}`)
+    : '';
+
+  const plcPanel = plcRepairTarget && (
+    <section key={JSON.stringify(plcRepairTarget)} className="space-y-2 rounded-2xl border border-slate-200 bg-white pt-4 dark:border-neutral-700 dark:bg-neutral-900">
+      <h3 className="px-4 text-sm font-bold text-slate-800 dark:text-neutral-100">
+        {headerSearch ? 'PLC header repair' : 'DATA cleanup'}
+      </h3>
+      <PlcHeaderRepair
+        target={plcRepairTarget}
+        applying={sqlExecuting || fixValidLoading}
+        onReview={sql => onConfirmSql(sql, () => execSqlWizard(plcRepairKey, sql, () => {
+          void fetchErrors(String(plcRepairTarget.stationOp));
+        }))}
+      />
+    </section>
+  );
 
   // Una vez cargados los errores de initialOp, simula el click en el grupo de
   // initialErrorCode — mismo efecto que el usuario clickeando el header a mano
@@ -5198,6 +5210,14 @@ export function FixErrorWizardModal({
     autoClassifyTriggeredRef.current = true;
     groupHeaderRefs.current.get(initialErrorCode)?.click();
   }, [errorGroups, loadingErrors, initialErrorCode]);
+
+  useEffect(() => {
+    if (backgroundAnalysis.status?.state !== 'done' || selectedCode === null) return;
+    const variants = backgroundAnalysis.results[selectedCode];
+    if (variants && (variants.length > 1 || (variants[0] && !variants[0].pattern_sql))) {
+      setExpandedCodes(previous => new Set(previous).add(selectedCode));
+    }
+  }, [backgroundAnalysis.status?.state, backgroundAnalysis.results, selectedCode]);
 
   // Deep-link desde Structure Timeline ("Map these columns" de un segmento): no hay
   // un error real todavía (puede ser backlog PROCESSING_ERROR=0 sin drenar) así que
@@ -5237,11 +5257,11 @@ export function FixErrorWizardModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 16 }}
             transition={{ type: 'spring', stiffness: 400, damping: 28 }}
-            className="relative bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-neutral-800 w-full max-w-[75vw] flex flex-col overflow-hidden select-text"
-            style={{ maxHeight: '94vh' }}
+            className="relative bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-neutral-800 w-full max-w-[95vw] lg:max-w-[75vw] flex flex-col overflow-hidden select-text"
+            style={{ maxHeight: 'min(94vh, calc(100dvh - 2rem))' }}
           >
             {/* Modal header */}
-            <div className="shrink-0 px-14 pt-8 pb-7 border-b border-slate-100 dark:border-neutral-800">
+            <div className="shrink-0 px-4 sm:px-8 lg:px-14 pt-6 lg:pt-8 pb-5 lg:pb-7 border-b border-slate-100 dark:border-neutral-800">
               <div className="flex items-start justify-between mb-6">
                 <div>
                   <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-neutral-500">Buffer Error Resolution</p>
@@ -5303,7 +5323,7 @@ export function FixErrorWizardModal({
             </div>
 
             {/* Content */}
-            <div className="flex-1 overflow-y-auto px-14 py-8">
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-8 lg:px-14 py-6 lg:py-8">
               <AnimatePresence initial={false}>
                 {step !== 1 && stationInfo.length > 0 && (
                   <motion.div
@@ -5360,13 +5380,18 @@ export function FixErrorWizardModal({
                           placeholder="e.g. 1435"
                           value={opInput}
                           onChange={e => setOpInput(e.target.value)}
-                          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); fetchErrors(); } }}
+                          onKeyDown={e => {
+                            if (e.key !== 'Enter') return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (!loadingErrors && !sqlExecuting) void fetchErrors();
+                          }}
                           className="flex-1 px-4 py-3 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-[14px] text-slate-800 dark:text-neutral-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-50 dark:focus:ring-sky-900/20 transition-all"
                         />
                         <button
                           type="button"
                           onClick={() => fetchErrors()}
-                          disabled={loadingErrors || !opInput.trim()}
+                          disabled={loadingErrors || sqlExecuting || !opInput.trim()}
                           className="flex items-center gap-2 px-5 py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[13px] font-semibold transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
                         >
                           {loadingErrors ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
@@ -5414,6 +5439,18 @@ export function FixErrorWizardModal({
                         </motion.div>
                       )}
                     </AnimatePresence>
+
+                    {!loadingErrors && summaryLoaded && activeOp !== null && stationInfo.map(station => (
+                      <div key={JSON.stringify([dbName, activeOp, station.station_id])}>
+                        <StationHeaderSearch
+                          stationId={station.station_id} stationOp={activeOp} dbName={dbName}
+                          applying={sqlExecuting}
+                          onReview={sql => onConfirmSql(sql, () => execSqlWizard(`station-header-${station.station_id}`, sql, () => {
+                            void fetchErrors(String(activeOp));
+                          }))}
+                        />
+                      </div>
+                    ))}
 
                     {/* ── Fetch loading animation ───────────────────────── */}
                     <AnimatePresence>
@@ -5504,7 +5541,7 @@ export function FixErrorWizardModal({
                       )}
                     </AnimatePresence>
 
-                    {!loadingErrors && activeOp !== null && errors.length === 0 && (
+                    {summaryLoaded && !loadingErrors && activeOp !== null && errors.length === 0 && (
                       <motion.div
                         key={`no-errors-${activeOp}`}
                         initial={{ opacity: 0, y: 10 }}
@@ -5537,182 +5574,42 @@ export function FixErrorWizardModal({
                           ))}
                         </div>
 
-                        {/* ── Query ejecutada ─────────────────────────────── */}
-                        <div className="w-full space-y-2">
-                          <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 shadow-sm">
-                            <div className="flex items-center justify-between px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800">
-                              <div className="flex items-center gap-2.5">
-                                <div className="flex gap-1.5">
-                                  <span className="w-2 h-2 rounded-full bg-[#ff5f57]" />
-                                  <span className="w-2 h-2 rounded-full bg-[#febc2e]" />
-                                  <span className="w-2 h-2 rounded-full bg-[#28c840]" />
-                                </div>
-                                <div className="w-px h-3 bg-slate-300 dark:bg-slate-600" />
-                                <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">Executed Query</span>
-                              </div>
-                              <button
-                                onClick={() => {
-                                  navigator.clipboard.writeText(
-                                    `SELECT PROCESSING_ERROR AS Error_Code, COUNT(*) AS Records, MIN(ID) AS Oldest_ID, MAX(ID) AS Latest_ID,\n       CAST(MIN(Timestamp) AS varchar(23)) AS Date_From, CAST(MAX(Timestamp) AS varchar(23)) AS Date_To,\n       MIN(ISNULL(ERROR_MESSAGE, '')) AS Sample_Message\nFROM dbo.TA_BUFFER_TABLE WITH (NOLOCK, FORCESEEK)\nWHERE StationOP = ${activeOp} AND PROCESSING_ERROR > 0\nGROUP BY PROCESSING_ERROR\nORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`
-                                  );
-                                  setCopiedIndexSql(true);
-                                  setTimeout(() => setCopiedIndexSql(false), 1500);
-                                }}
-                                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-white dark:bg-neutral-700 border border-slate-200 dark:border-neutral-600 text-slate-500 dark:text-neutral-300 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 transition-all cursor-pointer"
-                              >
-                                {copiedIndexSql ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                                {copiedIndexSql ? 'Copiado' : 'Copiar'}
-                              </button>
-                            </div>
-                            <pre className="bg-[#1e293b] dark:bg-[#0f172a] px-4 py-3 text-[11px] font-mono text-slate-100 whitespace-pre overflow-x-auto leading-relaxed">
-{`SELECT PROCESSING_ERROR AS Error_Code, COUNT(*) AS Records, MIN(ID) AS Oldest_ID, MAX(ID) AS Latest_ID,
-       CAST(MIN(Timestamp) AS varchar(23)) AS Date_From, CAST(MAX(Timestamp) AS varchar(23)) AS Date_To,
-       MIN(ISNULL(ERROR_MESSAGE, '')) AS Sample_Message
-FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK, FORCESEEK)
-WHERE StationOP = ${activeOp} AND PROCESSING_ERROR > 0
-GROUP BY PROCESSING_ERROR
-ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
-                            </pre>
-                          </div>
-                          <p className="text-[10px] text-slate-400 dark:text-neutral-600 text-center leading-relaxed">
-                            Run this query directly in SSMS against the same database to compare the result with what you see here.
-                          </p>
-                        </div>
                       </motion.div>
                     )}
 
                     {errorGroups.length > 0 && (
                       <div className="space-y-4">
-                        <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400 dark:text-neutral-500">
-                          Active errors — OP {activeOp}
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <h3 className="text-[11px] font-bold uppercase tracking-widest text-slate-500 dark:text-neutral-400">
+                            SQL error summary — OP {activeOp}
+                          </h3>
+                          <p className="text-xs text-slate-600 dark:text-neutral-300">
+                            Select an error to analyze its records.
+                          </p>
+                        </div>
                         {(() => {
-                          const VARIANT_META: Record<string, { label: string; color: string; dot: string }> = {
-                            duplicate_columns:    { label: 'Duplicate Cols',   color: 'bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300', dot: 'bg-orange-400' },
-                            missing_columns:      { label: 'Missing Cols',     color: 'bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300',         dot: 'bg-rose-400' },
-                            empty_headers:        { label: 'Empty Headers',    color: 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',     dot: 'bg-amber-400' },
-                            trailing_empty_tokens:{ label: 'Trailing Commas',  color: 'bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300', dot: 'bg-yellow-400' },
-                            no_headers:           { label: 'No Headers',       color: 'bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300', dot: 'bg-purple-400' },
-                            no_mapping:           { label: 'No Mapping',       color: 'bg-slate-100 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400',    dot: 'bg-slate-400' },
-                            mapping_review:       { label: 'Review Mapping',   color: 'bg-slate-100 dark:bg-neutral-800 text-slate-600 dark:text-neutral-400',    dot: 'bg-slate-400' },
-                          };
                           return errorGroups.map(group => {
                             const ce = ERROR_CATALOG_MAP.get(group.code);
-                            const isLoadingThisGroup = loadingVariantsCode === group.code;
+                            const codeProgress = describeWizardErrorProgress(
+                              backgroundAnalysis.status, group.code, Boolean(backgroundAnalysis.connectionError), backgroundPaused,
+                            );
+                            const isLoadingThisGroup = codeProgress?.tone === 'active';
                             const isExpanded = expandedCodes.has(group.code);
-                            const showVariantCards = isExpanded && group.allVariants.length > 1;
+                            const variant = group.allVariants[0];
+                            const canExpand = group.allVariants.length > 1 || Boolean(variant && (
+                              !variant.pattern_sql || (group.code === 12 && canAnalyzeMissingHeader(variant))
+                            ));
+                            const hasVariants = Boolean(variant);
+                            const showVariantCards = isExpanded && canExpand;
                             const isGroupSelected = !showVariantCards && selectedError?.Error_Code === group.code;
 
-                            const selectGroupDirectly = (variant: ErrorVariantDetail | undefined, basePct = 0, pctSpan = 100) => {
-                              const parent = group.entries[0];
-                              const entry: TraceActiveError = variant
-                                ? selectErrorVariant(parent, variant)
-                                : { ...parent, Records: 0, detected_variant: null, dup_headers: [] };
-                              setSelectedError(entry);
-                              void runAnalysisPipeline(entry, basePct, pctSpan);
-                            };
-
-                            const handleGroupHeaderClick = (retryRunId?: string, previousPct = 0) => {
-                              if (retryRunId ? abortMapRef.current.has('pipeline') : isLoadingThisGroup) return;
-                              if (retryRunId || !group.variantsLoaded) {
-                                setLoadingVariantsCode(group.code);
-                                abortMapRef.current.get('pipeline')?.abort();
-                                const ctrl = new AbortController();
-                                abortMapRef.current.set('pipeline', ctrl);
-                                const runId = retryRunId ?? ApiService.createProcessRunId();
-                                const pause = bindRemotePause(ctrl.signal, runId);
-                                pipelinePauseRef.current = pause.setPaused;
-                                let lastPct = previousPct;
-                                const startState = { phase: 'classify' as const, pct: lastPct, label: 'Starting…', error: null };
-                                setPipelineState(startState);
-                                const publish = retryRunId ? taskTray.upsert : taskTray.start;
-                                publish({
-                                  id: taskId,
-                                  kind: 'classify',
-                                  title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
-                                  status: 'running',
-                                  pct: lastPct,
-                                  detail: startState.label,
-                                  setPaused: pause.setPaused,
-                                  onStop: () => {
-                                    ctrl.abort();
-                                    abortMapRef.current.delete('pipeline');
-                                    setLoadingVariantsCode(null);
-                                    setPipelineState(null);
-                                    taskTray.remove(taskId);
-                                    onMinimizeChange(false);
-                                  },
-                                });
-                                pipelineRetryRef.current = () => handleGroupHeaderClick(runId, lastPct);
-                                ApiService.streamErrorVariants(
-                                  activeOp ?? 0,
-                                  group.code,
-                                  ev => {
-                                    if (ctrl.signal.aborted || ev.error || ev.done) return;
-                                    const label = ev.phase === 'finalize'
-                                      ? `Finalizing ${ev.processed.toLocaleString()} / ${ev.total.toLocaleString()} groups…`
-                                      : ev.phase === 'mapping'
-                                      ? 'Checking station mappings…'
-                                      : ev.phase === 'cache'
-                                      ? 'Saving classification cache…'
-                                      : ev.phase === 'merge'
-                                      ? 'Merging worker results…'
-                                      : `Classifying ${ev.processed.toLocaleString()} / ${ev.total.toLocaleString()} records…`;
-                                    const pct = Math.min(100, Math.max(0, ev.progress));
-                                    const stagePct = ev.phase === 'finalize' ? 63 + pct * 0.06
-                                      : ev.phase === 'mapping' ? 61
-                                      : ev.phase === 'merge' || ev.phase === 'cache' ? 58
-                                      : pct * 0.55;
-                                    const next = {
-                                      phase: 'classify' as const,
-                                      pct: lastPct = Math.max(lastPct, stagePct),
-                                      label,
-                                      error: null,
-                                    };
-                                    setPipelineState(next);
-                                    publishPipelineTask(next);
-                                  },
-                                  ctrl.signal,
-                                  attempt => {
-                                    const next = { phase: 'classify' as const, pct: lastPct, label: `Connection lost · retry ${attempt}/2`, error: null };
-                                    setPipelineState(next);
-                                    publishPipelineTask(next);
-                                  },
-                                  runId,
-                                  dbName,
-                                )
-                                  .then(variants => {
-                                    if (ctrl.signal.aborted) return;
-                                    abortMapRef.current.delete('pipeline');
-                                    setLoadingVariantsCode(null);
-                                    setClassifiedVariants(prev => ({
-                                      ...prev,
-                                      [classificationScope]: { ...prev[classificationScope], [group.code]: variants },
-                                    }));
-                                    if (variants.length > 1) {
-                                      setPipelineState(null);
-                                      finishPipelineTask(true);
-                                      setExpandedCodes(prev => new Set(prev).add(group.code));
-                                    } else {
-                                      selectGroupDirectly(variants[0], 70, 30);
-                                    }
-                                  })
-                                  .catch(err => {
-                                    pause.release();
-                                    if (abortMapRef.current.get('pipeline') !== ctrl) return;
-                                    abortMapRef.current.delete('pipeline');
-                                    setLoadingVariantsCode(null);
-                                    if ((err as Error).name === 'AbortError') { setPipelineState(null); return; }
-                                    if (!ApiService.isConnectionFailure(err)) {
-                                      pipelineRetryRef.current = () => handleGroupHeaderClick(ApiService.createProcessRunId(), lastPct);
-                                    }
-                                    const errState = { phase: 'classify' as const, pct: lastPct, label: '', error: (err as Error).message };
-                                    setPipelineState(errState);
-                                    publishPipelineTask(errState);
-                                  });
+                            const handleGroupHeaderClick = () => {
+                              if (!group.variantsLoaded) {
+                                if (activeOp !== null) backgroundAnalysis.start(activeOp, group.code);
                                 return;
                               }
-                              if (group.allVariants.length > 1) {
+                              if (!variant) return;
+                              if (canExpand) {
                                 setExpandedCodes(prev => {
                                   const next = new Set(prev);
                                   if (next.has(group.code)) next.delete(group.code); else next.add(group.code);
@@ -5720,7 +5617,9 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                 });
                                 return;
                               }
-                              selectGroupDirectly(group.allVariants[0]);
+                              const entry = selectErrorVariant(group.entry, variant);
+                              setSelectedError(entry);
+                              void runAnalysisPipeline(entry, 0, 100);
                             };
 
                             return (
@@ -5730,19 +5629,17 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                   ref={el => { if (el) groupHeaderRefs.current.set(group.code, el); }}
                                   onClick={() => handleGroupHeaderClick()}
                                   className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border-2 transition-all
-                                    ${isLoadingThisGroup ? 'cursor-wait animate-pulse border-sky-300 bg-sky-50/60 dark:border-sky-800 dark:bg-sky-950/20' : 'cursor-pointer hover:border-slate-200 dark:hover:border-neutral-700 active:scale-[0.99]'}
+                                    ${isLoadingThisGroup ? 'border-sky-300 bg-sky-50/60 dark:border-sky-800 dark:bg-sky-950/20' : hasVariants || !group.variantsLoaded ? 'cursor-pointer hover:border-slate-200 dark:hover:border-neutral-700 active:scale-[0.99]' : ''}
                                     ${!isLoadingThisGroup && isGroupSelected ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/20' : ''}
                                     ${!isLoadingThisGroup && !isGroupSelected ? 'border-slate-100 dark:border-neutral-800 bg-slate-50/50 dark:bg-neutral-900/40' : ''}
                                   `}
                                 >
                                   <div className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
-                                    {isLoadingThisGroup ? (
-                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
-                                    ) : group.variantsLoaded && group.allVariants.length > 1 ? (
+                                    {canExpand && (
                                       isExpanded
                                         ? <ChevronDown className="w-3.5 h-3.5 text-slate-400 dark:text-neutral-500" />
                                         : <ChevronRight className="w-3.5 h-3.5 text-slate-400 dark:text-neutral-500" />
-                                    ) : null}
+                                    )}
                                   </div>
                                   <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${isGroupSelected ? 'bg-sky-100 dark:bg-sky-900/30' : 'bg-rose-50 dark:bg-rose-900/20'}`}>
                                     <AlertTriangle className={`w-3.5 h-3.5 ${isGroupSelected ? 'text-sky-600' : 'text-rose-500'}`} />
@@ -5763,6 +5660,23 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                       <span className="text-[11px] text-slate-400 dark:text-neutral-500">
                                         {group.dateFrom?.slice(0, 10)} → {group.dateTo?.slice(0, 10)}
                                       </span>
+                                      {(!group.variantsLoaded || hasVariants) && (
+                                        <button
+                                          type="button"
+                                          aria-expanded={canExpand ? isExpanded : undefined}
+                                          onClick={event => { event.stopPropagation(); handleGroupHeaderClick(); }}
+                                          className="rounded px-1.5 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-900/40"
+                                        >
+                                          {group.variantsLoaded
+                                            ? canExpand ? (isExpanded ? 'Hide variants' : 'View variants') : 'Review variant'
+                                            : codeProgress?.tone === 'interrupted' ? 'Resume analysis'
+                                            : codeProgress ? 'View progress'
+                                            : `Analyze Error ${group.code}`}
+                                        </button>
+                                      )}
+                                      {group.variantsLoaded && hasVariants && (
+                                        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">100% analyzed</span>
+                                      )}
                                       {execLoading[`reset_all_${group.code}`] ? (
                                         <button
                                           type="button"
@@ -5790,11 +5704,51 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                         </button>
                                       )}
                                     </div>
-                                    {group.sampleMessage && (
-                                      <p className="text-[10px] font-mono text-slate-400 dark:text-neutral-500 mt-0.5 truncate">
-                                        {group.sampleMessage}
-                                      </p>
+                                    {codeProgress && (
+                                      <div className={`mt-2 rounded-lg border px-3 py-2 text-xs ${
+                                        codeProgress.tone === 'active'
+                                          ? 'border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200'
+                                          : codeProgress.tone === 'interrupted'
+                                            ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200'
+                                            : 'border-slate-200 bg-white text-slate-600 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300'
+                                      }`}>
+                                        <div className="flex items-center justify-between gap-2 font-semibold">
+                                          <p className="flex items-center gap-1.5">
+                                            {isLoadingThisGroup && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />}
+                                            {codeProgress.label}
+                                          </p>
+                                          {codeProgress.records && (
+                                            <span className="shrink-0 tabular-nums">{codeProgress.records.percent}%</span>
+                                          )}
+                                        </div>
+                                        <p className="mt-0.5">{codeProgress.detail}</p>
+                                        {codeProgress.records && (
+                                          <progress
+                                            aria-label={`Records analyzed for Error ${group.code}`}
+                                            value={Math.min(codeProgress.records.checked, codeProgress.records.total)}
+                                            max={codeProgress.records.total}
+                                            className="mt-1.5 block h-1 w-full accent-sky-600"
+                                          />
+                                        )}
+                                      </div>
                                     )}
+                                    <div className="mt-1 space-y-1 text-[11px] text-slate-600 dark:text-neutral-400">
+                                      {group.messages.map(({ station_id, message, records }) => (
+                                        <div
+                                          key={JSON.stringify([station_id, message])}
+                                          className="flex gap-2"
+                                          title={message}
+                                        >
+                                          {station_id && <span className="shrink-0 font-mono">{station_id}</span>}
+                                          <span className="min-w-0 truncate">{message || 'No error message recorded'}</span>
+                                          <span className="shrink-0 tabular-nums">{records.toLocaleString()}</span>
+                                        </div>
+                                      ))}
+                                      {group.messageGroups > group.messages.length && (
+                                        <p>Showing the {group.messages.length} most frequent of {group.messageGroups.toLocaleString()} messages.</p>
+                                      )}
+                                      {group.variantsLoaded && !hasVariants && <p>No matching records remained when analysis ran.</p>}
+                                    </div>
                                   </div>
                                   {isGroupSelected && <Check className="w-4 h-4 text-sky-500 shrink-0" />}
                                 </div>
@@ -5805,14 +5759,15 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                     {group.allVariants.map((v) => {
                                       const isVarSelected = selectedError?.Error_Code === group.code
                                         && selectedError?.data_filter_sql === v.pattern_sql;
-                                      const parentEntry = group.entries[0];
+                                      const parentEntry = group.entry;
                                       const msgLabel = v.message?.trim() || v.variant;
                                       const dotColor = v.message ? 'bg-amber-400' : 'bg-slate-400';
+                                      const hasPlcHeaderError = group.code === 12 && canAnalyzeMissingHeader(v);
                                       const spanishDesc = (() => {
                                         const m = v.message ?? '';
                                         if (group.code === 12) return ({
                                           no_mapping: 'No mapping configured for this station',
-                                          missing_columns: 'Columns missing from the mapping',
+                                          missing_columns: 'Check current mapping against DATA',
                                           mapping_review: 'Mapping differs between stations; analyze the sample',
                                           empty_headers: 'Empty headers in the DATA string',
                                           empty_measurement: 'Empty measurement — can be reprocessed without DATA',
@@ -5822,6 +5777,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                         })[v.variant];
                                         if (!m) return 'No error message recorded';
                                         if (group.code === 11) return 'Malformed DATA string — odd header/value token count';
+                                        if (group.code === 85) return 'Assembly genealogy error';
                                         if (m.toUpperCase().startsWith('UNKNOWN COLUMN')) return 'Columns not recognized in the NexTrace mapping';
                                         if (m.toLowerCase().includes('no mapping')) return 'No mapping configured for this station';
                                         if (m.toLowerCase().includes('duplicate')) return 'Duplicate columns in the DATA string';
@@ -5829,50 +5785,56 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                         return 'Mapping configuration error';
                                       })();
                                       return (
-                                        <button
-                                          key={`${group.code}_${v.pattern_sql ?? v.sample_id}`}
-                                          disabled={!v.pattern_sql}
-                                          title={!v.pattern_sql ? 'This variant cannot be isolated safely. Reclassify or inspect a smaller range.' : undefined}
-                                          onClick={() => {
-                                            const entry = selectErrorVariant(parentEntry, v);
-                                            setSelectedError(entry);
-                                            pipelineRetryRef.current = () => { void runAnalysisPipeline(entry, 0, 100); };
-                                            void runAnalysisPipeline(entry, 0, 100);
-                                            if (activeOp !== null && v.variant !== 'empty_measurement') {
-                                              setVariantValidation({ loading: true, count: null, sampleIds: [], message: v.message ?? '' });
-                                              ApiService.validateFix({ station_op: activeOp, error_code: group.code, db_name: dbName, data_filter_sql: v.pattern_sql, pattern_sql: null })
-                                                .then(res => setVariantValidation({ loading: false, count: res.total, sampleIds: [v.sample_id], message: v.message ?? '' }))
-                                                .catch(() => setVariantValidation(prev => prev ? { ...prev, loading: false } : null));
-                                            }
-                                          }}
-                                          className={`w-full text-left flex items-center gap-3 px-4 py-3 rounded-xl border-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                                            isVarSelected
-                                              ? 'border-sky-400 bg-sky-50 dark:bg-sky-950/20'
-                                              : 'border-slate-100 dark:border-neutral-800 hover:border-slate-200 dark:hover:border-neutral-700 bg-white dark:bg-neutral-900'
-                                          }`}
-                                        >
-                                          <div className={`w-2.5 h-2.5 rounded-full shrink-0 mt-0.5 ${dotColor}`} />
-                                          <div className="flex-1 min-w-0">
-                                            <div className="flex items-center gap-2 flex-wrap">
-                                              <span title="Count at the time of classification" className="text-[12px] font-bold text-slate-700 dark:text-neutral-200">
-                                                {v.Records.toLocaleString()} records
-                                              </span>
-                                              <span className="text-[10px] font-medium text-slate-500 dark:text-neutral-400">
-                                                — {spanishDesc}
-                                              </span>
+                                        <div key={`${dbName}_${activeOp}_${group.code}_${v.sample_id}`} className="space-y-2">
+                                          <button
+                                            disabled={!v.pattern_sql && !hasPlcHeaderError}
+                                            title={!v.pattern_sql && !hasPlcHeaderError ? 'This variant cannot be isolated safely. Reclassify or inspect a smaller range.' : undefined}
+                                            onClick={() => {
+                                              const entry = selectErrorVariant(parentEntry, v);
+                                              setSelectedError(entry);
+                                              if (!v.pattern_sql) {
+                                                setAnalysis(null);
+                                                setStep(2);
+                                                return;
+                                              }
+                                              pipelineRetryRef.current = () => { void runAnalysisPipeline(entry, 0, 100); };
+                                              void runAnalysisPipeline(entry, 0, 100);
+                                              if (activeOp !== null && v.variant !== 'empty_measurement' && v.variant !== 'duplicate_columns' && v.variant !== 'missing_columns') {
+                                                setVariantValidation({ loading: true, count: null, sampleIds: [], message: v.message ?? '' });
+                                                ApiService.validateFix({ station_op: activeOp, error_code: group.code, db_name: dbName, data_filter_sql: v.pattern_sql, pattern_sql: null })
+                                                  .then(res => setVariantValidation({ loading: false, count: res.total, sampleIds: [v.sample_id], message: v.message ?? '' }))
+                                                  .catch(() => setVariantValidation(prev => prev ? { ...prev, loading: false } : null));
+                                              }
+                                            }}
+                                            className={`w-full text-left flex items-center gap-3 px-4 py-3 rounded-xl border-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                              isVarSelected
+                                                ? 'border-sky-400 bg-sky-50 dark:bg-sky-950/20'
+                                                : 'border-slate-100 dark:border-neutral-800 hover:border-slate-200 dark:hover:border-neutral-700 bg-white dark:bg-neutral-900'
+                                            }`}
+                                          >
+                                            <div className={`w-2.5 h-2.5 rounded-full shrink-0 mt-0.5 ${dotColor}`} />
+                                            <div className="flex-1 min-w-0">
+                                              <div className="flex items-center gap-2 flex-wrap">
+                                                <span title="Count at the time of classification" className="text-[12px] font-bold text-slate-700 dark:text-neutral-200">
+                                                  {v.Records.toLocaleString()} records
+                                                </span>
+                                                <span className="text-[10px] font-medium text-slate-500 dark:text-neutral-400">
+                                                  — {hasPlcHeaderError ? 'Unnamed header in DATA' : spanishDesc}
+                                                </span>
+                                              </div>
+                                              <p className="text-[10px] font-mono text-slate-400 dark:text-neutral-500 mt-0.5 truncate">{msgLabel}</p>
+                                              {v.station_id && <p className="text-[10px] font-mono text-slate-400 dark:text-neutral-500 mt-0.5">Station: {v.station_id}</p>}
+                                              {v.headers && v.headers.length > 0 && <p className="text-[10px] text-slate-400 dark:text-neutral-500 mt-0.5 truncate">Headers: {v.headers.map(header => header || '(empty)').join(' · ')}</p>}
+                                              {!v.pattern_sql && !hasPlcHeaderError && <p className="text-[10px] text-amber-600 mt-0.5">Cannot safely isolate this variant; reclassify or inspect a smaller range.</p>}
+                                              {(v.date_from || v.date_to) && (
+                                                <p className="text-[10px] text-slate-400 dark:text-neutral-500 mt-0.5 tabular-nums">
+                                                  {v.date_from?.slice(0, 10) ?? '—'} → {v.date_to?.slice(0, 10) ?? '—'}
+                                                </p>
+                                              )}
                                             </div>
-                                            <p className="text-[10px] font-mono text-slate-400 dark:text-neutral-500 mt-0.5 truncate">{msgLabel}</p>
-                                            {v.station_id && <p className="text-[10px] font-mono text-slate-400 dark:text-neutral-500 mt-0.5">Station: {v.station_id}</p>}
-                                            {v.headers && v.headers.length > 0 && <p className="text-[10px] text-slate-400 dark:text-neutral-500 mt-0.5 truncate">Headers: {v.headers.map(header => header || '(empty)').join(' · ')}</p>}
-                                            {!v.pattern_sql && <p className="text-[10px] text-amber-600 mt-0.5">Cannot safely isolate this variant; reclassify or inspect a smaller range.</p>}
-                                            {(v.date_from || v.date_to) && (
-                                              <p className="text-[10px] text-slate-400 dark:text-neutral-500 mt-0.5 tabular-nums">
-                                                {v.date_from?.slice(0, 10) ?? '—'} → {v.date_to?.slice(0, 10) ?? '—'}
-                                              </p>
-                                            )}
-                                          </div>
-                                          {isVarSelected && <Check className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
-                                        </button>
+                                            {isVarSelected && <Check className="w-3.5 h-3.5 text-sky-500 shrink-0" />}
+                                          </button>
+                                        </div>
                                       );
                                     })}
                                   </div>
@@ -5907,12 +5869,6 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                       </div>
                     )}
 
-                    {activeOp !== null && !loadingErrors && errors.length === 0 && (
-                      <div className="flex flex-col items-center justify-center py-8 gap-2 text-slate-400">
-                        <CheckCircle2 className="w-6 h-6 text-emerald-500" />
-                        <p className="text-[13px] font-medium">No active errors for OP {activeOp}.</p>
-                      </div>
-                    )}
                   </motion.div>
                 )}
 
@@ -5941,6 +5897,8 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                         </div>
                       </div>
                     )}
+                    {!headerSearch && plcPanel}
+                    {headerSearch && !analysis && <p className="text-sm">Continue to Fix to look up the original header in PLC history.</p>}
                     {(fixValidLoading || fixValidationError) && (
                       <div role="status" className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                         {fixValidLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <AlertTriangle className="h-4 w-4 text-amber-500" />}
@@ -5984,7 +5942,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-neutral-500">
                                 Duplicated headers — {dupGroups.length} affected
                               </p>
-                              <div className="rounded-2xl border border-slate-200 dark:border-neutral-700 overflow-hidden">
+                              <div className="rounded-2xl border border-slate-200 dark:border-neutral-700 overflow-x-auto">
                                 <table className="w-full text-[12px]">
                                   <thead>
                                     <tr className="bg-slate-50 dark:bg-neutral-800 border-b border-slate-200 dark:border-neutral-700">
@@ -6030,9 +5988,11 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                             <div className="flex items-start gap-3 p-4 rounded-xl bg-sky-50 dark:bg-sky-950/20 border border-sky-100 dark:border-sky-900/30">
                               <AlertCircle className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                               <div>
-                                <p className="text-[12px] font-semibold text-sky-700 dark:text-sky-400">{variant?.label ?? 'Missing Column Entries'}</p>
+                                <p className="text-[12px] font-semibold text-sky-700 dark:text-sky-400">{analysis.mappedRetry ? 'All DATA headers are mapped' : variant?.label ?? 'Missing Column Entries'}</p>
                                 <p className="text-[11px] text-sky-500/80 dark:text-sky-500/70 mt-0.5">
-                                  {noExistingMapping
+                                  {analysis.mappedRetry
+                                    ? 'The stored error reflects an earlier parse. Continue to review which records can be queued with the current mapping.'
+                                    : noExistingMapping
                                     ? 'No existing mapping was found in TA_LINE_OPERATION_MAP for this group. All DATA string columns need to be inserted — continue to the Fix step to configure and execute the INSERT.'
                                     : variant?.description}
                                 </p>
@@ -6084,7 +6044,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                     </button>
                                   </div>
                                 </div>
-                                <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+                                <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
                                   <div className="overflow-y-auto max-h-48">
                                     <table className="w-full border-collapse text-[12px]">
                                       <thead className="sticky top-0 z-10">
@@ -6142,7 +6102,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                       </button>
                                     </div>
                                   </div>
-                                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+                                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
                                     <div className="overflow-y-auto max-h-48">
                                       <table className="w-full border-collapse text-[12px]">
                                         <thead className="sticky top-0 z-10">
@@ -6172,7 +6132,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                     <span className="text-[12px] font-medium text-neutral-600 dark:text-neutral-300">Missing columns</span>
                                     <span className="text-[11px] text-neutral-400 dark:text-neutral-500">{missingRows.length} not mapped</span>
                                   </div>
-                                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+                                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
                                     <div className="overflow-y-auto max-h-48">
                                       <table className="w-full border-collapse text-[12px]">
                                         <thead className="sticky top-0 z-10">
@@ -6222,7 +6182,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                       top {analysis.sampleRecords.length} · hide
                                     </button>
                                   </div>
-                                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+                                  <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
                                     <table className="w-full border-collapse text-[12px]">
                                       <thead>
                                         <tr>
@@ -6263,7 +6223,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               </div>
                             </div>
                             {analysis.dataRows.length > 0 && (
-                              <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+                              <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
                                 <div className="px-3 py-2 bg-neutral-50 dark:bg-neutral-800/50 border-b border-neutral-200 dark:border-neutral-800">
                                   <span className="text-[10px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500">DATA string — columns detected</span>
                                 </div>
@@ -6308,7 +6268,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               </div>
                             </div>
                             {analysis.dataRows.length > 0 && (
-                              <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+                              <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
                                 <div className="px-3 py-2 bg-neutral-50 dark:bg-neutral-800/50 border-b border-neutral-200 dark:border-neutral-800">
                                   <span className="text-[10px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500">DATA string — {realRows.length} real col. + {pairCount} empty to remove</span>
                                 </div>
@@ -6360,7 +6320,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                 <p className="text-[12px] font-bold text-amber-700 dark:text-amber-400">Unnamed headers in the DATA string</p>
                                 <p className="text-[11px] text-amber-600/80 dark:text-amber-500/80 mt-0.5">
                                   <strong>{emptyRows.length}</strong> pair{emptyRows.length !== 1 ? 's' : ''} with an empty header but a present value were detected.
-                                  In the next step you can <strong>rename</strong> each header or <strong>delete</strong> the pair from the DATA string.
+                                  Continue to Fix to search PLC history or review each pair manually.
                                 </p>
                               </div>
                             </div>
@@ -6371,7 +6331,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               </span>
                             </div>
                             {analysis.dataRows.length > 0 && (
-                              <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+                              <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
                                 <div className="px-3 py-2 bg-neutral-50 dark:bg-neutral-800/50 border-b border-neutral-200 dark:border-neutral-800">
                                   <span className="text-[10px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500">DATA string — {realCount} named col. + {emptyRows.length} unnamed</span>
                                 </div>
@@ -6422,7 +6382,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                 </p>
                               </div>
                             </div>
-                            <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+                            <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-x-auto">
                               <table className="w-full text-[11px]">
                                 <thead>
                                   <tr className="bg-neutral-50 dark:bg-neutral-800/50 border-b border-neutral-200 dark:border-neutral-800">
@@ -6614,7 +6574,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                 <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-neutral-500 mb-2">
                                   Sample ID {sample.ID} — click a row to change the orphan token
                                 </p>
-                                <div className="rounded-xl border border-neutral-200 dark:border-neutral-700 overflow-hidden">
+                                <div className="rounded-xl border border-neutral-200 dark:border-neutral-700 overflow-x-auto">
                                   <div className="overflow-y-auto max-h-64">
                                     <table className="w-full border-collapse text-[12px]">
                                       <thead className="sticky top-0 z-10">
@@ -6750,6 +6710,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                     transition={{ duration: 0.18 }}
                     className="space-y-5"
                   >
+                    {headerSearch && plcPanel}
                     {/* ── Universal validation panel ─── */}
                     {analysis && !analysis.loading && (() => {
                       const v = fixValidation;
@@ -6773,19 +6734,25 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                           )}
                           <div>
                             <p className={`text-[12px] font-bold ${fixValidLoading ? 'text-neutral-500' : (v?.all_match ?? false) ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                              {headerSearch && 'Manual repair · '}
                               {fixValidLoading
                                 ? 'Validating records…'
                                 : v
                                   ? v.matching_pattern !== null
-                                    ? `${v.matching_pattern.toLocaleString()} / ${v.total.toLocaleString()} records confirmed (${pct}%)`
+                                    ? `${v.matching_pattern.toLocaleString()} / ${v.total.toLocaleString()} records ${headerSearch ? 'match the structure' : 'confirmed'} (${pct}%)`
                                     : `${v.total.toLocaleString()} record${v.total !== 1 ? 's' : ''} will be processed`
                                   : fixValidationError || 'Validation not available'
                               }
                             </p>
                             <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
-                              {!fixValidLoading && v
+                              {headerSearch && !fixValidLoading && v
+                                ? 'This count covers the selected error across all values. The PLC repair above has its own verified count.'
+                                : !fixValidLoading && v
                                 ? v.matching_pattern !== null
-                                  ? v.all_match
+                                  ? analysis.mappedRetry
+                                    ? v.all_match ? 'Every record matches the current mapping.'
+                                      : `${(v.total - v.matching_pattern).toLocaleString()} record(s) have incompatible values or missing mappings. These will keep their error status.`
+                                    : v.all_match
                                     ? 'All records match the pattern. The fix is safe.'
                                     : `${(v.total - (v.matching_pattern ?? 0)).toLocaleString()} record(s) do not match the pattern — they will not be modified.`
                                   : 'Count of active records with this error.'
@@ -6817,11 +6784,22 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                       />
                     )}
                     {/* Error 12 duplicate fix */}
-                    {analysis?.error12Variant === 'duplicate_columns' && analysis && selectedError && (() => {
-                      const activeFixes = analysis.fixEdits.filter(f =>
-                        f.delete || f.newHeader !== (analysis.dataRows[f.pos]?.header ?? '')
-                      );
-                      const hasChanges = activeFixes.length > 0;
+                    {analysis?.error12Variant === 'duplicate_columns' && selectedError && activeOp !== null && (() => {
+                      const mapping = analysis.mappingRows ?? [];
+                      const plan = planDuplicateRepair(analysis.dataRows, analysis.fixEdits, mapping);
+                      const groupId = analysis.result?.group_id;
+                      const validGroup = groupId && (analysis.result?.station_op == null || Number(analysis.result.station_op) === activeOp);
+                      const error = !validGroup ? 'Verify the station mapping group before repairing.'
+                        : plan.error || (!fixValidLoading && fixValidation && fixValidation.total !== selectedError.Records
+                          ? 'The matching record count changed. Reload the error variants before repairing.' : '');
+                      const ready = !error && !!fixValidation?.all_match && !fixValidLoading && dupDataSamples.length > 0;
+                      const insertSql = plan.missing.length && groupId && !error
+                        ? buildInsertSql(groupId, plan.missing.map(name => ({ ...EMPTY_NEW_HEADER, NAME_IN_HEADER: name, DISPLAY_NAME: name })),
+                          Math.max(0, ...mapping.map(m => m.POSITION ?? 0)) + 1, dbName.replace(/]/g, ']]'))
+                        : '';
+                      const repairSql = ready && analysis.duplicateFilter && plan.actions.length
+                        ? buildScopedHeaderUpdate(dbName, activeOp, selectedError.Error_Code, analysis.duplicateFilter, plan.actions, true)
+                        : '';
                       const pairs: [string, string][] = (() => {
                         const p = analysis.rawData.split(',');
                         const result: [string, string][] = [];
@@ -6839,20 +6817,29 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               Duplicate columns are preselected to be renamed with a numeric suffix (e.g. "HEAT SP 2"). Edit the name if needed, or check Delete to remove the column instead.
                             </p>
                           </div>
-                          <DataParseTable
-                            dataRows={analysis.dataRows}
-                            fixEdits={analysis.fixEdits}
-                            code={selectedError.Error_Code}
-                            recordId={selectedError.sample_id ?? selectedError.Oldest_ID}
-                            onUpdateFixEdit={(_, pos, field, val) => updateFixEdit(pos, field, val)}
-                            onEdit={() => {
-                              setHdrEdits(analysis.dataRows.filter(r => r.header).map(r => ({ pos: r.pos, oldName: r.header, newName: r.header })));
-                              setHdrEditOpen(true);
-                            }}
-                          />
+                          <fieldset disabled={sqlExecuting || analysis.sqlExecuted || analysis.fixExecuted}>
+                            <DataParseTable
+                              dataRows={analysis.dataRows}
+                              fixEdits={analysis.fixEdits}
+                              code={selectedError.Error_Code}
+                              recordId={selectedError.sample_id ?? selectedError.Oldest_ID}
+                              onUpdateFixEdit={(_, pos, field, val) => updateFixEdit(pos, field, val)}
+                            />
+                          </fieldset>
+                          {plan.textAlternatives.length > 0 && (
+                            <p className="text-xs text-amber-700 dark:text-amber-400">
+                              {plan.textAlternatives.join(', ')} is numeric. The suggested text header preserves alphanumeric values.
+                            </p>
+                          )}
+                          {error ? (
+                            <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
+                          ) : insertSql && !analysis.sqlExecuted && (
+                            <p className="text-xs text-slate-600 dark:text-neutral-300">
+                              Review new text mappings for group {groupId} before updating DATA — {plan.missing.join(', ')}
+                            </p>
+                          )}
 
-                          {/* Preview section — shown when there are changes and not yet confirmed */}
-                          {hasChanges && !dupPreviewConfirmed && (
+                          {!error && !dupPreviewConfirmed && (
                             <AnimatePresence mode="wait">
                               <motion.div
                                 key="dup_preview"
@@ -6869,9 +6856,6 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                   <p className="text-[11px] font-bold uppercase tracking-widest text-amber-600 dark:text-amber-400">
                                     Preview — {dupDataSamples.length > 0 ? `${dupDataSamples.length} sample record${dupDataSamples.length > 1 ? 's' : ''}` : 'Simulation'}
                                   </p>
-                                  {dupDataLoading && (
-                                    <svg className="w-3.5 h-3.5 text-amber-400 animate-spin ml-auto" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/></svg>
-                                  )}
                                 </div>
                                 <p className="text-[11px] text-amber-700 dark:text-amber-400/80">
                                   Check that the change looks correct before running the UPDATE. Each record's DATA string will be modified independently.
@@ -6934,7 +6918,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                         Modified
                                       </p>
                                       {(dupPreviewExpanded ? dupDataSamples : dupDataSamples.slice(0, 1)).map(sample => {
-                                        const simulated = simulateDataFix(sample.data, activeFixes);
+                                        const simulated = simulateHeaderRepair(sample.data, plan.actions);
                                         const simPairs: [string, string][] = (() => {
                                           const p = simulated.split(',');
                                           const r: [string, string][] = [];
@@ -6942,7 +6926,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                           return r;
                                         })();
                                         // Build set of new headers from renames for highlight
-                                        const renamedNew = new Set(activeFixes.filter(f => !f.delete && f.newHeader).map(f => f.newHeader!));
+                                        const renamedNew = new Set(plan.actions.filter(a => a.action === 'rename').map(a => a.newName));
                                         return (
                                           <div key={sample.ID} className="rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-white dark:bg-neutral-900 overflow-hidden">
                                             <div className="px-2.5 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-800/50 flex items-center justify-between">
@@ -6981,13 +6965,13 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                       })}
                                     </div>
                                   </div>
-                                ) : !dupDataLoading ? (
+                                ) : (
                                   <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-3">
                                     <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
                                       Could not load sample records. Check the connection and try again.
                                     </p>
                                   </div>
-                                ) : null}
+                                )}
 
                                 <div className="flex items-center justify-between pt-1">
                                   {dupDataSamples.length > 1 ? (
@@ -7003,7 +6987,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                   ) : <span />}
                                   <button
                                     onClick={() => setDupPreviewConfirmed(true)}
-                                    disabled={dupDataLoading}
+                                    disabled={!ready}
                                     className="bg-[#0B192C] hover:bg-slate-800 disabled:opacity-40 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
                                   >
                                     <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
@@ -7014,33 +6998,30 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                             </AnimatePresence>
                           )}
 
-                          {/* SQL execution — shown only after preview confirmed (or when no changes) */}
-                          {(!hasChanges || dupPreviewConfirmed) && (
+                          {dupPreviewConfirmed && repairSql && (
                             <>
-                              {analysis.fixSql && analysis.fixSql !== '-- No changes selected' && (
+                              {insertSql && (
                                 <SqlBox
-                                  sql={sqlOverrides['dup_fix'] ?? analysis.fixSql}
-                                  onExec={() => execSqlWizard('fix', sqlOverrides['dup_fix'] ?? analysis.fixSql, () =>
-                                    setAnalysis(prev => prev ? { ...prev, fixExecuted: true } : prev)
-                                  )}
-                                  onStop={() => abortMapRef.current.get('fix')?.abort()}
-                                  loading={!!execLoading['fix']}
-                                  done={analysis.fixExecuted}
-                                  label="Fix DATA — Remove / Rename Headers"
-                                  onSqlChange={s => setSqlOverrides(p => ({ ...p, 'dup_fix': s }))}
+                                  sql={insertSql}
+                                  label="Add missing text mappings"
+                                  loading={!!execLoading['insert']}
+                                  done={analysis.sqlExecuted}
+                                  onStop={() => abortMapRef.current.get('insert')?.abort()}
+                                  onExec={() => onConfirmSql(insertSql, () => execSqlWizard('insert', insertSql, () =>
+                                    setAnalysis(prev => prev ? { ...prev, sqlExecuted: true } : prev)
+                                  ))}
                                 />
                               )}
-                              {analysis.resetSql && (
+                              {(!insertSql || analysis.sqlExecuted) && (
                                 <SqlBox
-                                  sql={sqlOverrides['dup_reset'] ?? analysis.resetSql}
-                                  onExec={() => execSqlWizard('reset', sqlOverrides['dup_reset'] ?? analysis.resetSql, () =>
-                                    setAnalysis(prev => prev ? { ...prev, resetExecuted: true } : prev)
-                                  )}
-                                  onStop={() => abortMapRef.current.get('reset')?.abort()}
-                                  loading={!!execLoading['reset']}
-                                  done={analysis.resetExecuted}
-                                  label="Step 2 — Reset PROCESSING_ERROR"
-                                  onSqlChange={s => setSqlOverrides(p => ({ ...p, 'dup_reset': s }))}
+                                  sql={repairSql}
+                                  label="Repair matching DATA and queue for parsing"
+                                  loading={!!execLoading['dup_reset']}
+                                  done={analysis.fixExecuted}
+                                  onStop={() => abortMapRef.current.get('dup_reset')?.abort()}
+                                  onExec={() => onConfirmSql(repairSql, () => execSqlWizard('dup_reset', repairSql, () =>
+                                    setAnalysis(prev => prev ? { ...prev, fixExecuted: true, resetExecuted: true } : prev)
+                                  ))}
                                 />
                               )}
                             </>
@@ -7278,8 +7259,27 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                       </div>
                     )}
 
+                    {analysis?.mappedRetry && !fixValidLoading && fixValidation && (
+                      <div className="space-y-3">
+                        <p className="text-xs text-slate-600 dark:text-neutral-300">
+                          All headers are mapped. Only PROCESSING_ERROR will change. Records with nonnumeric text in numeric fields stay in the buffer for review.
+                        </p>
+                        {!!fixValidation.matching_pattern && (
+                          <SqlBox
+                            sql={analysis.resetSql}
+                            label={`Queue ${fixValidation.matching_pattern.toLocaleString()} mapped records for parsing`}
+                            onExec={() => onConfirmSql(analysis.resetSql, () => execSqlWizard('reset', analysis.resetSql, () =>
+                              setAnalysis(prev => prev ? { ...prev, resetExecuted: true } : prev)
+                            ))}
+                            onStop={() => abortMapRef.current.get('reset')?.abort()}
+                            loading={!!execLoading['reset']}
+                            done={analysis.resetExecuted}
+                          />
+                        )}
+                      </div>
+                    )}
                     {/* Error 12 missing_columns / no_mapping — editable insert table */}
-                    {analysis && selectedError && (analysis.error12Variant === 'missing_columns' || analysis.error12Variant === 'no_mapping') && (() => {
+                    {analysis && !analysis.mappedRetry && selectedError && (analysis.error12Variant === 'missing_columns' || analysis.error12Variant === 'no_mapping') && (() => {
                       const thCls = "px-3 py-2 text-left text-[11px] font-medium text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-800/50 border-b border-neutral-200 dark:border-neutral-800 border-r border-neutral-100 dark:border-neutral-800 last:border-r-0";
                       const tdCls = "px-3 py-2 border-b border-neutral-100 dark:border-neutral-800/70 border-r border-neutral-100 dark:border-neutral-800/50 last:border-r-0";
 
@@ -7391,7 +7391,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               </div>
 
                               {showGlosario && (
-                                <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/30 overflow-hidden">
+                                <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50 dark:bg-sky-950/30 overflow-x-auto">
                                   <table className="w-full border-collapse text-[11px]">
                                     <thead>
                                       <tr className="bg-sky-100 dark:bg-sky-900/40">
@@ -7740,9 +7740,9 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                     })()}
 
                     {/* ── trailing_empty_tokens fix ─────────────────────────── */}
-                    {analysis && selectedError && analysis.error12Variant === 'trailing_empty_tokens' && (() => {
+                    {analysis && selectedError && activeOp !== null && analysis.error12Variant === 'trailing_empty_tokens' && (() => {
                       const n = analysis.trailingCommaCount;
-                      const trimSql = buildTrimDataSql(activeOp!, selectedError.Error_Code, dbName, n, selectedError.data_filter_sql);
+                      const trimSql = buildTrimDataSql(activeOp, selectedError.Error_Code, dbName, n, selectedError.data_filter_sql);
                       return (
                         <div className="space-y-4">
                           {/* SqlBox Step 1 — trim DATA */}
@@ -7772,6 +7772,13 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                               onSqlChange={s => setSqlOverrides(p => ({ ...p, 'tet_reset': s }))}
                             />
                           )}
+                          <Fragment key={classificationScope}>
+                            <QueuedEmptyTokenRepair
+                              stationOp={activeOp}
+                              dbName={dbName}
+                              onConfirmSql={onConfirmSql}
+                            />
+                          </Fragment>
                         </div>
                       );
                     })()}
@@ -7811,7 +7818,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                         <div className="space-y-5">
                           <div>
                             <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400 dark:text-neutral-500 mb-1">
-                              Action per unnamed pair
+                              Manual repair · Action per unnamed pair
                             </p>
                             <p className="text-[12px] text-slate-500 dark:text-neutral-400">
                               Name each header to preserve its value. Mark Numeric only for measurements; keep barcodes as text. The repair applies only to records matching this exact header structure.
@@ -7947,7 +7954,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                                     <div className="space-y-2">
                                       <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 dark:text-neutral-500 text-center">Modified</p>
                                       {(ehPreviewExpanded ? ehSamples : ehSamples.slice(0, 1)).map(sample => {
-                                        const simulated = simulateEmptyHeaderFix(sample.data, emptyRows);
+                                        const simulated = simulateHeaderRepair(sample.data, emptyRows);
                                         const simPairs: [string, string][] = (() => {
                                           const p = simulated.split(',');
                                           const r: [string, string][] = [];
@@ -8110,7 +8117,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                   transition={{ duration: 0.2 }}
                   className="shrink-0 overflow-hidden border-t border-neutral-100 dark:border-neutral-800 bg-neutral-50/60 dark:bg-neutral-900/60"
                 >
-                  <div className="px-14 py-5 space-y-4">
+                  <div className="px-4 sm:px-8 lg:px-14 py-5 space-y-4">
                     {/* Header */}
                     <div className="flex items-center gap-2">
                       <Search className="w-3.5 h-3.5 text-neutral-400" />
@@ -8227,14 +8234,15 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
             </AnimatePresence>
 
             {/* Footer */}
-            <div className="shrink-0 px-14 py-6 border-t border-slate-100 dark:border-neutral-800 flex items-center justify-between">
+            <div className="shrink-0 px-4 sm:px-8 lg:px-14 py-6 border-t border-slate-100 dark:border-neutral-800 flex items-center justify-between">
               <button
+                disabled={step !== 1 && sqlExecuting}
                 onClick={() => {
                   if (step === 1) onClose();
                   else if (step === 2) backToErrors();
                   else setStep(2);
                 }}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 text-[12px] font-semibold text-slate-600 dark:text-neutral-300 hover:bg-slate-50 dark:hover:bg-neutral-800 transition-all cursor-pointer"
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 text-[12px] font-semibold text-slate-600 dark:text-neutral-300 hover:bg-slate-50 dark:hover:bg-neutral-800 transition-all cursor-pointer disabled:opacity-50"
               >
                 {step === 1 ? 'Cancel' : '← Back'}
               </button>
@@ -8246,12 +8254,12 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                   <Search className="w-3.5 h-3.5 text-neutral-300 dark:text-neutral-600" />
                   Lookup
                 </button>
-                {step === 2 && !analysis?.loading && (
+                {step === 2 && !analysis?.loading && (analysis || !plcRepairTarget || headerSearch) && (
                   (selectedError?.Error_Code === 12 || (!analysis?.error12Variant && analysis?.resetSql && analysis?.catalogEntry?.category !== 'mapping'))
                     ? (
                       <button
                         onClick={() => setStep(3)}
-                        disabled={selectedError?.Error_Code === 12 && !analysis?.error12Variant && !analysis?.emptyMeasurementSql}
+                        disabled={!headerSearch && selectedError?.Error_Code === 12 && !analysis?.error12Variant && !analysis?.emptyMeasurementSql}
                         className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#0B192C] hover:bg-sky-600 text-white text-[12px] font-bold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-md"
                       >
                         Continue to Fix →
@@ -8259,7 +8267,8 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                     ) : (
                       <button
                         onClick={finishFix}
-                        className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold transition-all active:scale-95 cursor-pointer shadow-md"
+                        disabled={sqlExecuting}
+                        className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold transition-all active:scale-95 cursor-pointer shadow-md disabled:opacity-50"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" /> Done
                       </button>
@@ -8269,13 +8278,15 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                   <>
                     <button
                       onClick={backToErrors}
-                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 text-[12px] font-semibold text-slate-600 dark:text-neutral-300 hover:bg-slate-50 dark:hover:bg-neutral-800 transition-all active:scale-95 cursor-pointer"
+                      disabled={sqlExecuting}
+                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 text-[12px] font-semibold text-slate-600 dark:text-neutral-300 hover:bg-slate-50 dark:hover:bg-neutral-800 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
                     >
                       ← Back to errors
                     </button>
                     <button
                       onClick={finishFix}
-                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold transition-all active:scale-95 cursor-pointer shadow-md"
+                      disabled={sqlExecuting}
+                      className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold transition-all active:scale-95 cursor-pointer shadow-md disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" /> Done
                     </button>
@@ -8295,7 +8306,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                   transition={{ duration: 0.18 }}
                   className="absolute inset-0 bg-white dark:bg-neutral-900 z-30 rounded-3xl flex flex-col overflow-hidden"
                 >
-                  <div className="shrink-0 flex items-start justify-between px-14 pt-8 pb-5 border-b border-neutral-200 dark:border-neutral-800">
+                  <div className="shrink-0 flex items-start justify-between px-4 sm:px-8 lg:px-14 pt-8 pb-5 border-b border-neutral-200 dark:border-neutral-800">
                     <div>
                       <p className="text-[10px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500 mb-0.5">
                         Current mapping · Group {analysis.result.group_id}
@@ -8313,7 +8324,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                     </button>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto px-14 py-8 space-y-6">
+                  <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-8 lg:px-14 py-8 space-y-6">
                     <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
                       <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
                         <div className="px-4 py-2.5 bg-neutral-50 dark:bg-neutral-800/50 border-b border-neutral-200 dark:border-neutral-800">
@@ -8427,7 +8438,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                       })}
                   </div>
 
-                  <div className="shrink-0 flex items-center justify-between px-14 py-5 border-t border-neutral-200 dark:border-neutral-800">
+                  <div className="shrink-0 flex items-center justify-between px-4 sm:px-8 lg:px-14 py-5 border-t border-neutral-200 dark:border-neutral-800">
                     <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
                       {mappingHeaderEdits.filter(edit => edit.newName.trim() && edit.newName.trim() !== edit.oldName).length} changes staged
                     </p>
@@ -8454,7 +8465,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                   className="absolute inset-0 bg-white dark:bg-neutral-900 z-30 rounded-3xl flex flex-col overflow-hidden"
                 >
                   {/* Overlay header */}
-                  <div className="shrink-0 flex items-start justify-between px-14 pt-8 pb-5 border-b border-neutral-200 dark:border-neutral-800">
+                  <div className="shrink-0 flex items-start justify-between px-4 sm:px-8 lg:px-14 pt-8 pb-5 border-b border-neutral-200 dark:border-neutral-800">
                     <div>
                       <p className="text-[10px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500 mb-0.5">
                         DATA String · Error {selectedError.Error_Code} · OP {activeOp}
@@ -8473,7 +8484,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                   </div>
 
                   {/* Overlay body */}
-                  <div className="flex-1 overflow-y-auto px-14 py-8 space-y-6">
+                  <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-8 lg:px-14 py-8 space-y-6">
                     {/* Editable table */}
                     <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
                       <div className="px-4 py-2.5 bg-neutral-50 dark:bg-neutral-800/50 border-b border-neutral-200 dark:border-neutral-800">
@@ -8564,7 +8575,7 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                   </div>
 
                   {/* Overlay footer */}
-                  <div className="shrink-0 flex items-center justify-between px-14 py-5 border-t border-neutral-200 dark:border-neutral-800">
+                  <div className="shrink-0 flex items-center justify-between px-4 sm:px-8 lg:px-14 py-5 border-t border-neutral-200 dark:border-neutral-800">
                     <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
                       {(() => {
                         const n = hdrEdits.filter(e => e.newName.trim() && e.newName.trim() !== e.oldName).length;
@@ -8595,6 +8606,27 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
           />
 
           <AnimatePresence>
+            {selectedCode !== null && selectedCodeProgress && taskTray.expandedId === classificationTaskId && (
+              <AnalysisPipelineOverlay
+                title={`Analyzing Error ${selectedCode}`}
+                cancelLabel="Hide progress"
+                state={{
+                  phase: 'classify',
+                  pct: backgroundAnalysis.progress,
+                  label: `${selectedCodeProgress.label}. ${selectedCodeProgress.detail}`,
+                  error: backgroundAnalysis.connectionError ?? backgroundAnalysis.status?.error ?? null,
+                }}
+                paused={backgroundPaused}
+                onCancel={() => taskTray.minimize(classificationTaskId)}
+                onRetry={() => { if (activeOp !== null) backgroundAnalysis.start(activeOp, selectedCode); }}
+                onMinimize={() => {
+                  onMinimizeChange(true);
+                  taskTray.minimize(classificationTaskId);
+                }}
+              />
+            )}
+          </AnimatePresence>
+          <AnimatePresence>
             {pipelineState && taskTray.expandedId === taskId && (
               <AnalysisPipelineOverlay
                 state={pipelineState}
@@ -8602,7 +8634,6 @@ ORDER BY MIN(Timestamp) ASC, PROCESSING_ERROR ASC;`}
                 onCancel={() => {
                   abortMapRef.current.get('pipeline')?.abort();
                   abortMapRef.current.delete('pipeline');
-                  setLoadingVariantsCode(null);
                   setPipelineState(null);
                   taskTray.remove(taskId);
                 }}

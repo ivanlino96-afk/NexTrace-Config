@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Optional, List
 
@@ -52,6 +52,56 @@ class DbConfig:
     status: str
     is_simulation: bool = True
     available_databases: str = "NexTrace_CD6"
+
+
+@dataclass(frozen=True)
+class SiteInfo:
+    id: str
+    name: str
+    databases: str
+    active: bool
+
+
+@dataclass(frozen=True)
+class IndividualRecordPullJobSetup:
+    station_id: str
+    area: str
+    source_id: int
+    destination_id: int
+    data_functions: str
+    records_per_pull: int
+    interval_seconds: int
+    start_time: str
+    initial_cursor: Optional[int] = None
+    migrate_assignment_id: Optional[int] = None
+    existing_group_id: Optional[int] = None
+    job_name: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class IndividualRecordPullJobCreated:
+    group_id: int
+    job_name: str
+
+
+@dataclass(frozen=True)
+class IndividualRecordPullSourceChange:
+    destination_database: str
+    station_id: str
+    job_name: str
+    expected_source_id: int
+    source_id: Optional[int] = None
+    reset_last_rec_id: bool = False
+    records_per_pull: Optional[int] = None
+    job_enabled: Optional[bool] = None
+
+
+@dataclass(frozen=True)
+class IndividualRecordPullSourceState:
+    source_id: int
+    last_rec_id: Optional[int]
+    records_per_pull: Optional[str]
+    job_enabled: bool
 
 @dataclass
 class ServerCpuSample:
@@ -140,6 +190,41 @@ class ServerHealth:
     volumes: list[DatabaseVolume] | None = None
     io: DatabaseIoSample | None = None
     activity: DatabaseActivity | None = None
+
+
+@dataclass
+class ActiveAgentJob:
+    id: str
+    name: str
+    started_at: datetime
+
+
+@dataclass
+class RecordPullRateSample:
+    sampled_at: datetime
+    records_per_minute: int
+
+
+@dataclass
+class RecordPullRateStation:
+    station_id: str
+    station_op: int | None
+
+
+@dataclass
+class RecordPullRateSeries:
+    group_id: int
+    name: str
+    samples: list[RecordPullRateSample]
+    database: str | None = None
+    stations: list[RecordPullRateStation] = field(default_factory=list)
+
+
+@dataclass
+class ProcessMonitorSnapshot:
+    mode: Literal["sqlserver", "simulation"]
+    active_jobs: list[ActiveAgentJob] | None
+    record_pull: list[RecordPullRateSeries] | None = None
 
 
 @dataclass

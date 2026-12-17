@@ -11,10 +11,11 @@ from datetime import datetime, timedelta, timezone
 from app.data.database import db_manager
 from app.data.llm import anthropic_client
 from app.presentation.api.v1.trace_audit_router import _rows_to_dicts, _extract_signature, _repair_glued_tokens, _get_pyodbc_conn
+from app.core.config import DATA_DIR
 
 logger = logging.getLogger(__name__)
 
-_SCAN_TARGETS_FILE = "mapping_scan_targets.json"
+_SCAN_TARGETS_FILE = str(DATA_DIR / "mapping_scan_targets.json")
 _EXCLUDED_KEYWORDS = ["RECOVERY", "RECUPERACION", "PRUEBA", "PRUEBAS", "TEST", "CALIDAD", "LANZAMIENTO", "ANALISIS", "ANÁLISIS"]
 
 # Only recent buffer data matters for "what is failing to map today", and bounding
@@ -92,7 +93,7 @@ def get_candidate_operations(conn) -> list[dict]:
 
 def _proposals_cache_filename(db_name: str) -> str:
     safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', (db_name or "unknown").strip())
-    return f"mapping_proposals_{safe_name}.json"
+    return str(DATA_DIR / f"mapping_proposals_{safe_name}.json")
 
 
 def _empty_proposals(db_name: str) -> dict:

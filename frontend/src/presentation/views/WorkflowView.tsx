@@ -2057,7 +2057,7 @@ function Sidebar({
     : [];
 
   return (
-    <aside className="w-72 shrink-0 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+    <aside className="w-44 sm:w-56 lg:w-72 shrink-0 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
       {/* Projects */}
       <div className="px-4 pt-4 pb-3 border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-center justify-between mb-3">
@@ -2340,7 +2340,7 @@ function WorkflowViewInner({ cells, groups, operations, assemblies, onToast, dbC
         {!isViewMode && (
           <motion.div
             initial={{ width: 0, opacity: 0 }}
-            animate={{ width: 288, opacity: 1 }}
+            animate={{ width: 'auto', opacity: 1 }}
             exit={{ width: 0, opacity: 0 }}
             transition={{ type: 'spring', stiffness: 380, damping: 28 }}
             className="overflow-hidden shrink-0"

@@ -218,7 +218,7 @@ export default function ManualStationPullWizardModal({ onClose }: Props) {
                 No stations configured in <span className="font-mono">RecordPullStations</span> for this cell.
               </p>
             ) : (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-slate-50 dark:bg-slate-800/60 text-[10px] font-bold uppercase tracking-widest text-slate-400">

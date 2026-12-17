@@ -53,6 +53,7 @@ import { LineCell, LineGroup, AssemblyDef, LineOperation, PlantUser, TraceBuffer
 import EditStationModal from '../components/EditStationModal';
 import AssemblyReassignModal from '../components/AssemblyReassignModal';
 import KpiCard from '../components/KpiCard';
+import ServerCpuKpi from '../components/ServerCpuKpi';
 import { useDatabase } from '../context/DatabaseContext';
 import { ApiService } from '../../data/datasources/api';
 import { getStationsByErrorUseCase, getStationReadyStateUseCase, setStationReadyUseCase } from '../../di';
@@ -69,7 +70,7 @@ interface DashboardProps {
   onStartMapping: (op: LineOperation) => void;
   onEditMapping: (op: LineOperation) => void;
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
-  userRole: 'admin' | 'engineer';
+  userRole: 'admin' | 'viewer';
   dbName?: string;
   mappedGroupIds?: Set<number>;
   onRunParse: (op: LineOperation) => void;
@@ -78,6 +79,13 @@ interface DashboardProps {
   onUpdateGroupAssembly: (groupId: number, assemblyName: string) => Promise<void>;
   onUpdateGroupAsmFlag: (groupId: number, value: number) => Promise<void>;
 }
+
+const MONITOR_DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
+  weekday: 'long',
+  month: 'long',
+  day: 'numeric',
+  year: 'numeric',
+});
 
 const HERO_PARTICLES = Array.from({ length: 30 }, (_, i) => ({
   id: i,
@@ -139,6 +147,7 @@ export default function Dashboard({
   const targetDb = context?.targetDb || propsDbName || 'Juárez Plant 61';
   const { account } = useAuth();
   const currentUserName = (account?.name || account?.username || 'Usuario').split(' ')[0];
+  const currentDate = new Date();
   const [searchTerm, setSearchTerm] = useState('');
   const [jobChartRange, setJobChartRange] = useState<60 | 100 | 200>(60);
   const [jobStepHistory, setJobStepHistory] = useState<JobStepHistoryRecord[]>([]);
@@ -236,7 +245,7 @@ export default function Dashboard({
       modelFile,
       modifyDate: new Date().toISOString().replace('T', ' ').slice(0, 16),
       cellId,
-      avatars: ['IL', userRole === 'admin' ? 'AD' : 'EN'],
+      avatars: ['IL', userRole === 'admin' ? 'AD' : 'VW'],
       color,
     };
     setFolders(prev => [...prev, newFolder]);
@@ -373,9 +382,6 @@ export default function Dashboard({
   const mappedMachinesCountAll = operations.filter(op => mappedGroupIds.has(op.id_GROUP)).length;
   const mappedMachinesPctAll = operations.length > 0 ? Math.round((mappedMachinesCountAll / operations.length) * 100) : 0;
 
-  const readyMachinesCountAll = operations.filter(op => readyOperationIds.has(op.ID)).length;
-  const readyMachinesPctAll = operations.length > 0 ? Math.round((readyMachinesCountAll / operations.length) * 100) : 0;
-
   const dashboardReady = !(context?.loading ?? false);
   const { trends } = useDashboardKpiViewModel(
     targetDb,
@@ -454,13 +460,19 @@ export default function Dashboard({
       {/* 1. MAIN PANEL: STATS, FILTERS, HIERARCHICAL GRID */}
       <section className="flex-1 px-4 sm:px-8 lg:px-16 xl:px-24 py-5 overflow-y-auto custom-scrollbar space-y-5">
         
-        {/* Welcome title */}
-        <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-neutral-900 dark:text-neutral-50">
-          Welcome back, {currentUserName}
-        </h2>
+        <div>
+          <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-neutral-900 dark:text-neutral-50">
+            Welcome back, {currentUserName}
+          </h2>
+          <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+            <time dateTime={currentDate.toISOString()}>{MONITOR_DATE_FORMAT.format(currentDate)}</time>
+            <span aria-hidden="true"> · </span>
+            <span>Ciudad Juárez, México</span>
+          </p>
+        </div>
 
         {/* Monitor Header */}
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
           <div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50 flex items-center gap-2">
               <LayoutDashboard className="w-6 h-6 text-sky-600 shrink-0" />
@@ -479,7 +491,7 @@ export default function Dashboard({
         </div>
 
         {/* KPI cards */}
-        <div className="flex items-stretch gap-8">
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 items-stretch gap-3 sm:gap-5 xl:gap-8">
           <KpiCard
             label="Total Cells"
             value={String(totalCells)}
@@ -512,13 +524,7 @@ export default function Dashboard({
             trend={trends.mapped}
             progress={{ pct: mappedMachinesPctAll, caption: `${mappedMachinesCountAll} / ${operations.length} stations`, barColorClass: 'bg-sky-600' }}
           />
-          <KpiCard
-            label="X-Trace Up to Date"
-            value={`${readyMachinesPctAll}%`}
-            icon={<CheckCircle2 className="w-5 h-5" />}
-            accent="emerald"
-            progress={{ pct: readyMachinesPctAll, caption: `${readyMachinesCountAll} / ${operations.length} stations`, barColorClass: 'bg-emerald-600' }}
-          />
+          <ServerCpuKpi key={JSON.stringify([context.dbConfig?.host, context.dbConfig?.port, targetDb, context.dbConfig?.user, context.dbConfig?.isSimulation])} />
         </div>
 
         {/* Search Input */}
@@ -559,7 +565,7 @@ export default function Dashboard({
         </div>
 
         {/* Main grid: Structure Node (izquierda) | Chart + Problemas (derecha) */}
-        <div className="grid grid-cols-1 lg:grid-cols-[3fr_2fr] gap-5 items-stretch">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-5 items-stretch">
 
           {/* LEFT: Activity Panel */}
           <div>
@@ -1152,7 +1158,7 @@ export default function Dashboard({
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.96, y: 12 }}
                 transition={{ type: 'spring', stiffness: 400, damping: 28 }}
-                className="w-[95vw] h-[90vh] bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl flex flex-col"
+                className="w-[95vw] h-[90vh] max-h-[calc(100dvh-2rem)] bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl flex flex-col"
                 onClick={(e) => e.stopPropagation()}
               >
                 {/* Modal header */}
@@ -1786,7 +1792,7 @@ interface AssemblyComponentSectionProps {
   selectedOp: LineOperation;
   groups: LineGroup[];
   assemblies: AssemblyDef[];
-  userRole: 'admin' | 'engineer';
+  userRole: 'admin' | 'viewer';
   onUpdateGroupAsmFlag: (groupId: number, value: number) => Promise<void>;
   onToast: (msg: string, type: 'success' | 'error' | 'info') => void;
 }

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Check, Database, LayoutGrid, Key, User, Lock, FileSpreadsheet, ClipboardCheck, FilePen, LogOut, ChevronDown, GitBranch, SlidersHorizontal, Eye, EyeOff, DatabaseZap, Search, Network } from 'lucide-react';
+import { X, Check, Database, LayoutGrid, Key, User, FileSpreadsheet, ClipboardCheck, FilePen, LogOut, ChevronDown, GitBranch, SlidersHorizontal, Eye, EyeOff, DatabaseZap, Search, Network, Server } from 'lucide-react';
 
 import { DbConfig, IndexHealthAlertRecord } from '../../domain/entities';
 import { CustomDropdown } from './CustomDropdown';
@@ -24,11 +24,12 @@ interface HeaderProps {
   onClose: () => void;
   activeView: AppView;
   setActiveView: (view: AppView) => void;
-  userRole: 'admin' | 'engineer';
+  userRole: 'admin' | 'viewer';
   userDisplayName: string;
   avatarUrl?: string | null;
   dbConfig: DbConfig | null;
   onSwitchDatabase: (newDbName: string) => void;
+  onSwitchSite: (siteId: string) => void;
   onLogout: () => void;
   visibleViews: AppView[];
   onToggleView: (view: AppView) => void;
@@ -47,6 +48,7 @@ export default function Header({
   avatarUrl,
   dbConfig,
   onSwitchDatabase,
+  onSwitchSite,
   onLogout,
   visibleViews,
   onToggleView,
@@ -79,15 +81,15 @@ export default function Header({
   }, [viewConfigOpen]);
 
   return (
-    <header className="h-22 flex items-center px-6 md:px-12 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 z-50 shadow-xs transition-colors">
-      <div className="flex items-center justify-between w-full">
+    <header className="h-22 flex items-center px-3 sm:px-4 md:px-6 2xl:px-12 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 z-50 shadow-xs transition-colors">
+      <div className="flex items-center justify-between w-full gap-2 md:gap-3 min-w-0">
         {/* App title text */}
         <div className="flex flex-col shrink-0 select-none">
           <div className="flex items-center gap-1.5">
             <h1 className="text-base font-black text-slate-900 dark:text-slate-50 tracking-tight leading-none">NexTrace</h1>
             <span className="text-[9px] bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-bold px-1.5 py-0.5 rounded uppercase font-mono">NHC</span>
           </div>
-          <p className="text-[9px] text-slate-400 dark:text-slate-500 font-extrabold uppercase tracking-widest mt-0.5 font-mono">Hierarchy Configurator</p>
+          <p className="hidden 2xl:block text-[9px] text-slate-400 dark:text-slate-500 font-extrabold uppercase tracking-widest mt-0.5 font-mono">Hierarchy Configurator</p>
         </div>
 
         {/* Navigation block */}
@@ -157,126 +159,134 @@ export default function Header({
         ) : (
           <div className="flex-1 min-w-0 flex items-center justify-center gap-2">
             <div className="min-w-0 overflow-x-auto no-scrollbar">
-              <nav className="flex items-center justify-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 shrink-0">
+              <nav className="flex w-max mx-auto items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800">
               <button
                 onClick={() => setActiveView('dashboard')}
-                className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                title="Monitor"
+                className={`shrink-0 px-2.5 2xl:px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                   activeView === 'dashboard'
                     ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                     : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5 text-slate-400" />
-                <span className="hidden sm:inline">Monitor</span>
+                <span className="hidden 2xl:inline whitespace-nowrap">Monitor</span>
               </button>
               {visibleViews.includes('trace_analyzer') && (
                 <button
                   onClick={() => setActiveView('trace_analyzer')}
-                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                  title="Report"
+                  className={`shrink-0 px-2.5 2xl:px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                     activeView === 'trace_analyzer'
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 text-slate-400" />
-                  <span className="hidden sm:inline">Report</span>
+                  <span className="hidden 2xl:inline whitespace-nowrap">Report</span>
                 </button>
               )}
               {visibleViews.includes('audit') && (
                 <button
                   onClick={() => setActiveView('audit')}
-                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                  title="Audit"
+                  className={`shrink-0 px-2.5 2xl:px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                     activeView === 'audit'
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
                   <ClipboardCheck className="w-3.5 h-3.5 text-slate-400" />
-                  <span className="hidden sm:inline">Audit</span>
+                  <span className="hidden 2xl:inline whitespace-nowrap">Audit</span>
                 </button>
               )}
               {visibleViews.includes('trace_input') && (
                 <button
                   onClick={() => setActiveView('trace_input')}
-                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                  title="TraceInput"
+                  className={`shrink-0 px-2.5 2xl:px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                     activeView === 'trace_input'
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
                   <FilePen className="w-3.5 h-3.5 text-slate-400" />
-                  <span className="hidden sm:inline">TraceInput</span>
+                  <span className="hidden 2xl:inline whitespace-nowrap">TraceInput</span>
                 </button>
               )}
               {visibleViews.includes('workflow') && (
                 <button
                   onClick={() => setActiveView('workflow')}
-                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                  title="Workflow"
+                  className={`shrink-0 px-2.5 2xl:px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                     activeView === 'workflow'
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
                   <GitBranch className="w-3.5 h-3.5 text-slate-400" />
-                  <span className="hidden sm:inline">Workflow</span>
+                  <span className="hidden 2xl:inline whitespace-nowrap">Workflow</span>
                 </button>
               )}
               {visibleViews.includes('area_flow') && (
                 <button
                   onClick={() => setActiveView('area_flow')}
-                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                  title="Area Flow"
+                  className={`shrink-0 px-2.5 2xl:px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                     activeView === 'area_flow'
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
                   <Network className="w-3.5 h-3.5 text-amber-500" />
-                  <span className="hidden sm:inline">Area Flow</span>
+                  <span className="hidden 2xl:inline whitespace-nowrap">Area Flow</span>
                 </button>
               )}
               {visibleViews.includes('trace_audit') && (
                 <button
                   onClick={() => setActiveView('trace_audit')}
-                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                  title="Trace Audit"
+                  className={`shrink-0 px-2.5 2xl:px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                     activeView === 'trace_audit'
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
                   <DatabaseZap className="w-3.5 h-3.5 text-violet-500" />
-                  <span className="hidden sm:inline">Trace Audit</span>
+                  <span className="hidden 2xl:inline whitespace-nowrap">Trace Audit</span>
                 </button>
               )}
               {visibleViews.includes('lookup_tool') && (
                 <button
                   onClick={() => setActiveView('lookup_tool')}
-                  className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                  title="Lookup"
+                  className={`shrink-0 px-2.5 2xl:px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                     activeView === 'lookup_tool'
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
                   <Search className="w-3.5 h-3.5 text-slate-400" />
-                  <span className="hidden sm:inline">Lookup</span>
+                  <span className="hidden 2xl:inline whitespace-nowrap">Lookup</span>
                 </button>
               )}
-              <button
+              {userRole === 'admin' && <button
                 onClick={() => setActiveView('settings')}
-                className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+                title="Settings"
+                className={`shrink-0 px-2.5 2xl:px-3.5 py-2 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
                   activeView === 'settings'
                     ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                     : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
-                <span className="hidden sm:inline">Settings</span>
-                {userRole === 'engineer' && <Lock className="w-3 h-3 ml-0.5 text-slate-400 shrink-0" />}
-              </button>
+                <span className="hidden 2xl:inline whitespace-nowrap">Settings</span>
+              </button>}
               </nav>
             </div>
 
             {/* View visibility configurator */}
-            <div className="relative" ref={viewConfigRef}>
+            {userRole === 'admin' && <div className="relative" ref={viewConfigRef}>
               <button
                 onClick={() => setViewConfigOpen(o => !o)}
                 title="Configure visible screens"
@@ -326,19 +336,33 @@ export default function Header({
                   </motion.div>
                 )}
               </AnimatePresence>
-            </div>
+            </div>}
           </div>
         )}
 
         {/* System status details */}
-        <div className="flex items-center gap-4 shrink-0">
+        <div className="flex items-center gap-2 lg:gap-4 shrink-0">
           <NotificationCenter
             alerts={indexHealthAlerts}
             isAdmin={userRole === 'admin'}
             onRequestAction={onRequestIndexHealthAction}
           />
 
-          <div className="hidden lg:flex gap-2">
+          <div className="hidden md:flex gap-2">
+            {(dbConfig?.sites?.length ?? 0) > 1 && (
+              <CustomDropdown
+                options={(dbConfig?.sites ?? []).map(site => ({ value: site.id, label: site.name }))}
+                selectedValue={dbConfig?.sites?.find(site => site.active)?.id ?? ''}
+                onSelect={onSwitchSite}
+                placeholder="Select site..."
+                searchPlaceholder="Search sites..."
+                icon={<Server className="w-3.5 h-3.5 text-sky-500" />}
+                align="right"
+                className="w-36 xl:w-44"
+                triggerClassName="!rounded-full !py-1.5 !px-3.5 !bg-slate-50 dark:!bg-slate-950 border-slate-205 dark:border-slate-800 text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 shadow-xs"
+                boldLabel={false}
+              />
+            )}
             <CustomDropdown
               options={(dbConfig?.availableDatabases || 'NexTrace_CD6')
                 .split(',')
@@ -355,7 +379,7 @@ export default function Header({
               searchPlaceholder="Search databases..."
               icon={<Database className="w-3.5 h-3.5 text-sky-500" />}
               align="right"
-              className="w-44"
+              className="w-36 xl:w-44"
               triggerClassName="!rounded-full !py-1.5 !px-3.5 !bg-slate-50 dark:!bg-slate-950 border-slate-205 dark:border-slate-800 text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 shadow-xs"
               boldLabel={false}
              />
@@ -365,7 +389,7 @@ export default function Header({
             </span>
           </div>
 
-          <div className="flex items-center gap-2 pl-4 border-l border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-2 pl-2 lg:pl-4 border-l border-slate-200 dark:border-slate-800">
             {/* User avatar + dropdown */}
             <div className="relative" ref={menuRef}>
               <button

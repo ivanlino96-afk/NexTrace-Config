@@ -1,6 +1,6 @@
 import { Activity, AlertTriangle, Cpu, Database, HardDrive, MemoryStick, RefreshCw, Server } from 'lucide-react';
 import type { ReactNode } from 'react';
-import type { ServerCpuSample } from '../../domain/entities';
+import CpuChart from '../components/CpuChart';
 import { SERVER_HEALTH_REFRESH_SECONDS, useServerHealthViewModel } from '../viewmodels/useServerHealthViewModel';
 
 interface SpaceMeterProps {
@@ -11,19 +11,11 @@ interface SpaceMeterProps {
   warnWhenFull?: boolean;
 }
 
-interface CpuChartProps {
-  samples: ServerCpuSample[];
-  sampledAt: string;
-}
-
 const PANEL = 'min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900';
 const DETAIL = 'text-sm leading-5 text-slate-600 dark:text-slate-400';
 const UNAVAILABLE = 'Sin datos disponibles.';
 const NUMBER = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1 });
 const CLOCK = new Intl.DateTimeFormat('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-const HALF_HOUR_MS = 30 * 60 * 1000;
-const CHART_WIDTH = 800;
-const CHART_HEIGHT = 128;
 
 export default function ServerHealthView() {
   const { snapshot, latency, loading, error, refresh, latestCpu, cpuSustained } = useServerHealthViewModel();
@@ -249,42 +241,6 @@ function CpuReading({ color, label, value }: { color: string; label: string; val
     <div>
       <p className={`flex items-center gap-1.5 ${DETAIL}`}><span className={`h-2 w-2 rounded-full ${color}`} aria-hidden="true" />{label}</p>
       <p className="mt-0.5 text-3xl font-black tracking-tight tabular-nums text-[#0B192C] dark:text-slate-50">{value}%</p>
-    </div>
-  );
-}
-
-function CpuChart({ samples, sampledAt }: CpuChartProps) {
-  const end = Math.max(Date.parse(sampledAt), Date.parse(samples[samples.length - 1].sampled_at));
-  const start = end - 2 * HALF_HOUR_MS;
-  const visible = samples.filter(sample => Date.parse(sample.sampled_at) >= start);
-  const series = [
-    { field: 'host_percent', className: 'text-sky-600 dark:text-sky-400' },
-    { field: 'sql_percent', className: 'text-slate-700 dark:text-slate-300' },
-  ] as const;
-  return (
-    <div className="my-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2" aria-hidden="true">
-      <div className="flex flex-col justify-between text-xs tabular-nums text-slate-600 dark:text-slate-400"><span>100%</span><span>50%</span><span>0%</span></div>
-      <svg className="block h-32 w-full overflow-visible text-slate-200 dark:text-slate-700" viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`} preserveAspectRatio="none">
-        {[0, CHART_HEIGHT / 2, CHART_HEIGHT].map(y => (
-          <line key={y} x1={0} x2={CHART_WIDTH} y1={y} y2={y} stroke="currentColor" vectorEffect="non-scaling-stroke" />
-        ))}
-        {series.map(({ field, className }) => {
-          const points = visible.map(sample => {
-            const time = Date.parse(sample.sampled_at);
-            return { time, x: (time - start) * CHART_WIDTH / (end - start), y: CHART_HEIGHT * (1 - sample[field] / 100) };
-          });
-          const line = points.map((point, index) => {
-            const sameSegment = index > 0 && point.time - points[index - 1].time <= 150_000;
-            return `${sameSegment ? 'L' : 'M'} ${point.x} ${point.y}`;
-          }).join(' ');
-          const last = points.at(-1);
-          return <g key={field} className={className}>
-            <path d={line} fill="none" stroke="currentColor" strokeWidth={2} vectorEffect="non-scaling-stroke" />
-            {last && <path d={`M ${last.x} ${last.y} h 0.01`} stroke="currentColor" strokeWidth={6} strokeLinecap="round" vectorEffect="non-scaling-stroke" />}
-          </g>;
-        })}
-      </svg>
-      <div className="col-start-2 mt-1 flex justify-between text-xs text-slate-600 dark:text-slate-400"><span>Hace 60 min</span><span>Hace 30 min</span><span>Última lectura</span></div>
     </div>
   );
 }

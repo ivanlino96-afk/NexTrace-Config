@@ -1,13 +1,42 @@
 import os
 import re
 import urllib.parse
+from contextlib import suppress
 from typing import Optional, Dict, Any
-from sqlalchemy import create_engine, select, text
-from sqlalchemy.engine import Engine
+from sqlalchemy import bindparam, create_engine, select, text, event
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import sessionmaker, Session
 from .models import metadata, ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, station_blacklist
 from .nhc_models import nhc_metadata
 from ..domain.exceptions import EntityInUseError
+from ..domain.entities import (
+    IndividualRecordPullJobCreated, IndividualRecordPullJobSetup,
+    IndividualRecordPullSourceChange, IndividualRecordPullSourceState,
+)
+from ..core.config import DATA_DIR
+
+
+def _apply_lock_timeout(engine: Engine, timeout_ms: int = 30000) -> Engine:
+    """Caps how long any query on this engine's connections can wait on a SQL
+    Server lock (SET LOCK_TIMEOUT) instead of hanging forever. Re-applied on every
+    new physical connection, since it's a per-session setting. Unlike a blanket
+    query timeout, this only trips on an actual lock wait — a slow-but-unblocked
+    scan still runs to completion."""
+    is_mssql = engine.url.get_backend_name() == "mssql"
+
+    @event.listens_for(engine, "connect")
+    def _set_lock_timeout(dbapi_connection, connection_record):
+        if not is_mssql:
+            return
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute(f"SET LOCK_TIMEOUT {timeout_ms}")
+            dbapi_connection.commit()
+        finally:
+            cursor.close()
+
+    return engine
+
 
 class DatabaseManager:
     def __init__(self):
@@ -53,9 +82,11 @@ class DatabaseManager:
                 engine = create_engine(
                     connection_url,
                     pool_pre_ping=True,
-                    pool_recycle=3600
+                    pool_recycle=3600,
+                    connect_args={"timeout": 10}
                 )
-                
+                _apply_lock_timeout(engine)
+
                 # Verify connection by running a quick ping query
                 from sqlalchemy import text
                 with engine.connect() as conn:
@@ -191,7 +222,8 @@ class DatabaseManager:
         safe_pass = urllib.parse.quote_plus(password)
         port_str = f":{port}" if port and str(port).strip() else ""
         url = f"mssql+pyodbc://{user}:{safe_pass}@{server}{port_str}/{db}?driver={driver}"
-        return create_engine(url, connect_args={"timeout": 10}, pool_pre_ping=False)
+        engine = create_engine(url, connect_args={"timeout": 10}, pool_pre_ping=False)
+        return _apply_lock_timeout(engine)
 
     def _nexttrace_engine(self):
         """Engine pointing at [NexTrace] using the currently saved credentials."""
@@ -485,38 +517,97 @@ class DatabaseManager:
         finally:
             raw_conn.close()  # return connection to pool; do NOT dispose()
 
-    def get_record_pull_pending_counts(self, group_id: int) -> dict:
-        def _ser(v):
-            if v is None:
-                return None
-            if isinstance(v, bool):
-                return '1' if v else '0'
-            return str(v)
-
+    def get_record_pull_pending_counts(self, group_id: int, include_total: bool = False) -> dict:
         engine = self._get_nexttrace_engine()
-        raw_conn = engine.raw_connection()
-        try:
-            cursor = raw_conn.cursor()
-            cursor.execute("SET ARITHABORT ON")
-            cursor.execute(
-                "EXEC [dbo].[sp_Pre_Proc_Count_Pending_By_Station] @Input_RecordPullGroupsID=?",
-                (group_id,)
+        columns = ["StationID", "Pending", "Total"] if include_total else ["StationID", "Pending"]
+        with engine.connect() as conn:
+            source = conn.execute(text("""
+                SELECT s.[Server], s.[Database], s.[Schema], s.[Table],
+                       s.[External], s.[Username], s.[Password],
+                       g.LastRecID, g.DataFunctions, g.useModel, g.DestinationID
+                FROM dbo.RecordPullGroups g WITH (NOLOCK)
+                JOIN dbo.RecordPullSources s WITH (NOLOCK) ON s.ID = g.SourceID
+                WHERE g.ID = :group_id
+            """), {"group_id": group_id}).mappings().one_or_none()
+            if source is None:
+                raise ValueError("Record Pull source is not configured for this group.")
+
+            stations = conn.execute(text("""
+                SELECT DISTINCT StationID
+                FROM dbo.RecordPullStations WITH (NOLOCK)
+                WHERE RecordPullGroupsID = :group_id AND LEN(StationID) > 0
+            """), {"group_id": group_id}).scalars().all()
+            if not stations:
+                return {"columns": columns, "rows": []}
+
+            models = []
+            if source["useModel"]:
+                models = conn.execute(text("""
+                    SELECT DISTINCT Model
+                    FROM dbo.RecordPullModels WITH (NOLOCK)
+                    WHERE DestinationID = :destination AND Model IS NOT NULL
+                """), {"destination": source["DestinationID"]}).scalars().all()
+
+        source_engine = engine
+        table_parts = [source["Database"], source["Schema"], source["Table"]]
+        if source["External"]:
+            source_engine = self._build_remote_engine(
+                server=source["Server"], db=source["Database"],
+                user=source["Username"] or "", password=source["Password"] or "",
+                driver=self.current_config["driver"],
             )
-            columns = [
-                (desc[0] if desc[0] else f"col_{i}")
-                for i, desc in enumerate(cursor.description or [])
-            ]
-            rows = [
-                {col: _ser(v) for col, v in zip(columns, row)}
-                for row in cursor.fetchall()
-            ]
-            return {"columns": columns, "rows": rows}
-        except Exception as e:
-            print(f"Pending counts by station error: {e}")
-            self._nexttrace_engine_cache = None
-            raise e
+        else:
+            table_parts.insert(0, source["Server"])
+
+        try:
+            return self._count_record_pull_source(source_engine, table_parts, source, stations, models, include_total)
         finally:
-            raw_conn.close()
+            if source_engine is not engine:
+                source_engine.dispose()
+
+    def _count_record_pull_source(self, engine, table_parts, source, stations, models, include_total: bool) -> dict:
+        # SQL Server identifiers cannot be bound as query parameters.
+        table = ".".join("[" + part.replace("]", "]]") + "]" for part in table_parts)
+        predicates = ["StationID IN :stations"]
+        counts = "COUNT_BIG(*) AS Pending"
+        if include_total:
+            counts = "COUNT_BIG(CASE WHEN [ID] > :last_rec_id THEN 1 END) AS Pending, COUNT_BIG(*) AS Total"
+            predicates.append("[ID] IS NOT NULL")
+        else:
+            predicates.append("[ID] > :last_rec_id")
+        parameters = {"last_rec_id": source["LastRecID"] or 0, "stations": stations}
+        bind_values = [bindparam("stations", expanding=True)]
+        functions = [value.strip() for value in (source["DataFunctions"] or "").split(",") if value.strip()]
+        if functions:
+            predicates.append("DataFunction IN :functions")
+            parameters["functions"] = functions
+            bind_values.append(bindparam("functions", expanding=True))
+        if models:
+            predicates.append("""(
+                Model IN :models
+                OR LEFT(Model, CHARINDEX('-', Model + '-') - 1) IN :models
+                OR LEFT(Model, CHARINDEX(' ', Model + ' ') - 1) IN :models
+                OR LEFT(Model, CHARINDEX('_', Model + '_') - 1) IN :models
+            )""")
+            parameters["models"] = models
+            bind_values.append(bindparam("models", expanding=True))
+
+        where_clause = " AND ".join(predicates)
+        query = text(f"""
+            SELECT StationID AS StationID, {counts}
+            FROM {table} WITH (NOLOCK)
+            WHERE {where_clause}
+            GROUP BY StationID
+            ORDER BY StationID
+        """).bindparams(*bind_values)
+        with engine.connect() as conn:
+            result = conn.execute(query, parameters)
+            columns = list(result.keys())
+            rows = [
+                {column: str(row[column]) for column in columns}
+                for row in result.mappings()
+            ]
+        return {"columns": columns, "rows": rows}
 
     def execute_sp_record_pull_manual(self, group_id: int, station_id: str,
                                        from_rec_id: int = None, debug: int = 0) -> dict:
@@ -685,8 +776,8 @@ class DatabaseManager:
             engine.dispose()
 
     def create_sql_agent_job(self, job_name: str, group_id: int,
-                              freq_subday_type: int, freq_subday_interval: int,
-                              start_time_int: int, enabled: bool = True) -> dict:
+                             freq_subday_type: int, freq_subday_interval: int,
+                             start_time_int: int, enabled: bool = True) -> dict:
         cfg = self.current_config
         engine = self._build_remote_engine(
             server=cfg.get("host", ""), db="msdb",
@@ -694,71 +785,187 @@ class DatabaseManager:
             driver=cfg.get("driver", "ODBC Driver 17 for SQL Server"),
             port=cfg.get("port", ""),
         )
-        raw_conn = engine.raw_connection()
         try:
-            cursor = raw_conn.cursor()
-            cursor.execute("SET NOCOUNT ON; SET ARITHABORT ON")
-            step_cmd = (
-                f"EXECUTE NexTrace.dbo.sp_Pre_Proc_Pull_Recs_By_RecID"
-                f" @Input_RecordPullGroupsID = {group_id};"
-            )
-            enabled_int = 1 if enabled else 0
-            cursor.execute("""
-                BEGIN TRANSACTION
-                DECLARE @ReturnCode INT = 0
-                DECLARE @jobId BINARY(16)
-
-                IF NOT EXISTS (SELECT name FROM msdb.dbo.syscategories
-                               WHERE name=N'Data Collector' AND category_class=1)
-                BEGIN
-                    EXEC @ReturnCode = msdb.dbo.sp_add_category
-                         @class=N'JOB', @type=N'LOCAL', @name=N'Data Collector'
-                    IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
-                END
-
-                EXEC @ReturnCode = msdb.dbo.sp_add_job
-                     @job_name=?, @enabled=?,
-                     @category_name=N'Data Collector', @job_id=@jobId OUTPUT
-                IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
-
-                EXEC @ReturnCode = msdb.dbo.sp_add_jobstep
-                     @job_id=@jobId, @step_name=?, @step_id=1,
-                     @on_success_action=1, @on_fail_action=2,
-                     @subsystem=N'TSQL', @command=?, @database_name=N'NexTrace'
-                IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
-
-                EXEC @ReturnCode = msdb.dbo.sp_add_jobschedule
-                     @job_id=@jobId, @name=?, @enabled=1,
-                     @freq_type=4, @freq_interval=1,
-                     @freq_subday_type=?, @freq_subday_interval=?,
-                     @active_start_time=?
-                IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
-
-                EXEC @ReturnCode = msdb.dbo.sp_add_jobserver
-                     @job_id=@jobId, @server_name=N'(local)'
-                IF (@@ERROR <> 0 OR @ReturnCode <> 0) GOTO QuitWithRollback
-
-                COMMIT TRANSACTION
-                RETURN
-
-                QuitWithRollback:
-                    IF (@@TRANCOUNT > 0) ROLLBACK TRANSACTION
-                    RAISERROR('create_sql_agent_job failed: @ReturnCode=%d', 16, 1, @ReturnCode)
-            """, (
-                job_name, enabled_int,
-                f"{job_name} - Step 1",
-                step_cmd,
-                f"{job_name} - Schedule",
-                freq_subday_type, freq_subday_interval, start_time_int,
-            ))
-            raw_conn.commit()
+            with engine.begin() as conn:
+                self._add_record_pull_agent_job(
+                    conn, job_name, group_id, freq_subday_type, freq_subday_interval, start_time_int, enabled,
+                )
             return {"success": True, "job_name": job_name}
-        except Exception as e:
-            raw_conn.rollback()
-            raise e
         finally:
-            raw_conn.close()
             engine.dispose()
+
+    @staticmethod
+    def _add_record_pull_agent_job(conn: Connection, job_name: str, group_id: int,
+                                   interval_type: int, interval: int, start_time: int, enabled: bool):
+        conn.execute(text("""
+            SET NOCOUNT ON;
+            DECLARE @status int, @job_id uniqueidentifier;
+
+            IF NOT EXISTS (SELECT 1 FROM msdb.dbo.syscategories WITH (NOLOCK)
+                           WHERE name=N'Data Collector' AND category_class=1)
+            BEGIN
+                EXEC @status=msdb.dbo.sp_add_category @class=N'JOB', @type=N'LOCAL', @name=N'Data Collector';
+                IF @status<>0 THROW 51000, 'Could not create the SQL Agent category.', 1;
+            END;
+
+            EXEC @status=msdb.dbo.sp_add_job @job_name=:job_name, @enabled=:enabled,
+                 @category_name=N'Data Collector', @job_id=@job_id OUTPUT;
+            IF @status<>0 THROW 51000, 'Could not create the SQL Agent job.', 1;
+            EXEC @status=msdb.dbo.sp_add_jobstep @job_id=@job_id, @step_name=:step_name, @step_id=1,
+                 @on_success_action=1, @on_fail_action=2, @subsystem=N'TSQL',
+                 @command=:command, @database_name=N'NexTrace';
+            IF @status<>0 THROW 51000, 'Could not create the SQL Agent job step.', 1;
+            EXEC @status=msdb.dbo.sp_add_jobschedule @job_id=@job_id, @name=:schedule_name, @enabled=1,
+                 @freq_type=4, @freq_interval=1, @freq_subday_type=:interval_type,
+                 @freq_subday_interval=:interval, @active_start_time=:start_time;
+            IF @status<>0 THROW 51000, 'Could not create the SQL Agent schedule.', 1;
+            EXEC @status=msdb.dbo.sp_add_jobserver @job_id=@job_id, @server_name=N'(local)';
+            IF @status<>0 THROW 51000, 'Could not register the SQL Agent job on this server.', 1;
+        """), {
+            "job_name": job_name, "enabled": int(enabled), "step_name": f"{job_name} - Step 1",
+            "command": f"EXECUTE NexTrace.dbo.sp_Pre_Proc_Pull_Recs_By_RecID @Input_RecordPullGroupsID = {group_id};",
+            "schedule_name": f"{job_name} - Schedule", "interval_type": interval_type,
+            "interval": interval, "start_time": start_time,
+        })
+
+    @staticmethod
+    def _retire_record_pull_trigger_job(conn: Connection, group_id: int):
+        # Keep the numeric job and its schedule available to the legacy group triggers.
+        conn.execute(text("""
+            DECLARE @job_id uniqueidentifier, @step_id int, @status int;
+            SELECT @job_id=job_id FROM msdb.dbo.sysjobs WITH (UPDLOCK,HOLDLOCK)
+            WHERE name=:legacy_name;
+
+            IF @job_id IS NOT NULL
+            BEGIN
+                SELECT @step_id=step_id FROM msdb.dbo.sysjobsteps WITH (UPDLOCK,HOLDLOCK)
+                WHERE job_id=@job_id AND subsystem='TSQL'
+                  AND RTRIM(REPLACE(command, ';', '')) IN (:positional_command, :named_command);
+                IF @step_id IS NULL OR (SELECT COUNT(*) FROM msdb.dbo.sysjobsteps WITH (HOLDLOCK)
+                                        WHERE job_id=@job_id)<>1
+                    THROW 51000, 'The generated Record Pull job has unexpected steps.', 1;
+
+                EXEC @status=msdb.dbo.sp_update_job @job_id=@job_id, @enabled=0,
+                    @description=N'Compatibility job for the Record Pull group triggers. Use the named individual job.';
+                IF @status<>0 THROW 51000, 'Could not disable the generated Record Pull job.', 1;
+                EXEC @status=msdb.dbo.sp_update_jobstep @job_id=@job_id, @step_id=@step_id,
+                    @command=N'PRINT ''This compatibility job transfers no records.'';';
+                IF @status<>0 THROW 51000, 'Could not remove the transfer step from the generated job.', 1;
+            END;
+        """), {
+            "legacy_name": f"RecPullGroup_{group_id}",
+            "positional_command": f"EXECUTE NexTrace.dbo.sp_Pre_Proc_Pull_Recs_By_RecID {group_id}",
+            "named_command": f"EXECUTE NexTrace.dbo.sp_Pre_Proc_Pull_Recs_By_RecID @Input_RecordPullGroupsID = {group_id}",
+        })
+
+    def create_individual_record_pull_job(self, setup: IndividualRecordPullJobSetup) -> IndividualRecordPullJobCreated:
+        if self.is_simulation:
+            raise ValueError("Creating an individual job requires a SQL Server connection.")
+        engine = self._nexttrace_engine()
+        try:
+            with engine.begin() as conn:
+                return self._create_individual_record_pull_job(conn, setup)
+        finally:
+            engine.dispose()
+
+    def _create_individual_record_pull_job(
+        self, conn: Connection, setup: IndividualRecordPullJobSetup,
+    ) -> IndividualRecordPullJobCreated:
+        description = f"{setup.area.strip()}_{setup.station_id}"
+        job_name = setup.job_name or f"RecPullGroup_{description}"
+        if len(job_name) > 117:
+            raise ValueError("Use a shorter area name so the SQL Agent job and its schedule fit.")
+        params = {
+            "station": setup.station_id,
+            "source": setup.source_id,
+            "destination": setup.destination_id,
+            "existing": setup.existing_group_id,
+            "assignment": setup.migrate_assignment_id,
+            "job_name": job_name,
+        }
+        conn.execute(text("""
+            IF @@TRANCOUNT = 0 BEGIN TRANSACTION;
+            DECLARE @lock int;
+            EXEC @lock=sys.sp_getapplock @Resource=:resource, @LockMode='Exclusive',
+                 @LockOwner='Transaction', @LockTimeout=5000;
+            IF @lock<0 THROW 51000, 'Another Record Pull setup is saving this station. Retry shortly.', 1;
+        """), {"resource": f"NHC:IndividualRecordPull:{setup.station_id.upper()}"})
+        selected = conn.execute(text("""
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WITH (NOLOCK) WHERE name=:job_name)
+                        THEN 1 ELSE 0 END AS name_in_use
+            FROM dbo.RecordPullSources src WITH (NOLOCK)
+            CROSS JOIN dbo.RecordPullDestinations dst WITH (NOLOCK)
+            WHERE src.ID=:source AND dst.ID=:destination;
+        """), params).first()
+        if selected is None:
+            raise ValueError("The selected source or destination is no longer registered.")
+        if selected.name_in_use:
+            raise EntityInUseError("That SQL Agent job name already exists. Choose a different area for this source.")
+
+        dedicated = conn.execute(text("""
+            SELECT g.ID
+            FROM dbo.RecordPullGroups g WITH (NOLOCK)
+            JOIN dbo.RecordPullStations st WITH (NOLOCK) ON st.RecordPullGroupsID=g.ID
+            WHERE g.SourceID=:source AND g.DestinationID=:destination AND st.StationID=:station
+              AND RIGHT(RTRIM(g.Description), LEN(st.StationID) + 1)=CONCAT('_', RTRIM(st.StationID))
+              AND LEN(g.Description)>LEN(st.StationID) + 1
+              AND (SELECT COUNT(*) FROM dbo.RecordPullStations WITH (NOLOCK) WHERE RecordPullGroupsID=g.ID)=1;
+        """), params).fetchall()
+        if any(row.ID != setup.existing_group_id for row in dedicated):
+            raise EntityInUseError("This station already has an individual group for the selected source. Reopen Record Pull.")
+        if setup.existing_group_id is not None and not dedicated:
+            raise EntityInUseError("The individual group has changed. Reopen Record Pull.")
+
+        job_steps = self._record_pull_agent_steps(conn)
+        if setup.existing_group_id is not None and any(group == setup.existing_group_id for group, _ in job_steps):
+            raise EntityInUseError("A job already exists for this group. Reopen Record Pull.")
+
+        if setup.migrate_assignment_id is not None:
+            shared = conn.execute(text("""
+                SELECT g.ID FROM dbo.RecordPullStations st WITH (UPDLOCK,HOLDLOCK)
+                JOIN dbo.RecordPullGroups g WITH (UPDLOCK,HOLDLOCK) ON g.ID=st.RecordPullGroupsID
+                WHERE st.ID=:assignment AND st.StationID=:station AND g.DestinationID=:destination
+                  AND (SELECT COUNT(*) FROM dbo.RecordPullStations WITH (UPDLOCK,HOLDLOCK)
+                       WHERE RecordPullGroupsID=g.ID)>1;
+            """), params).first()
+            if shared is None:
+                raise EntityInUseError("Migration requires a shared group with at least one other station. Keep the assignment if it is the last one.")
+            if any(group == shared.ID and (job.enabled or job.running or job.queued) for group, job in job_steps):
+                raise EntityInUseError("Disable the shared job and wait for the current batch to finish before migrating.")
+            for group, job in job_steps:
+                if group == shared.ID:
+                    current = self._individual_record_pull_job_activity(conn, str(job.job_id))
+                    if current is None or current.enabled or current.busy:
+                        raise EntityInUseError("The shared job changed. Disable it and wait before migrating.")
+
+        if setup.existing_group_id is None:
+            group_id = conn.execute(text("""
+                SET NOCOUNT ON;
+                DECLARE @Inserted TABLE (ID int);
+                INSERT INTO dbo.RecordPullGroups
+                    (Description, DataFunctions, NumRecsPull, SourceID, DestinationID, Enabled, FreqSec, useModel, LastRecID)
+                OUTPUT INSERTED.ID INTO @Inserted
+                VALUES (:description, :functions, :records, :source, :destination, 0, :interval, 0, :cursor);
+                SELECT ID FROM @Inserted;
+            """), {
+                **params, "description": description,
+                "functions": ",".join(function.strip() for function in setup.data_functions.split(",")),
+                "records": str(setup.records_per_pull), "interval": setup.interval_seconds, "cursor": setup.initial_cursor,
+            }).scalar_one()
+            conn.execute(text("""
+                INSERT INTO dbo.RecordPullStations (RecordPullGroupsID, StationID, Enabled)
+                VALUES (:group_id, :station, 1);
+            """), {"group_id": group_id, "station": setup.station_id})
+            self._retire_record_pull_trigger_job(conn, group_id)
+        else:
+            group_id = dedicated[0].ID
+        hours, minutes = map(int, setup.start_time.split(":"))
+        self._add_record_pull_agent_job(conn, job_name, group_id, 2, setup.interval_seconds, hours * 10000 + minutes * 100, False)
+
+        if setup.migrate_assignment_id is not None:
+            conn.execute(text("DELETE FROM dbo.RecordPullStations WHERE ID=:assignment;"), params)
+
+        return IndividualRecordPullJobCreated(group_id, job_name)
 
     def get_sql_agent_jobs(self) -> list:
         if self.is_simulation:
@@ -793,7 +1000,7 @@ class DatabaseManager:
 
     def toggle_sql_agent_job(self, job_name: str, enabled: bool) -> dict:
         if self.is_simulation:
-            return {"success": True, "job_name": job_name, "enabled": enabled}
+            return {"success": True, "job_name": job_name, "enabled": enabled, "running": False, "queued": False}
         cfg = self.current_config
         engine = self._build_remote_engine(
             server=cfg.get("host", ""), db="msdb",
@@ -801,21 +1008,30 @@ class DatabaseManager:
             driver=cfg.get("driver", "ODBC Driver 17 for SQL Server"),
             port=cfg.get("port", ""),
         )
-        raw_conn = engine.raw_connection()
         try:
-            cursor = raw_conn.cursor()
-            cursor.execute("SET NOCOUNT ON")
-            cursor.execute(
-                "EXEC msdb.dbo.sp_update_job @job_name=?, @enabled=?",
-                (job_name, 1 if enabled else 0)
-            )
-            raw_conn.commit()
-            return {"success": True, "job_name": job_name, "enabled": enabled}
-        except Exception as e:
-            raw_conn.rollback()
-            raise e
+            with engine.begin() as conn:
+                conn.execute(text("""
+                    SET NOCOUNT ON;
+                    DECLARE @result int;
+                    EXEC @result=msdb.dbo.sp_update_job @job_name=:name, @enabled=:enabled;
+                    IF @result<>0 THROW 51000, 'SQL Agent rejected the change to the job status.', 1;
+                """), {"name": job_name, "enabled": int(enabled)})
+                job = conn.execute(text("""
+                    SELECT j.name AS job_name, CAST(j.enabled AS BIT) AS enabled,
+                           CAST(CASE WHEN a.start_execution_date IS NOT NULL AND a.stop_execution_date IS NULL
+                                     THEN 1 ELSE 0 END AS BIT) AS running,
+                           CAST(CASE WHEN a.run_requested_date IS NOT NULL AND a.start_execution_date IS NULL
+                                          AND a.stop_execution_date IS NULL THEN 1 ELSE 0 END AS BIT) AS queued
+                    FROM msdb.dbo.sysjobs j WITH (NOLOCK)
+                    LEFT JOIN msdb.dbo.sysjobactivity a WITH (NOLOCK) ON a.job_id=j.job_id
+                        AND a.session_id=(SELECT MAX(session_id) FROM msdb.dbo.syssessions WITH (NOLOCK))
+                    WHERE j.name=:name;
+                """), {"name": job_name}).first()
+                if job is None or bool(job.enabled) != enabled:
+                    raise EntityInUseError("SQL Agent did not confirm the requested job status.")
+                return {"success": True, "job_name": job.job_name, "enabled": bool(job.enabled),
+                        "running": bool(job.running), "queued": bool(job.queued)}
         finally:
-            raw_conn.close()
             engine.dispose()
 
     def update_record_pull_group(self, group_id: int, enabled: Optional[bool] = None,
@@ -859,6 +1075,185 @@ class DatabaseManager:
         finally:
             raw_conn.close()
             engine.dispose()
+
+    def update_individual_record_pull_source(
+        self, group_id: int, change: IndividualRecordPullSourceChange,
+    ) -> IndividualRecordPullSourceState:
+        if self.is_simulation:
+            raise ValueError("Changing the Record Pull source requires a SQL Server connection.")
+
+        engine = self._nexttrace_engine()
+        lock_name = f"NHC:IndividualRecordPull:{change.station_id.upper()}"
+        try:
+            with engine.connect() as conn:
+                lock_status = conn.execute(text("""
+                    SET NOCOUNT ON;
+                    DECLARE @status int;
+                    EXEC @status = sys.sp_getapplock @Resource = :resource,
+                        @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 5000;
+                    SELECT @status;
+                """), {"resource": lock_name}).scalar_one()
+                if lock_status < 0:
+                    raise EntityInUseError("This Record Pull group is being edited. Try again.")
+
+                try:
+                    return self._save_individual_record_pull_source(conn, group_id, change)
+                finally:
+                    # Session locks survive a rollback and must not be returned to the pool.
+                    try:
+                        conn.rollback()
+                        conn.execute(text("""
+                            EXEC sys.sp_releaseapplock @Resource = :resource, @LockOwner = 'Session';
+                        """), {"resource": lock_name})
+                        conn.commit()
+                    except Exception:
+                        conn.invalidate()
+        finally:
+            engine.dispose()
+
+    def _save_individual_record_pull_source(
+        self, conn: Connection, group_id: int, change: IndividualRecordPullSourceChange,
+    ) -> IndividualRecordPullSourceState:
+        target = {
+            "group_id": group_id,
+            "station_id": change.station_id,
+            "destination": change.destination_database,
+            "expected_source_id": change.expected_source_id,
+            "source_id": change.source_id if change.source_id is not None else change.expected_source_id,
+        }
+        group = conn.execute(text("""
+            SELECT g.SourceID
+            FROM dbo.RecordPullGroups g WITH (NOLOCK)
+            JOIN dbo.RecordPullDestinations d WITH (NOLOCK) ON d.ID = g.DestinationID
+            JOIN dbo.RecordPullStations s WITH (NOLOCK) ON s.RecordPullGroupsID = g.ID
+            WHERE g.ID = :group_id AND d.[Database] = :destination AND s.StationID = :station_id
+              AND RIGHT(RTRIM(g.Description), LEN(s.StationID) + 1) = CONCAT('_', RTRIM(s.StationID))
+              AND LEN(g.Description) > LEN(s.StationID) + 1
+              AND (SELECT COUNT(*) FROM dbo.RecordPullStations WITH (NOLOCK)
+                   WHERE RecordPullGroupsID = g.ID) = 1;
+        """), target).first()
+        if group is None or group.SourceID != change.expected_source_id:
+            raise EntityInUseError("This station’s Record Pull configuration has changed. Reopen the editor and try again.")
+        if conn.execute(text("""
+            SELECT ID FROM dbo.RecordPullSources WITH (NOLOCK) WHERE ID = :source_id;
+        """), target).first() is None:
+            raise ValueError("The selected source is no longer registered. Reopen the editor and select a source.")
+
+        job_steps = conn.execute(text("""
+            SELECT CONVERT(varchar(36), j.job_id) AS job_id, j.name, s.command
+            FROM msdb.dbo.sysjobsteps s WITH (NOLOCK)
+            JOIN msdb.dbo.sysjobs j WITH (NOLOCK) ON j.job_id = s.job_id
+            WHERE s.command LIKE '%Input_RecordPullGroupsID%';
+        """))
+        groups_by_job = {}
+        matching_jobs = {}
+        for step in job_steps:
+            step_groups = {int(value) for value in re.findall(
+                r"Input_RecordPullGroupsID\s*=\s*(\d+)\b", step.command or "", re.IGNORECASE,
+            )}
+            groups_by_job.setdefault(step.job_id, set()).update(step_groups)
+            if group_id in step_groups:
+                matching_jobs[step.job_id] = step.name
+
+        if len(matching_jobs) != 1:
+            raise EntityInUseError("Could not identify a single SQL Agent job for this group.")
+        job_id, job_name = next(iter(matching_jobs.items()))
+        if job_name != change.job_name or groups_by_job[job_id] != {group_id}:
+            raise EntityInUseError("The SQL Agent job has changed or serves multiple groups. Reopen the editor.")
+
+        job = self._individual_record_pull_job_activity(conn, job_id)
+        busy_message = "A Record Pull batch is running or queued. Wait for it to finish and save again."
+        if job is None or job.busy:
+            raise EntityInUseError(busy_message)
+
+        was_enabled = bool(job.enabled)
+        final_enabled = was_enabled if change.job_enabled is None else change.job_enabled
+        paused = False
+        try:
+            if was_enabled:
+                self._set_individual_record_pull_job_enabled(conn, job_id, False)
+                paused = True
+                conn.commit()
+
+            # Disabling the schedule leaves jobs already started or queued intact.
+            job = self._individual_record_pull_job_activity(conn, job_id)
+            if job is None or job.enabled or job.busy:
+                raise EntityInUseError(busy_message)
+
+            row = conn.execute(text("""
+                DECLARE @updated TABLE (ID int);
+                UPDATE g
+                SET SourceID = src.ID,
+                    LastRecID = CASE WHEN :reset_cursor = 1 THEN NULL ELSE g.LastRecID END,
+                    NumRecsPull = COALESCE(:records_per_pull, g.NumRecsPull)
+                OUTPUT INSERTED.ID INTO @updated
+                FROM dbo.RecordPullGroups g
+                JOIN dbo.RecordPullSources src WITH (HOLDLOCK) ON src.ID = :source_id
+                WHERE g.ID = :group_id AND g.SourceID = :expected_source_id
+                  AND EXISTS (
+                      SELECT 1 FROM dbo.RecordPullDestinations d WITH (HOLDLOCK)
+                      WHERE d.ID = g.DestinationID AND d.[Database] = :destination
+                  )
+                  AND EXISTS (
+                      SELECT 1 FROM dbo.RecordPullStations s WITH (HOLDLOCK)
+                      WHERE s.RecordPullGroupsID = g.ID AND s.StationID = :station_id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dbo.RecordPullGroups other WITH (HOLDLOCK)
+                      JOIN dbo.RecordPullStations st WITH (HOLDLOCK) ON st.RecordPullGroupsID=other.ID
+                      WHERE other.ID<>g.ID AND other.SourceID=src.ID AND other.DestinationID=g.DestinationID
+                        AND st.StationID=:station_id
+                        AND RIGHT(RTRIM(other.Description), LEN(st.StationID) + 1)=CONCAT('_', RTRIM(st.StationID))
+                        AND LEN(other.Description)>LEN(st.StationID) + 1
+                        AND (SELECT COUNT(*) FROM dbo.RecordPullStations WITH (HOLDLOCK)
+                             WHERE RecordPullGroupsID=other.ID)=1
+                  )
+                  AND (SELECT COUNT(*) FROM dbo.RecordPullStations WITH (HOLDLOCK)
+                       WHERE RecordPullGroupsID = g.ID) = 1;
+                SELECT g.SourceID, g.LastRecID, CONVERT(varchar(30), g.NumRecsPull) AS NumRecsPull
+                FROM dbo.RecordPullGroups g JOIN @updated updated ON updated.ID = g.ID;
+            """), {**target, "reset_cursor": int(change.reset_last_rec_id),
+                    "records_per_pull": str(change.records_per_pull) if change.records_per_pull is not None else None}).first()
+            if row is None or row.SourceID != target["source_id"] or (change.reset_last_rec_id and row.LastRecID is not None):
+                raise EntityInUseError("The source or cursor change could not be verified. Check that no other individual group uses this source and reopen the editor.")
+
+            if final_enabled:
+                self._set_individual_record_pull_job_enabled(conn, job_id, True)
+            conn.commit()
+            return IndividualRecordPullSourceState(row.SourceID, row.LastRecID, row.NumRecsPull, final_enabled)
+        except Exception:
+            with suppress(Exception):
+                conn.rollback()
+            if paused:
+                try:
+                    self._set_individual_record_pull_job_enabled(conn, job_id, True)
+                    conn.commit()
+                except Exception as restore_error:
+                    raise EntityInUseError(
+                        "The source change could not be confirmed and the job status could not be restored. Check SQL Agent before retrying."
+                    ) from restore_error
+            raise
+
+    @staticmethod
+    def _individual_record_pull_job_activity(conn: Connection, job_id: str):
+        return conn.execute(text("""
+            SELECT j.enabled, CASE WHEN EXISTS (
+                SELECT 1 FROM msdb.dbo.sysjobactivity a WITH (READCOMMITTEDLOCK)
+                WHERE a.job_id = j.job_id
+                  AND a.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions WITH (READCOMMITTEDLOCK))
+                  AND (a.run_requested_date IS NOT NULL OR a.start_execution_date IS NOT NULL)
+                  AND a.stop_execution_date IS NULL
+            ) THEN 1 ELSE 0 END AS busy
+            FROM msdb.dbo.sysjobs j WITH (UPDLOCK, HOLDLOCK) WHERE j.job_id = :job_id;
+        """), {"job_id": job_id}).first()
+
+    @staticmethod
+    def _set_individual_record_pull_job_enabled(conn: Connection, job_id: str, enabled: bool):
+        conn.execute(text("""
+            DECLARE @status int;
+            EXEC @status = msdb.dbo.sp_update_job @job_id = :job_id, @enabled = :enabled;
+            IF @status <> 0 THROW 51000, 'SQL Agent could not update the job status.', 1;
+        """), {"job_id": job_id, "enabled": int(enabled)})
 
     def get_record_pull_group_job_history(self, group_id: int, top: int = 5) -> dict:
         if self.is_simulation:
@@ -922,8 +1317,32 @@ class DatabaseManager:
         finally:
             engine.dispose()
 
+    @staticmethod
+    def _record_pull_agent_steps(conn: Connection):
+        rows = conn.execute(text("""
+            SELECT j.job_id, j.name AS job_name, CAST(j.enabled AS BIT) AS enabled, s.command,
+                   CAST(CASE WHEN a.start_execution_date IS NOT NULL AND a.stop_execution_date IS NULL
+                             THEN 1 ELSE 0 END AS BIT) AS running,
+                   CAST(CASE WHEN a.run_requested_date IS NOT NULL AND a.start_execution_date IS NULL
+                                  AND a.stop_execution_date IS NULL THEN 1 ELSE 0 END AS BIT) AS queued
+            FROM msdb.dbo.sysjobsteps s WITH (NOLOCK)
+            JOIN msdb.dbo.sysjobs j WITH (NOLOCK) ON j.job_id=s.job_id
+            LEFT JOIN msdb.dbo.sysjobactivity a WITH (NOLOCK) ON a.job_id=j.job_id
+                AND a.session_id=(SELECT MAX(session_id) FROM msdb.dbo.syssessions WITH (NOLOCK))
+            WHERE s.command LIKE '%Input_RecordPullGroupsID%' OR s.command LIKE '%sp_Pre_Proc_Pull_Recs_By_RecID%'
+            ORDER BY running DESC, queued DESC, enabled DESC, j.date_modified DESC, j.name;
+        """))
+        return [
+            (int(group), row)
+            for row in rows
+            for group in set(re.findall(
+                r"(?:Input_RecordPullGroupsID\s*=\s*|\bsp_Pre_Proc_Pull_Recs_By_RecID\]?\s+)(\d+)\b",
+                row.command or "", re.IGNORECASE,
+            ))
+        ]
+
     def get_record_pull_groups_job_status(self) -> dict:
-        """Mapea cada RecordPullGroups.ID -> {job_name, enabled} del SQL Agent Job que lo ejecuta (si existe)."""
+        """Return the most active job associated with each Record Pull group."""
         if self.is_simulation:
             return {"groups": {}}
         cfg = self.current_config
@@ -935,23 +1354,12 @@ class DatabaseManager:
         )
         try:
             with engine.connect() as conn:
-                res = conn.execute(text("""
-                    SELECT j.name AS job_name, CAST(j.enabled AS BIT) AS enabled, s.command
-                    FROM msdb.dbo.sysjobsteps s WITH (NOLOCK)
-                    JOIN msdb.dbo.sysjobs j WITH (NOLOCK) ON j.job_id = s.job_id
-                    WHERE s.command LIKE '%Input_RecordPullGroupsID%'
-                    ORDER BY j.date_modified DESC
-                """)).fetchall()
-
-                groups: Dict[str, Any] = {}
-                for row in res:
-                    m = re.search(r"Input_RecordPullGroupsID\s*=\s*(\d+)", row.command or "")
-                    if not m:
-                        continue
-                    group_id = m.group(1)
-                    if group_id in groups:
-                        continue
-                    groups[group_id] = {"job_name": row.job_name, "enabled": bool(row.enabled)}
+                groups = {}
+                for group, row in self._record_pull_agent_steps(conn):
+                    groups.setdefault(str(group), {
+                        "job_name": row.job_name, "enabled": bool(row.enabled),
+                        "running": bool(row.running), "queued": bool(row.queued),
+                    })
                 return {"groups": groups}
         finally:
             engine.dispose()
@@ -1205,7 +1613,7 @@ class DatabaseManager:
         import json
         nextrace_db = nextrace_db.strip()
         global_db = global_db.strip()
-        cache_filename = f"audit_cache_{nextrace_db}_{global_db}.json"
+        cache_filename = str(DATA_DIR / f"audit_cache_{nextrace_db}_{global_db}.json")
         
         cached_data = None
         if not force_refresh and os.path.exists(cache_filename):
@@ -1440,7 +1848,7 @@ class DatabaseManager:
             "blacklist_count": len(blacklist_stations)
         }
 
-    def get_index_fragmentation(self) -> list[dict]:
+    def get_index_fragmentation(self, expected_db: str | None = None) -> list[dict]:
         """
         Fragmentación de índices vía sys.dm_db_index_physical_stats.
         Compartida entre el endpoint manual (/index-fragmentation) y el loop
@@ -1449,6 +1857,11 @@ class DatabaseManager:
         if self.is_simulation:
             return []
         with self.engine.connect() as conn:
+            if expected_db:
+                actual_db = conn.execute(text("SELECT DB_NAME()")).scalar_one()
+                if actual_db.casefold() != expected_db.casefold():
+                    raise ValueError(f"La conexión apunta a {actual_db}. Vuelve a seleccionar {expected_db}.")
+
             conn.execute(text("SET LOCK_TIMEOUT 60000"))
             result = conn.execute(text("""
                 SELECT
@@ -1457,8 +1870,8 @@ class DatabaseManager:
                     i.type_desc                                          AS tipo,
                     CAST(s.avg_fragmentation_in_percent AS decimal(5,1)) AS frag_pct,
                     s.page_count                                         AS page_count
-                FROM sys.indexes i
-                JOIN sys.tables t ON i.object_id = t.object_id
+                FROM sys.indexes i WITH (NOLOCK)
+                JOIN sys.tables t WITH (NOLOCK) ON i.object_id = t.object_id
                 JOIN sys.dm_db_index_physical_stats(DB_ID(), NULL, NULL, NULL, 'LIMITED') s
                     ON i.object_id = s.object_id AND i.index_id = s.index_id
                 WHERE s.page_count > 0
@@ -1486,7 +1899,7 @@ class DatabaseManager:
         from datetime import datetime, timezone
 
         safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', db_name.strip())
-        cache_filename = f"dashboard_kpi_cache_{safe_name}.json"
+        cache_filename = str(DATA_DIR / f"dashboard_kpi_cache_{safe_name}.json")
 
         previous = None
         if os.path.exists(cache_filename):
@@ -1516,7 +1929,7 @@ class DatabaseManager:
     def _station_ready_cache_path(self, db_name: str) -> str:
         import re
         safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', db_name.strip())
-        return f"station_ready_cache_{safe_name}.json"
+        return str(DATA_DIR / f"station_ready_cache_{safe_name}.json")
 
     def get_station_ready_ids(self, db_name: str) -> list[int]:
         """
@@ -1555,7 +1968,7 @@ class DatabaseManager:
     def _mapping_audit_cache_path(self, db_name: str) -> str:
         import re
         safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', db_name.strip())
-        return f"mapping_audit_cache_{safe_name}.json"
+        return str(DATA_DIR / f"mapping_audit_cache_{safe_name}.json")
 
     def get_mapping_audit_keys(self, db_name: str) -> list[str]:
         """

@@ -22,9 +22,11 @@ import RunParseModal from './presentation/components/RunParseModal';
 import DrainChoiceModal from './presentation/components/DrainChoiceModal';
 import ProcessMonitor from './presentation/components/ProcessMonitor';
 import MappingEditModal from './presentation/components/MappingEditModal';
+import SqlConfirmationModal from './presentation/components/SqlConfirmationModal';
 
 import MappingWizardView from './presentation/views/MappingWizardView';
 import IntroLoginView from './presentation/views/IntroLoginView';
+import AccessPendingView from './presentation/views/AccessPendingView';
 import WorkflowView from './presentation/views/WorkflowView';
 import AreaFlowView from './presentation/views/AreaFlowView';
 import TraceAuditView, { FixErrorWizardModal, StructureTimelineModal } from './presentation/views/TraceAuditView';
@@ -41,7 +43,7 @@ import { ApiService } from './data/datasources/api';
 import { useDatabase } from './presentation/context/DatabaseContext';
 import { useAuth } from './presentation/context/AuthContext';
 import { AuditComparisonResult, LineOperation } from './domain/entities';
-import { updateStationFieldsUseCase, updateGroupAssemblyUseCase, updateGroupAsmFlagUseCase } from './di';
+import { updateStationFieldsUseCase, updateGroupAssemblyUseCase, updateGroupAsmFlagUseCase, switchSiteUseCase } from './di';
 
 function AppSidebarItem({ icon, label, active, onClick }: { icon: React.ReactNode; label: string; active: boolean; onClick?: () => void }) {
   return (
@@ -63,10 +65,30 @@ function AppSidebarItem({ icon, label, active, onClick }: { icon: React.ReactNod
   );
 }
 
+// Los datos solo se cargan cuando el correo SSO ya tiene un rol asignado.
 export default function App() {
+  const { account, isInitializing, logout, roleStatus, roleError, accessRequestEmail, refreshRole } = useAuth();
+  if (!isInitializing && account && roleStatus !== 'ready') {
+    return (
+      <AccessPendingView
+        status={roleStatus}
+        email={account.username}
+        name={account.name ?? null}
+        requestEmail={accessRequestEmail}
+        errorMessage={roleError}
+        onRetry={() => { void refreshRole(); }}
+        onLogout={logout}
+      />
+    );
+  }
+  return <AppShell />;
+}
+
+function AppShell() {
   const appVm = useAppViewModel();
   const dbContext = useDatabase();
   const activeDb = appVm.dbConfig?.database || dbContext.targetDb || 'NexTrace_CD6';
+  const processMonitorSite = appVm.dbConfig?.sites?.find(site => site.active);
   const isGlobalLoading = appVm.loading || dbContext.loading;
   const { alerts: indexHealthAlerts } = useIndexHealthViewModel();
 
@@ -97,6 +119,18 @@ export default function App() {
   const combinedRefreshData = useCallback(async () => {
     await Promise.all([appVm.refreshData(), dbContext.refreshData()]);
   }, [appVm.refreshData, dbContext.refreshData]);
+
+  const handleSwitchSite = async (siteId: string) => {
+    const siteName = appVm.dbConfig?.sites?.find(site => site.id === siteId)?.name ?? siteId;
+    try {
+      await switchSiteUseCase.execute(siteId);
+      await combinedRefreshData();
+      appVm.showToast(`Site switched to "${siteName}".`, 'success');
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      appVm.showToast(`Failed to switch to site "${siteName}": ${message}`, 'error');
+    }
+  };
 
   const {
     wizardState,
@@ -161,6 +195,7 @@ export default function App() {
     query: string;
     onConfirm: () => void | Promise<void>;
     onCancel?: () => void;
+    showSuccess?: boolean;
   } | null>(null);
 
   const { account, isInitializing, justSignedIn, avatarUrl, clearJustSignedIn, logout } = useAuth();
@@ -367,7 +402,7 @@ export default function App() {
 
         <div className="flex-1" />
 
-        <AppSidebarItem icon={<SlidersHorizontal className="w-5 h-5" />} label="DB Settings" active={appVm.activeView === 'settings'} onClick={() => appVm.setActiveView('settings')} />
+        {appVm.userRole === 'admin' && <AppSidebarItem icon={<SlidersHorizontal className="w-5 h-5" />} label="DB Settings" active={appVm.activeView === 'settings'} onClick={() => appVm.setActiveView('settings')} />}
         <AppSidebarItem icon={<HelpCircle className="w-5 h-5" />} label="Help" active={false} />
       </nav>
 
@@ -388,6 +423,7 @@ export default function App() {
         userRole={appVm.userRole}
         dbConfig={appVm.dbConfig}
         onSwitchDatabase={handleUnifiedSwitchDatabase}
+        onSwitchSite={handleSwitchSite}
         userDisplayName={account?.name || account?.username || 'Usuario'}
         avatarUrl={avatarUrl}
         onLogout={async () => {
@@ -836,7 +872,7 @@ export default function App() {
                   taskTray={taskTray}
                   openWizard={wizard.openWizard}
                   registerLoadStations={(fn) => { loadStationsRef.current = fn; }}
-                  onConfirmSql={(query, onConfirm) => setConfirmModal({ isOpen: true, query, onConfirm })}
+                  onConfirmSql={(query, onConfirm) => setConfirmModal({ isOpen: true, query, onConfirm, showSuccess: false })}
                 />
               </motion.div>
             ) : appVm.activeView === 'workflow' ? (
@@ -1198,7 +1234,7 @@ export default function App() {
           dbName={activeDb}
           taskTray={taskTray}
           taskId={`wizard-${s.id}`}
-          onConfirmSql={(query, onConfirm) => setConfirmModal({ isOpen: true, query, onConfirm })}
+          onConfirmSql={(query, onConfirm) => setConfirmModal({ isOpen: true, query, onConfirm, showSuccess: false })}
         />
       ))}
 
@@ -1207,6 +1243,8 @@ export default function App() {
         drains={drainManager.drains}
         onExpand={taskTray.expand}
         activeDb={activeDb}
+        siteKey={`${processMonitorSite?.id ?? ''}|${appVm.dbConfig?.host ?? ''}|${appVm.dbConfig?.port ?? ''}`}
+        siteName={processMonitorSite?.name}
         togglingJob={drainManager.togglingJob}
         onForceKill={drainManager.forceKill}
         onReenableJob={drainManager.reenableJob}
@@ -1307,80 +1345,32 @@ export default function App() {
         }}
       />
 
-      {confirmModal && confirmModal.isOpen && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 animate-fade-in p-4">
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden animate-scale-in">
-            <div className="p-6 border-b border-slate-100 flex items-center gap-3 bg-slate-50/50">
-              <div className="w-8 h-8 rounded-full bg-amber-50 flex items-center justify-center text-amber-500">
-                <Database className="w-5 h-5 text-sky-600" />
-              </div>
-              <div>
-                <h3 className="font-black text-slate-800 text-sm tracking-wide uppercase">
-                  Confirm Database Transaction
-                </h3>
-                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-0.5">
-                  Target Server: NexTrace CD6 SQL Engine
-                </p>
-              </div>
-            </div>
-
-            <div className="p-6 space-y-4">
-              <p className="text-xs text-slate-500 leading-relaxed">
-                The configurator is about to execute the following transaction query on the database catalog. Please review the SQL structure before committing:
-              </p>
-
-              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-                <div className="flex items-center gap-2 px-4 py-2.5 border-b border-slate-100 bg-slate-50">
-                  <div className="flex gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-slate-200" />
-                    <span className="w-2.5 h-2.5 rounded-full bg-slate-200" />
-                    <span className="w-2.5 h-2.5 rounded-full bg-slate-200" />
-                  </div>
-                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">SQL · Preview</span>
-                </div>
-                <div className="p-4 font-mono text-[11px] overflow-x-auto max-h-60 custom-scrollbar select-text leading-relaxed">
-                  {renderModalHighlightedSql(confirmModal.query)}
-                </div>
-              </div>
-            </div>
-
-            <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  if (confirmModal.onCancel) {
-                    confirmModal.onCancel();
-                  }
-                  setConfirmModal(null);
-                }}
-                className="bg-white border border-slate-200 hover:border-slate-800 text-slate-650 hover:text-slate-900 px-4 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-xs"
-              >
-                Abort Transaction
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await confirmModal.onConfirm();
-                    appVm.showToast("Record registered successfully in NexTrace database!", "success");
-                  } catch (e: any) {
-                    console.error("Popup confirmation execution error:", e);
-                    appVm.showToast(e.message || "Error executing transaction.", "error");
-                  } finally {
-                    setConfirmModal(null);
-                  }
-                }}
-                className="bg-sky-600 hover:bg-sky-700 text-white px-5 py-2.5 text-xs font-bold rounded-xl transition-all active:scale-95 shadow-md flex items-center gap-1.5"
-              >
-                Confirm & Commit <Sparkles className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
+      {confirmModal?.isOpen && (
+        <SqlConfirmationModal
+          preview={renderModalHighlightedSql(confirmModal.query)}
+          elevated={!!quickCreateMode}
+          onCancel={() => {
+            confirmModal.onCancel?.();
+            setConfirmModal(null);
+          }}
+          onConfirm={async () => {
+            try {
+              await confirmModal.onConfirm();
+              if (confirmModal.showSuccess !== false) {
+                appVm.showToast("Record registered successfully in NexTrace database!", "success");
+              }
+            } catch (error) {
+              console.error("Popup confirmation execution error:", error);
+              appVm.showToast(error instanceof Error ? error.message : "Error executing transaction.", "error");
+            } finally {
+              setConfirmModal(current => current === confirmModal ? null : current);
+            }
+          }}
+        />
       )}
 
       {/* Floating Action Button — always visible, all screens */}
-      <FloatingActionButton actions={fabActions} />
+      {appVm.userRole === 'admin' && <FloatingActionButton actions={fabActions} />}
 
       {/* Confetti celebration overlay */}
       {showConfetti && (
@@ -1442,6 +1432,7 @@ export default function App() {
               setConfirmModal({
                 isOpen: true,
                 query: sql,
+                showSuccess: false,
                 onConfirm: async () => {
                   try {
                     const res = await handleUpdateAssemblyInlineRef.current(id, def);

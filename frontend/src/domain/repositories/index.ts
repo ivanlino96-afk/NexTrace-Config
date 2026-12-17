@@ -1,5 +1,18 @@
 import { LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, TraceBufferByStation, GroupComponents, TraceMappingRow, IndexHealthSnapshot, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus } from '../entities';
-import type { ServerHealthSnapshot, ParseJobProgress } from '../entities';
+import type { ServerHealthSnapshot, ProcessMonitorSnapshot, ParseJobProgress, MappedHeadersResponse, RecordPullGroup, RecordPullStation, RecordPullDestination, RecordPullGroupJobStatus, PendingCountByStation, RecordPullSource } from '../entities';
+import type { IndividualRecordPullJobCreated, IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, IndividualRecordPullSourceUpdateResult, QueuedEmptyTokenRepairPreview, WizardAnalysisStatus, WizardErrorSummary } from '../entities';
+import type { PlcHeaderPreview, StationHeaderSample } from '../entities';
+
+export interface RecordPullRouting {
+  groups: RecordPullGroup[];
+  stations: RecordPullStation[];
+  destinations: RecordPullDestination[];
+}
+
+export interface RecordPullSetup extends RecordPullRouting {
+  sources: RecordPullSource[];
+  jobStatus: Record<string, RecordPullGroupJobStatus>;
+}
 
 export interface IHierarchyRepository {
   getMetrics(): Promise<DashboardMetrics>;
@@ -25,15 +38,38 @@ export interface IHierarchyRepository {
 export interface IDbConfigRepository {
   getConfig(): Promise<DbConfig>;
   getServerHealth(signal: AbortSignal): Promise<ServerHealthSnapshot>;
+  getProcessMonitor(includeHistory: boolean, signal: AbortSignal): Promise<ProcessMonitorSnapshot>;
+  getRecordPullRouting(signal?: AbortSignal): Promise<RecordPullRouting>;
+  getRecordPullSetup(signal?: AbortSignal): Promise<RecordPullSetup>;
+  getRecordPullJobStatus(signal?: AbortSignal): Promise<RecordPullSetup['jobStatus']>;
+  createIndividualRecordPullJob(setup: IndividualRecordPullJobSetup): Promise<IndividualRecordPullJobCreated>;
+  getRecordPullPendingCounts(groupId: number, signal?: AbortSignal): Promise<PendingCountByStation[]>;
+  setRecordsPerPull(groupId: number, recordsPerPull: number): Promise<void>;
+  setRecordPullJobEnabled(jobName: string, enabled: boolean): Promise<RecordPullGroupJobStatus>;
+  updateIndividualRecordPullSource(groupId: number, payload: IndividualRecordPullSourceUpdate): Promise<IndividualRecordPullSourceUpdateResult>;
   saveConfig(config: DbConfig): Promise<void>;
+  switchSite(siteId: string): Promise<DbConfig>;
   testConnection(config: DbConfig): Promise<boolean>;
   discoverDatabases(config: DbConfig): Promise<string[]>;
 }
 
 export interface ITraceAuditRepository {
+  previewQueuedEmptyTokenRepair(stationOp: number, dbName: string, signal: AbortSignal): Promise<QueuedEmptyTokenRepairPreview>;
+  stationHeaderSamples(stationOp: number, stationId: string, dbName: string, signal: AbortSignal): Promise<StationHeaderSample[]>;
+  previewPlcHeaderRepair(stationOp: number, sampleId: number, dbName: string, signal: AbortSignal, verifyBuffer?: boolean): Promise<PlcHeaderPreview>;
+  countZeroDataCleanup(stationOp: number, dbName: string, filter: string, signal: AbortSignal): Promise<number>;
+  runQueuedEmptyTokenRepair(sql: string): Promise<{ success: boolean; rows_affected: number }>;
+  getWizardErrorSummary(stationOp: number, dbName: string, signal: AbortSignal): Promise<WizardErrorSummary[]>;
+  watchWizardAnalysis(
+    stationOp: number, errorCode: number, dbName: string, runId: string,
+    onStatus: (status: WizardAnalysisStatus) => void, signal: AbortSignal,
+  ): Promise<void>;
+  pauseDrain(runId: string): Promise<{ ok: boolean }>;
+  setAuditProcessPaused(runId: string, paused: boolean): Promise<{ ok: boolean }>;
   getParseJobProgress(dbName: string, signal: AbortSignal): Promise<ParseJobProgress>;
   getStationsByError(): Promise<TraceBufferByStation[]>;
   getStationsByErrorForDb(dbName: string): Promise<TraceBufferByStation[]>;
+  getMappedHeaders(stationOp: number, dbName: string, signal: AbortSignal): Promise<MappedHeadersResponse>;
   getMappingAuditState(dbName: string): Promise<MappingAuditState>;
   setMappingAuditReady(dbName: string, stationKey: string, mapped: boolean): Promise<MappingAuditState>;
   getTraceMappingForGroup(groupId: number, targetDb: string): Promise<TraceMappingRow[]>;

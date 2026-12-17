@@ -58,7 +58,7 @@ function buildTree(assemblies: AssemblyDef[]): TreeNodeData[] {
   return roots.map((r) => build(r, new Set([r.Name])));
 }
 
-function getDescendantNames(assemblies: AssemblyDef[], name: string): Set<string> {
+export function getDescendantNames(assemblies: AssemblyDef[], name: string): Set<string> {
   const childrenByParent = new Map<string, string[]>();
   for (const a of assemblies) {
     if (a.Parent) {

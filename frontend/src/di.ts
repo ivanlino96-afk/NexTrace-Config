@@ -14,11 +14,20 @@ import {
   DeleteOperationUseCase,
   GetDbConfigUseCase,
   GetServerHealthUseCase,
+  GetProcessMonitorUseCase,
+  GetRecordPullPendingByStationUseCase,
+  GetIndividualRecordPullJobsUseCase,
+  ConfigureIndividualRecordPullUseCase,
+  GetIndividualRecordPullSourceUseCase,
+  UpdateIndividualRecordPullJobUseCase,
   SaveDbConfigUseCase,
+  SwitchSiteUseCase,
   TestConnectionUseCase,
   DiscoverDatabasesUseCase,
   GetStationsByErrorUseCase,
+  WizardErrorAnalysisUseCase,
   GetParseJobProgressUseCase,
+  ProcessPauseUseCase,
   GetTraceMappingForGroupUseCase,
   UpdateMappingRowUseCase,
   DeleteMappingRowUseCase,
@@ -30,6 +39,7 @@ import {
   SetStationReadyUseCase,
   GetStationsByErrorForDbUseCase,
   GetMappingAuditStateUseCase,
+  GetMappedHeadersUseCase,
   SetMappingAuditReadyUseCase,
   GetIndexHealthAlertsUseCase,
   GetFixRecommendationUseCase,
@@ -60,12 +70,21 @@ export const deleteOperationUseCase = new DeleteOperationUseCase(hierarchyRepo);
 
 export const getDbConfigUseCase = new GetDbConfigUseCase(dbConfigRepo);
 export const getServerHealthUseCase = new GetServerHealthUseCase(dbConfigRepo);
+export const getProcessMonitorUseCase = new GetProcessMonitorUseCase(dbConfigRepo);
+export const getRecordPullPendingByStationUseCase = new GetRecordPullPendingByStationUseCase(dbConfigRepo);
+export const getIndividualRecordPullJobsUseCase = new GetIndividualRecordPullJobsUseCase(dbConfigRepo);
+export const configureIndividualRecordPullUseCase = new ConfigureIndividualRecordPullUseCase(dbConfigRepo);
+export const getIndividualRecordPullSourceUseCase = new GetIndividualRecordPullSourceUseCase(dbConfigRepo);
+export const updateIndividualRecordPullJobUseCase = new UpdateIndividualRecordPullJobUseCase(dbConfigRepo, getIndividualRecordPullJobsUseCase);
 export const saveDbConfigUseCase = new SaveDbConfigUseCase(dbConfigRepo);
+export const switchSiteUseCase = new SwitchSiteUseCase(dbConfigRepo);
 export const testConnectionUseCase = new TestConnectionUseCase(dbConfigRepo);
 export const discoverDatabasesUseCase = new DiscoverDatabasesUseCase(dbConfigRepo);
 
 export const getStationsByErrorUseCase = new GetStationsByErrorUseCase(traceAuditRepo);
+export const wizardErrorAnalysisUseCase = new WizardErrorAnalysisUseCase(traceAuditRepo);
 export const getParseJobProgressUseCase = new GetParseJobProgressUseCase(traceAuditRepo);
+export const processPauseUseCase = new ProcessPauseUseCase(traceAuditRepo);
 export const getTraceMappingForGroupUseCase = new GetTraceMappingForGroupUseCase(traceAuditRepo);
 export const updateMappingRowUseCase = new UpdateMappingRowUseCase(traceAuditRepo);
 export const deleteMappingRowUseCase = new DeleteMappingRowUseCase(traceAuditRepo);
@@ -77,6 +96,7 @@ export const getStationReadyStateUseCase = new GetStationReadyStateUseCase(hiera
 export const setStationReadyUseCase = new SetStationReadyUseCase(hierarchyRepo);
 export const getStationsByErrorForDbUseCase = new GetStationsByErrorForDbUseCase(traceAuditRepo);
 export const getMappingAuditStateUseCase = new GetMappingAuditStateUseCase(traceAuditRepo);
+export const getMappedHeadersUseCase = new GetMappedHeadersUseCase(traceAuditRepo);
 export const setMappingAuditReadyUseCase = new SetMappingAuditReadyUseCase(traceAuditRepo);
 export const getIndexHealthAlertsUseCase = new GetIndexHealthAlertsUseCase(indexHealthRepo);
 

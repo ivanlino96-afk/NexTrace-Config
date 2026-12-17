@@ -686,9 +686,13 @@ html, body, #root {
 [data-nexteer] .border-sky-200,
 [data-nexteer] .border-blue-200 { border-color: #e2e8f0 !important; }
 
-/* Sidebar background */
-.sidebar-main { background-color: #0B192C; }
-[data-nexteer] .sidebar-main { background-color: #DC0202; }
+/* Sidebar */
+.sidebar-main {
+  --sidebar-color: #0B192C;
+  background-color: var(--sidebar-color);
+  border-right-color: var(--sidebar-color);
+}
+[data-nexteer] .sidebar-main { --sidebar-color: #DC0202; }
 
 /* Brand icon (logo button) — Dark Red, more muted than action buttons */
 [data-nexteer] .brand-icon               { background-color: #AA0202 !important; }
@@ -712,3 +716,15 @@ html, body, #root {
 
 /* Hierarchy level border */
 [data-nexteer] .level-cell { border-left-color: #DC0202; }
+
+/* ═══════════════════════════════════════════════════════
+   RESPONSIVE SAFETY NET
+═══════════════════════════════════════════════════════ */
+/* Modal overlays: centre when the panel fits, scroll (not clip) when it is taller than the viewport.
+   Kept in the utilities layer so panel max-w/max-h utilities and inline styles still win. */
+@layer utilities {
+  .fixed.inset-0.items-center {
+    align-items: safe center;
+    overflow-y: auto;
+  }
+}

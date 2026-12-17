@@ -11,8 +11,10 @@ from .presentation.api.v1.workflow_router import router as workflow_router
 from .presentation.api.v1.nhc_hierarchy_router import router as nhc_hierarchy_router
 from .presentation.api.v1.area_flow_router import router as area_flow_router
 from .presentation.api.v1.fix_advisor_router import router as fix_advisor_router
+from .presentation.api.v1.access_router import router as access_router
 from .data.database import db_manager
 from .data.repositories.sql_repositories import DbConfigRepositoryImpl
+from .data.site_store import seed_sites_from_env
 from .core.config import CORS_ORIGINS, INDEX_CHECK_INTERVAL_HOURS, MAPPING_SCAN_HOUR, MAPPING_SCAN_INTERVAL_HOURS
 from .core.security import get_current_user
 from .usecases.index_health_usecases import index_health_loop
@@ -51,12 +53,18 @@ app.include_router(workflow_router, prefix="/api/v1/workflow", dependencies=[Dep
 app.include_router(nhc_hierarchy_router, prefix="/api/v1/nhc", dependencies=[Depends(get_current_user)])
 app.include_router(area_flow_router, prefix="/api/v1/area-flow", dependencies=[Depends(get_current_user)])
 app.include_router(fix_advisor_router, prefix="/api/v1/fix-advisor", dependencies=[Depends(get_current_user)])
+# /access/me solo exige token válido (la pantalla "sin rol" la necesita); el resto exige admin por ruta.
+app.include_router(access_router, prefix="/api/v1/access")
 
 @app.on_event("startup")
 def startup_event():
     print("Starting NexTrace Hierarchy Configurator API...")
     # Load previously saved configuration if available, otherwise initialize default simulation
     config_repo = DbConfigRepositoryImpl()
+    try:
+        seed_sites_from_env()
+    except Exception as e:
+        print(f"Error seeding sites from NHC_SITES_JSON: {e}")
     try:
         saved_cfg = config_repo.get_config()
         config_data = {
