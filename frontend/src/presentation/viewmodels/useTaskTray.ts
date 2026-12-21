@@ -6,6 +6,7 @@ export interface TaskSummary {
   id: string;
   kind: string;
   title: string;
+  dbName?: string;
   status: 'queued' | 'running' | 'done' | 'error' | 'cancelled' | PauseStatus;
   pct: number;
   detail?: string;

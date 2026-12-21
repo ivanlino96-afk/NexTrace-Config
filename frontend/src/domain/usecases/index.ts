@@ -1,5 +1,7 @@
 import { IHierarchyRepository, IDbConfigRepository, ITraceAuditRepository, IIndexHealthRepository, IFixAdvisorRepository } from '../repositories';
-import type { WizardAnalysisStatus, ZeroDataCleanupPreview } from '../entities';
+import type { WizardAnalysisStatus, ZeroDataCleanupScope } from '../entities';
+import type { PlcHeaderMarker } from '../plcHeaderEdit';
+import { matchPlcHeaderLayouts } from '../plcHeaderMatch';
 import {
   LineCell,
   AssemblyDef,
@@ -27,7 +29,6 @@ import {
 } from '../entities';
 import type { IndividualRecordPullJobSetup } from '../entities';
 import { MAX_RECORDS_PER_PULL, recordPullAssignmentsByStation, recordPullStationKey, type RecordPullPendingByGroup } from '../recordPull';
-import { buildZeroDataCleanup, type ZeroDataCleanupScope } from '../zeroDataCleanup';
 
 export class GetMetricsUseCase {
   constructor(private repo: IHierarchyRepository) {}
@@ -128,10 +129,14 @@ export class GetServerHealthUseCase {
 }
 
 export class GetProcessMonitorUseCase {
-  constructor(private repo: Pick<IDbConfigRepository, 'getProcessMonitor'>) {}
+  constructor(private repo: Pick<IDbConfigRepository, 'getProcessMonitor' | 'getRecordPullJobDatabases'>) {}
 
   execute(includeHistory: boolean, signal: AbortSignal) {
     return this.repo.getProcessMonitor(includeHistory, signal);
+  }
+
+  getJobDatabases(signal: AbortSignal) {
+    return this.repo.getRecordPullJobDatabases(signal);
   }
 }
 
@@ -352,10 +357,17 @@ export class WizardErrorAnalysisUseCase {
     return this.repo.previewPlcHeaderRepair(stationOp, sampleId, dbName, signal, verifyBuffer);
   }
 
-  async previewZeroDataCleanup(scope: ZeroDataCleanupScope, signal: AbortSignal): Promise<ZeroDataCleanupPreview> {
-    const { filter, sql } = buildZeroDataCleanup(scope);
-    const records = await this.repo.countZeroDataCleanup(scope.stationOp, scope.dbName, filter, signal);
-    return { station_id: scope.stationId, records, sql: records > 0 ? sql : null, recommendation: 'clear_zero_data' };
+  previewZeroDataCleanup(scope: ZeroDataCleanupScope, signal: AbortSignal) {
+    return this.repo.previewZeroDataCleanup(scope, signal);
+  }
+
+  scanPlcHeaderMarkers(stationOp: number, dbName: string, signal: AbortSignal) {
+    return this.repo.scanPlcHeaderMarkers(stationOp, dbName, signal);
+  }
+
+  async findPlcHeaderMatches(stationOp: number, dbName: string, marker: PlcHeaderMarker, signal: AbortSignal) {
+    const scan = await this.repo.scanPlcBufferLayouts(stationOp, dbName, marker, signal);
+    return matchPlcHeaderLayouts(dbName, stationOp, marker, scan);
   }
 
   async runQueuedEmptyTokenRepair(sql: string): Promise<number> {

@@ -86,6 +86,7 @@ export function useDrainManager(
       id: session.runId,
       kind: 'drain',
       title: session.stationName || `OP ${session.stationOp}`,
+      dbName: session.dbName,
       status: statusForDrain(session),
       pct: pctForDrain(session),
       detail: session.pauseRequested ? 'Pausing after the current batch…'
@@ -128,7 +129,7 @@ export function useDrainManager(
     };
     setDrains(d => ({ ...d, [runId]: initial }));
     tray.upsert({
-      id: runId, kind: 'drain', title: name || `OP ${op}`,
+      id: runId, kind: 'drain', title: name || `OP ${op}`, dbName: targetDb,
       status: queue ? 'queued' : 'running', pct: pctForDrain(initial),
       detail: queue ? 'Waiting for a drain to finish' : undefined,
       onStop: () => stop(runId),

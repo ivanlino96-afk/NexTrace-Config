@@ -30,6 +30,7 @@ import FixAdvisorAgent from '../components/FixAdvisorAgent';
 import IndividualRecordPullJobEditModal from '../components/IndividualRecordPullJobEditModal';
 import IndividualRecordPullWizardModal from '../components/IndividualRecordPullWizardModal';
 import ParseJobProgressPanel from '../components/ParseJobProgressPanel';
+import PlcHeaderEditPanel from '../components/PlcHeaderEditPanel';
 import PlcHeaderRepair from '../components/PlcHeaderRepair';
 import StationHeaderSearch from '../components/StationHeaderSearch';
 import QueuedEmptyTokenRepair from '../components/QueuedEmptyTokenRepair';
@@ -47,7 +48,7 @@ import StructureSegmentCard from '../components/StructureSegmentCard';
 import { runningDrainsByOp, type DrainActivityInput } from '../viewmodels/drainActivity';
 import { buildMappedRetryFilter, scopeHeaderVariant } from '../viewmodels/mappingVariant';
 import { planDuplicateRepair, simulateHeaderRepair, suggestDuplicateEdits } from '../viewmodels/duplicateHeaderRepair';
-import { buildScopedHeaderUpdate, buildEmptyHeaderRepairSql, buildHeaderStructureGuard, canAnalyzeMissingHeader, getEmptyHeaderRepairScope, getPlcHeaderTarget } from '../viewmodels/emptyHeaderRepair';
+import { buildScopedHeaderUpdate, buildEmptyHeaderRepairSql, buildHeaderStructureGuard, canAnalyzeMissingHeader, getDetectedPlcMarker, getEmptyHeaderRepairScope, getPlcHeaderTarget } from '../viewmodels/emptyHeaderRepair';
 import type { TaskTray } from '../viewmodels/useTaskTray';
 import { bindRemotePause, createAnalysisPause } from '../viewmodels/processPause';
 import { getMappingAuditStateUseCase, setMappingAuditReadyUseCase } from '../../di';
@@ -715,6 +716,7 @@ function selectErrorVariant(entry: TraceActiveError, variant: ErrorVariantDetail
     detected_variant: variant.variant,
     dup_headers: variant.dup_headers,
     sample_id: variant.sample_id,
+    sample_message: variant.sample_message ?? variant.message ?? entry.sample_message,
     Records: variant.Records,
     headers: variant.headers ?? [],
     data_filter_sql: variant.pattern_sql,
@@ -3958,6 +3960,7 @@ export function StructureTimelineModal({
       id: taskId,
       kind: 'structure-timeline',
       title: `Structure Timeline — OP ${stationOp}`,
+      dbName,
       pct: 0,
     };
     const publish = timelineAttempt === 0 ? taskTray.start : taskTray.upsert;
@@ -4328,6 +4331,7 @@ export function FixErrorWizardModal({
       id: taskId,
       kind: 'classify',
       title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
+      dbName,
       status: state.error ? 'error' : 'running',
       pct: state.pct,
       detail: state.error ?? state.label,
@@ -4375,6 +4379,7 @@ export function FixErrorWizardModal({
         id: taskId,
         kind: 'classify',
         title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
+        dbName,
         status: 'done',
         pct: 100,
         detail: 'Classification complete',
@@ -4637,6 +4642,7 @@ export function FixErrorWizardModal({
       id: taskId,
       kind: 'classify',
       title: activeOp ? `OP ${activeOp}` : 'Fix Wizard',
+      dbName,
       status: 'running',
       pct: basePct,
       detail: 'Starting analysis…',
@@ -5178,13 +5184,19 @@ export function FixErrorWizardModal({
     }));
   }, [errors, summaryLoaded, backgroundAnalysis.results]);
   const selectedErrorGroup = errorGroups.find(group => group.code === selectedError?.Error_Code);
-  const plcRepairTarget = step === 2 || step === 3
-    ? getPlcHeaderTarget(dbName, activeOp, selectedError, selectedErrorGroup?.entry, selectedErrorGroup?.allVariants)
+  const detectedPlcMarker = getDetectedPlcMarker(
+    [...(selectedError?.headers ?? []), ...(analysis?.dataRows.map(row => row.header) ?? [])],
+    selectedError?.sample_message ?? '',
+  );
+  const plcRepairTarget = step !== 1
+    ? getPlcHeaderTarget(
+      dbName, activeOp, selectedError, selectedErrorGroup?.entry, selectedErrorGroup?.allVariants,
+      Boolean(detectedPlcMarker || analysis?.error12Variant === 'empty_headers'),
+    )
     : null;
-  const headerSearch = plcRepairTarget && 'sampleId' in plcRepairTarget;
-  const plcRepairKey = plcRepairTarget
-    ? ('sampleId' in plcRepairTarget ? `plc-header-${plcRepairTarget.sampleId}` : `zero-data-${plcRepairTarget.stationId}`)
-    : '';
+  const headerSearch = !!plcRepairTarget && 'sampleId' in plcRepairTarget;
+  const plcRepairKey = headerSearch ? 'plc-header' : 'zero-data-selected';
+  const OtherFixes = headerSearch ? 'details' : 'div';
 
   const plcPanel = plcRepairTarget && (
     <section key={JSON.stringify(plcRepairTarget)} className="space-y-2 rounded-2xl border border-slate-200 bg-white pt-4 dark:border-neutral-700 dark:bg-neutral-900">
@@ -5193,6 +5205,7 @@ export function FixErrorWizardModal({
       </h3>
       <PlcHeaderRepair
         target={plcRepairTarget}
+        guided={headerSearch}
         applying={sqlExecuting || fixValidLoading}
         onReview={sql => onConfirmSql(sql, () => execSqlWizard(plcRepairKey, sql, () => {
           void fetchErrors(String(plcRepairTarget.stationOp));
@@ -5762,7 +5775,8 @@ export function FixErrorWizardModal({
                                       const parentEntry = group.entry;
                                       const msgLabel = v.message?.trim() || v.variant;
                                       const dotColor = v.message ? 'bg-amber-400' : 'bg-slate-400';
-                                      const hasPlcHeaderError = group.code === 12 && canAnalyzeMissingHeader(v);
+                                      const hasPlcHeaderError = getDetectedPlcMarker(v.headers, v.sample_message ?? v.message ?? '')
+                                        || (group.code === 12 && canAnalyzeMissingHeader(v));
                                       const spanishDesc = (() => {
                                         const m = v.message ?? '';
                                         if (group.code === 12) return ({
@@ -5897,7 +5911,6 @@ export function FixErrorWizardModal({
                         </div>
                       </div>
                     )}
-                    {!headerSearch && plcPanel}
                     {headerSearch && !analysis && <p className="text-sm">Continue to Fix to look up the original header in PLC history.</p>}
                     {(fixValidLoading || fixValidationError) && (
                       <div role="status" className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
@@ -6710,7 +6723,39 @@ export function FixErrorWizardModal({
                     transition={{ duration: 0.18 }}
                     className="space-y-5"
                   >
-                    {headerSearch && plcPanel}
+                    {plcPanel}
+                    <OtherFixes key={headerSearch ? JSON.stringify(plcRepairTarget) : classificationScope} className="space-y-5">
+                    {headerSearch && (
+                      <summary className="cursor-pointer text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        Other repair tools
+                      </summary>
+                    )}
+                    {activeOp !== null && (
+                      <div key={`plc-marker-${classificationScope}`}>
+                        <PlcHeaderEditPanel
+                          stationOp={activeOp} dbName={dbName} detectedMarker={detectedPlcMarker}
+                          applying={sqlExecuting || fixValidLoading}
+                          onReview={sql => onConfirmSql(sql, () => execSqlWizard('edit-plc-header', sql, () => {
+                            void fetchErrors(String(activeOp));
+                          }))}
+                        />
+                      </div>
+                    )}
+                    {activeOp !== null && (
+                      <section key={classificationScope} className="space-y-2 rounded-2xl border border-slate-200 bg-white pt-4 dark:border-neutral-700 dark:bg-neutral-900">
+                        <h3 className="px-4 text-sm font-bold text-slate-800 dark:text-neutral-100">Buffer DATA cleanup · OP {activeOp}</h3>
+                        <p className="px-4 text-xs text-slate-600 dark:text-slate-300">
+                          Find DATA with two unnamed fields and only blank or zero values across all processing states, including 0.
+                        </p>
+                        <PlcHeaderRepair
+                          target={{ dbName, stationOp: activeOp }}
+                          applying={sqlExecuting || fixValidLoading}
+                          onReview={sql => onConfirmSql(sql, () => execSqlWizard('zero-data-buffer', sql, () => {
+                            void fetchErrors(String(activeOp));
+                          }))}
+                        />
+                      </section>
+                    )}
                     {/* ── Universal validation panel ─── */}
                     {analysis && !analysis.loading && (() => {
                       const v = fixValidation;
@@ -8101,6 +8146,7 @@ export function FixErrorWizardModal({
                         </div>
                       );
                     })()}
+                    </OtherFixes>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -8239,7 +8285,7 @@ export function FixErrorWizardModal({
                 disabled={step !== 1 && sqlExecuting}
                 onClick={() => {
                   if (step === 1) onClose();
-                  else if (step === 2) backToErrors();
+                  else if (step === 2 || !selectedError) backToErrors();
                   else setStep(2);
                 }}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 text-[12px] font-semibold text-slate-600 dark:text-neutral-300 hover:bg-slate-50 dark:hover:bg-neutral-800 transition-all cursor-pointer disabled:opacity-50"
@@ -8254,12 +8300,24 @@ export function FixErrorWizardModal({
                   <Search className="w-3.5 h-3.5 text-neutral-300 dark:text-neutral-600" />
                   Lookup
                 </button>
-                {step === 2 && !analysis?.loading && (analysis || !plcRepairTarget || headerSearch) && (
-                  (selectedError?.Error_Code === 12 || (!analysis?.error12Variant && analysis?.resetSql && analysis?.catalogEntry?.category !== 'mapping'))
+                <AnimatePresence>
+                  {step === 1 && summaryLoaded && activeOp !== null && (
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -15 }}
+                      disabled={sqlExecuting || !!pipelineState}
+                      onClick={() => setStep(3)}
+                      className="rounded-xl bg-[#0B192C] px-5 py-2.5 text-[12px] font-bold text-white transition-all active:scale-95 disabled:opacity-50"
+                    >
+                      Fix buffer DATA
+                    </motion.button>
+                  )}
+                </AnimatePresence>
+                {step === 2 && !analysis?.loading && (
+                  (detectedPlcMarker || selectedError?.Error_Code === 12 || (!analysis?.error12Variant && analysis?.resetSql && analysis?.catalogEntry?.category !== 'mapping'))
                     ? (
                       <button
                         onClick={() => setStep(3)}
-                        disabled={!headerSearch && selectedError?.Error_Code === 12 && !analysis?.error12Variant && !analysis?.emptyMeasurementSql}
                         className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#0B192C] hover:bg-sky-600 text-white text-[12px] font-bold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-md"
                       >
                         Continue to Fix →
@@ -8276,13 +8334,15 @@ export function FixErrorWizardModal({
                 )}
                 {step === 3 && (
                   <>
-                    <button
-                      onClick={backToErrors}
-                      disabled={sqlExecuting}
-                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 text-[12px] font-semibold text-slate-600 dark:text-neutral-300 hover:bg-slate-50 dark:hover:bg-neutral-800 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
-                    >
-                      ← Back to errors
-                    </button>
+                    {selectedError && (
+                      <button
+                        onClick={backToErrors}
+                        disabled={sqlExecuting}
+                        className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 text-[12px] font-semibold text-slate-600 dark:text-neutral-300 hover:bg-slate-50 dark:hover:bg-neutral-800 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                      >
+                        ← Back to errors
+                      </button>
+                    )}
                     <button
                       onClick={finishFix}
                       disabled={sqlExecuting}

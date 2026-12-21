@@ -27,29 +27,26 @@ function processLabel(series: ProcessRateSeries) {
 }
 
 export default function ProcessThroughputChart({ series, now }: ProcessThroughputChartProps) {
-  const [selectedId, setSelectedId] = useState('');
   const [hit, setHit] = useState<ThroughputHit | null>(null);
   const start = now - PROCESS_HISTORY_MS;
   const visible = useMemo<ProcessRateSeries[]>(() => series.filter(item =>
     item.samples.some(sample => sample.at >= start && sample.at <= now && sample.rate !== null)
   ), [series, start, now]);
-  const selected = visible.find(item => item.id === selectedId);
-  const displayed = useMemo(() => selected ? [selected] : visible, [selected, visible]);
-  const peak = displayed.reduce((max, item) => item.samples.reduce((current, sample) =>
+  const peak = visible.reduce((max, item) => item.samples.reduce((current, sample) =>
     sample.at >= start && sample.at <= now ? Math.max(current, sample.rate ?? 0) : current, max
   ), 0);
   const step = 10 ** Math.floor(Math.log10(Math.max(peak, 1) / 4));
   const top = Math.max(4, Math.ceil(peak / (4 * step)) * 4 * step);
-  const lines = useMemo(() => displayed.map(item =>
-    buildThroughputLine(item, start, now, top, visible.indexOf(item) % colors.length)
-  ), [displayed, start, now, top, visible]);
+  const lines = useMemo(() => visible.map((item, index) =>
+    buildThroughputLine(item, start, now, top, index % colors.length)
+  ), [visible, start, now, top]);
   const hitLine = lines.find(line => line.series.id === hit?.id);
   const hitPoint = hitLine?.points.find(point => point.sample.at === hit?.at);
   const stationIds = [...new Set(hitLine?.series.stations?.map(station => station.station_id))];
   const stationOps = [...new Set(hitLine?.series.stations?.flatMap(station => station.station_op === null ? [] : [station.station_op]))];
   const pointX = hitPoint ? hitPoint.x * 100 / CHART_WIDTH : 0;
   const pointY = hitPoint ? hitPoint.y * 100 / CHART_HEIGHT : 0;
-  const focused = selected ?? (visible.length === 1 ? visible[0] : undefined);
+  const focused = visible.length === 1 ? visible[0] : undefined;
   const latest = focused?.samples.filter(sample => sample.at >= start && sample.at <= now && sample.rate !== null).at(-1);
   const tickPositions = [0, 0.25, 0.5, 0.75, 1];
 
@@ -60,26 +57,12 @@ export default function ProcessThroughputChart({ series, now }: ProcessThroughpu
   };
 
   return (
-    <section aria-labelledby="process-throughput-title" className="min-w-0 rounded-2xl border border-slate-200 p-4 dark:border-slate-700 sm:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 id="process-throughput-title" className="text-base font-bold text-slate-900 dark:text-white">Transfer throughput</h3>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Last 60 minutes · local time</p>
-        </div>
-        {visible.length > 1 && (
-          <select
-            aria-label="Chart process"
-            value={selected?.id ?? ''}
-            onChange={event => { setSelectedId(event.target.value); setHit(null); }}
-            className="max-w-full truncate rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:max-w-60"
-          >
-            <option value="">All measured processes</option>
-            {visible.map(item => <option key={item.id} value={item.id}>{processLabel(item)}</option>)}
-          </select>
-        )}
-      </div>
+    <section aria-labelledby="process-throughput-title" className="min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 dark:border-slate-700 dark:bg-slate-900 sm:px-4">
+      <header className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h3 id="process-throughput-title" className="text-sm font-bold text-slate-900 dark:text-white">Transfer throughput</h3>
+        <p className="text-xs text-slate-500 dark:text-slate-400">Records/min · Last 60 minutes · local time</p>
+      </header>
 
-      <p className="mb-1 mt-4 text-xs font-medium text-slate-600 dark:text-slate-300">Records/min</p>
       <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2">
         <div aria-hidden="true" className="flex flex-col justify-between text-right text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
           {tickPositions.map(fraction => <span key={fraction}>{axisFormat.format(top * (1 - fraction))}</span>)}
@@ -88,14 +71,22 @@ export default function ProcessThroughputChart({ series, now }: ProcessThroughpu
           <div className="relative">
             <svg
             role="img"
-            aria-label={`${displayed.length} process throughput series in records per minute over the past hour`}
+            aria-label={`${visible.length} process throughput series in records per minute over the past hour`}
+            aria-description="Use left and right arrows to inspect readings, or up and down to switch series."
             aria-describedby={hitPoint ? 'process-throughput-detail' : undefined}
             tabIndex={lines.length ? 0 : undefined}
             onKeyDown={event => {
-              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+              const seriesDirection = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+              if (!seriesDirection && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
               const line = hitLine ?? lines[0];
               if (!line) return;
               event.preventDefault();
+              if (seriesDirection) {
+                const nextLine = lines[(lines.indexOf(line) + seriesDirection + lines.length) % lines.length];
+                const point = nextLine.points.at(-1);
+                if (point) setHit({ id: nextLine.series.id, at: point.sample.at });
+                return;
+              }
               const index = hitPoint ? line.points.indexOf(hitPoint) + (event.key === 'ArrowLeft' ? -1 : 1) : line.points.length - 1;
               const point = line.points[Math.max(0, Math.min(index, line.points.length - 1))];
               if (point) setHit({ id: line.series.id, at: point.sample.at });
@@ -106,7 +97,7 @@ export default function ProcessThroughputChart({ series, now }: ProcessThroughpu
             onPointerLeave={event => { if (event.pointerType !== 'touch') setHit(null); }}
             viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
             preserveAspectRatio="none"
-            className="block h-56 w-full overflow-visible text-slate-200 focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-sky-500 dark:text-slate-700 sm:h-72 lg:h-[min(44vh,27rem)]"
+            className="block h-[clamp(9rem,57dvh,46rem)] w-full overflow-visible text-slate-200 focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-sky-500 dark:text-slate-700"
           >
             <g pointerEvents="none" stroke="currentColor">
               {tickPositions.map(fraction => (
@@ -173,7 +164,7 @@ export default function ProcessThroughputChart({ series, now }: ProcessThroughpu
               </div>
             </>
           )}
-          {displayed.length === 0 && (
+          {visible.length === 0 && (
             <p className="pointer-events-none absolute inset-0 grid place-items-center text-center text-xs text-slate-500 dark:text-slate-400">No measured transfer activity in this hour.</p>
           )}
           </div>
@@ -186,11 +177,11 @@ export default function ProcessThroughputChart({ series, now }: ProcessThroughpu
         </div>
       </div>
       {latest?.rate != null && (
-        <p className="mt-3 text-xs font-medium text-slate-700 dark:text-slate-200">
+        <p className="mt-1.5 text-xs font-medium text-slate-700 dark:text-slate-200">
           {focused && processLabel(focused)} · {timeFormat.format(latest.at)} · {rateFormat.format(latest.rate)} records/min
         </p>
       )}
-      <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">Record Pull counts completed loads per minute. Drains use the rate from recent batches.</p>
+      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">Record Pull counts completed loads per minute. Drains use the rate from recent batches.</p>
     </section>
   );
 }

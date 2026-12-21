@@ -1,6 +1,8 @@
 import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupUpdate, RecordPullGroupJobHistory, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, StationLiveStats, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, ErrorVariantProgressEvent, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceBufferFullRecord, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, AppRole, MyAccess, RoleAssignment, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, IndexHealthSnapshot, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse, MappedHeadersResponse, StructureTimelineResponse, StructureTimelineProgress, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus, DrainProgressEvent, ActiveDrain, DrainDateRange } from '../../domain/entities';
 import { acquireAccessToken } from '../../config/msalInstance';
 import type { IndividualRecordPullJobCreated, IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, IndividualRecordPullSourceUpdateResult, QueuedEmptyTokenRepairPreview, ServerHealthSnapshot, ProcessMonitorSnapshot, ParseJobProgress, WizardAnalysisStatus, WizardErrorSummary } from '../../domain/entities';
+import type { ZeroDataCleanupPreview, ZeroDataCleanupScope } from '../../domain/entities';
+import type { PlcBufferLayouts, PlcHeaderMarker } from '../../domain/plcHeaderEdit';
 
 const API_BASE_URL = '/api/v1';
 const DRAIN_POLL_MS = 3000;
@@ -1302,6 +1304,35 @@ export class ApiService {
     return this.request<import('../../domain/entities').StationHeaderSample[]>(
       `/trace-audit/plc-header-samples/${stationOp}?${query}`, { signal, timeoutMs: 110_000, cache: 'no-store' },
     );
+  }
+
+  static async previewZeroDataCleanup(scope: ZeroDataCleanupScope, signal: AbortSignal): Promise<ZeroDataCleanupPreview | null> {
+    const query = new URLSearchParams({ db_name: scope.dbName });
+    if (scope.selection) {
+      query.set('station_id', scope.selection.stationId);
+      query.set('oldest_id', String(scope.selection.oldestId));
+      query.set('latest_id', String(scope.selection.latestId));
+    }
+    try {
+      return await this.request<ZeroDataCleanupPreview>(
+        `/trace-audit/zero-data-cleanup/${scope.stationOp}?${query}`, { signal, timeoutMs: 110_000, cache: 'no-store' },
+      );
+    } catch (error) {
+      if (error instanceof HttpFailure && error.status === 404 && error.message === 'Not Found') return null;
+      throw error;
+    }
+  }
+
+  static async scanPlcBufferLayouts(stationOp: number, dbName: string, marker: PlcHeaderMarker, signal: AbortSignal): Promise<PlcBufferLayouts | null> {
+    const query = new URLSearchParams({ db_name: dbName, station_id: marker.stationId, marker: marker.token });
+    try {
+      return await this.request<PlcBufferLayouts>(
+        `/trace-audit/plc-buffer-layouts/${stationOp}?${query}`, { signal, timeoutMs: 115_000, cache: 'no-store' },
+      );
+    } catch (error) {
+      if (error instanceof HttpFailure && error.status === 404 && error.message === 'Not Found') return null;
+      throw error;
+    }
   }
 
   static previewPlcHeaderRepair(stationOp: number, sampleId: number, dbName: string, signal: AbortSignal, verifyBuffer = false) {

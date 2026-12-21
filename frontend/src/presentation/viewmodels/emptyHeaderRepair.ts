@@ -1,4 +1,5 @@
 import type { ErrorVariantDetail, TraceActiveError, TraceDataRow, WizardErrorSummary } from '../../domain/entities';
+import { findPlcHeaderMarker } from '../../domain/plcHeaderEdit';
 import type { PlcHeaderRepairTarget } from './usePlcHeaderRepair';
 
 const plcHeaderMarker = /\bBlank\s+NAME\s+found\s+in\s+PLC\s+element\s*\(\s*\d{1,3}\s*\)/i;
@@ -25,11 +26,21 @@ export function canAnalyzeMissingHeader(variant: Pick<ErrorVariantDetail, 'varia
     || plcHeaderMarker.test(variant.sample_message ?? variant.message ?? '');
 }
 
+export function getDetectedPlcMarker(headers: string[] = [], message = ''): string | undefined {
+  return headers.map(findPlcHeaderMarker).find(Boolean) ?? findPlcHeaderMarker(message);
+}
+
 export function getPlcHeaderTarget(
   dbName: string, stationOp: number | null, error: TraceActiveError | null,
   summary?: WizardErrorSummary, variants: ErrorVariantDetail[] = [],
+  sampleHasMissingHeader = false,
 ): PlcHeaderRepairTarget | null {
-  if (stationOp === null || error?.Error_Code !== 12) return null;
+  if (stationOp === null || !error) return null;
+
+  const sampleId = error.sample_id ?? error.Oldest_ID;
+  if (error.Error_Code !== 12) {
+    return sampleId > 0 && sampleHasMissingHeader ? { dbName, stationOp, sampleId } : null;
+  }
 
   const variant = variants.find(item => item.sample_id === error.sample_id)
     ?? variants.find(item => error.data_filter_sql && item.pattern_sql === error.data_filter_sql);
@@ -43,12 +54,13 @@ export function getPlcHeaderTarget(
     const stations = zeroDataCleanupStations(summary.messages, variants);
     const stationId = variant?.station_id ?? (stations.length === 1 ? stations[0] : undefined);
     if (stationId && summary.Oldest_ID > 0 && summary.Latest_ID >= summary.Oldest_ID) {
-      return { dbName, stationOp, stationId, oldestId: summary.Oldest_ID, latestId: summary.Latest_ID };
+      return { dbName, stationOp, selection: { stationId, oldestId: summary.Oldest_ID, latestId: summary.Latest_ID } };
     }
   }
 
-  return error.sample_id && (zeroDataCandidate || (variant && canAnalyzeMissingHeader(variant)))
-    ? { dbName, stationOp, sampleId: error.sample_id }
+  const canSearch = sampleHasMissingHeader || zeroDataCandidate || (variant && canAnalyzeMissingHeader(variant));
+  return sampleId > 0 && canSearch
+    ? { dbName, stationOp, sampleId }
     : null;
 }
 

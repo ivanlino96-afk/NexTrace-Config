@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { getProcessMonitorUseCase } from '../../di';
 import type { ProcessMonitorSnapshot } from '../../domain/entities';
+import { processDatabaseFamilies, processJobFamilies, type ProcessDatabase } from '../../domain/processMonitor';
 import type { DrainRate } from './drainActivity';
 import type { DrainSession } from './useDrainManager';
+import type { TaskSummary } from './useTaskTray';
 
 export interface ProcessRateSample {
   at: number;
@@ -27,13 +29,124 @@ interface AgentReading {
   history: ProcessMonitorSnapshot['record_pull'] | undefined;
 }
 
+type MonitorJob = NonNullable<ProcessMonitorSnapshot['active_jobs']>[number];
+type ProcessEntry = { task: TaskSummary; job?: never } | { job: MonitorJob; task?: never };
+type DatabaseReading = { siteKey: string; jobs: ReadonlyMap<string, readonly string[]> };
+
 const ACTIVITY_POLL_MS = 5_000;
 const HISTORY_POLL_MS = 60_000;
 const DRAIN_SAMPLE_MS = 5_000;
+const EMPTY_JOB_DATABASES: ReadonlyMap<string, readonly string[]> = new Map();
 export const PROCESS_HISTORY_MS = 60 * 60_000;
+export const PROCESS_CARD_GAP = 8;
+
+interface ProcessPage {
+  start: number;
+  end: number;
+}
+
+export const PROCESS_TASK_STATUS = {
+  queued: 'Queued', running: 'Running', done: 'Completed', error: 'Error', cancelled: 'Stopped',
+  pausing: 'Pausing…', paused: 'Paused', resuming: 'Resuming…',
+};
+
+export function getProcessStatus(task: TaskSummary, drain?: DrainSession): string {
+  if (drain?.stopping) return 'Stopping';
+  if (task.status === 'pausing' || task.status === 'paused' || task.status === 'resuming') return PROCESS_TASK_STATUS[task.status];
+  if (drain?.retryAttempt) return 'Reconnecting';
+  if (drain?.phase === 'error') return 'Failed';
+  if (drain?.phase === 'stalled') return 'Stalled';
+  if (drain?.phase === 'interrupted') return 'Interrupted';
+  return PROCESS_TASK_STATUS[task.status];
+}
+
+export function formatProcessDuration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (hours) return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  if (minutes) return `${minutes}m ${String(seconds % 60).padStart(2, '0')}s`;
+  return `${seconds}s`;
+}
+
+export function getDrainMonitorTiming(drain: DrainSession | undefined, now: number) {
+  const start = drain?.startedAt ?? (drain ? Number(drain.runId.slice(drain.runId.indexOf('_') + 1)) : NaN);
+  const elapsed = Number.isFinite(start) && start > 0 ? Math.max(0, now - start) : null;
+  const showingRate = drain?.phase === 'running' && !drain.retryAttempt && !drain.stopping;
+  const rate = showingRate ? drain.recentRate?.recordsPerMinute ?? null : null;
+  const eta = drain && rate !== null && rate > 0 ? drain.remaining / rate * 60000 : null;
+  return { elapsed, showingRate, rate, eta };
+}
+
+export function useProcessCardPages(order: string) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [pages, setPages] = useState<ProcessPage[]>([{ start: 0, end: 1 }]);
+
+  useLayoutEffect(() => {
+    const viewport: HTMLDivElement | null = viewportRef.current;
+    const list: HTMLUListElement | null = listRef.current;
+    if (!viewport || !list) return;
+    const items = Array.from(list.children, item => item.firstElementChild ?? item);
+    const measure = () => {
+      const height = viewport.clientHeight;
+      const next: ProcessPage[] = [];
+      let start = 0;
+      let used = 0;
+      items.forEach((item, index) => {
+        const cardHeight = item.getBoundingClientRect().height;
+        if (index > start && used + PROCESS_CARD_GAP + cardHeight > height) {
+          next.push({ start, end: index });
+          start = index;
+          used = 0;
+        }
+        used += (index > start ? PROCESS_CARD_GAP : 0) + cardHeight;
+      });
+      next.push({ start, end: items.length });
+      setPages(current => current.length === next.length
+        && current.every((entry, index) => entry.start === next[index].start && entry.end === next[index].end) ? current : next);
+    };
+    const observer = new ResizeObserver(measure);
+    measure();
+    observer.observe(viewport);
+    items.forEach(item => observer.observe(item));
+    return () => observer.disconnect();
+  }, [order]);
+
+  return { viewportRef, listRef, pages };
+}
+
+export function isLiveProcessTask(task: TaskSummary) {
+  return task.status !== 'done' && task.status !== 'error' && task.status !== 'cancelled';
+}
+
+export function isParseResultsJob(job: { name: string }) {
+  return /(?:^|[\s_-])parse[\s_-]+results$/i.test(job.name.trim());
+}
+
+export function getProcessEntries(
+  tasks: TaskSummary[], drains: ReadonlyMap<string, DrainSession>, jobs: MonitorJob[],
+  databasesByJob: ReadonlyMap<string, readonly string[]>,
+): Array<ProcessEntry & { databases: ProcessDatabase[] }> {
+  const active = tasks.filter(isLiveProcessTask);
+  const recent = tasks.filter(task => !isLiveProcessTask(task));
+  const taskEntry = (task: TaskSummary) => ({
+    task,
+    databases: processDatabaseFamilies([drains.get(task.id)?.dbName ?? task.dbName ?? '']),
+  });
+  const jobEntry = (job: MonitorJob) => ({ job, databases: processJobFamilies(job.name, databasesByJob) });
+  return [
+    ...active.filter(task => task.kind === 'drain').map(taskEntry),
+    ...jobs.filter(isParseResultsJob).map(jobEntry),
+    ...active.filter(task => task.kind !== 'drain').map(taskEntry),
+    ...jobs.filter(job => !isParseResultsJob(job)).map(jobEntry),
+    ...recent.map(taskEntry),
+  ];
+}
 
 export function useProcessMonitor(siteKey: string, open: boolean, drains: DrainSession[]) {
   const [reading, setReading] = useState<AgentReading | null>(null);
+  const [databaseReading, setDatabaseReading] = useState<DatabaseReading | null>(null);
   const [drainSeries, setDrainSeries] = useState<ProcessRateSeries[]>([]);
   const observedRates = useRef(new Map<string, DrainRate>());
 
@@ -44,6 +157,21 @@ export function useProcessMonitor(siteKey: string, open: boolean, drains: DrainS
     let timer: number | undefined;
     let pending = false;
     let nextHistoryAt = 0;
+    let nextRoutingAt = 0;
+    let routingPending = false;
+    const readJobDatabases = async () => {
+      if (routingPending || Date.now() < nextRoutingAt) return;
+      routingPending = true;
+      nextRoutingAt = Date.now() + HISTORY_POLL_MS;
+      try {
+        const jobs = await getProcessMonitorUseCase.getJobDatabases(controller.signal);
+        if (!controller.signal.aborted) setDatabaseReading({ siteKey, jobs });
+      } catch {
+        // Agent activity remains usable while its Record Pull routing is unavailable.
+      } finally {
+        routingPending = false;
+      }
+    };
     const read = async () => {
       window.clearTimeout(timer);
       if (controller.signal.aborted || pending || document.hidden) return;
@@ -59,6 +187,7 @@ export function useProcessMonitor(siteKey: string, open: boolean, drains: DrainS
             snapshot,
             history: includeHistory ? snapshot.record_pull : previous?.siteKey === siteKey ? previous.history : undefined,
           }));
+          if (snapshot.mode === 'sqlserver' && snapshot.active_jobs?.length) void readJobDatabases();
         }
       } catch {
         if (!controller.signal.aborted) {
@@ -81,6 +210,7 @@ export function useProcessMonitor(siteKey: string, open: boolean, drains: DrainS
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', read);
       setReading(null);
+      setDatabaseReading(null);
     };
   }, [siteKey, open]);
 
@@ -153,6 +283,7 @@ export function useProcessMonitor(siteKey: string, open: boolean, drains: DrainS
 
   return {
     jobs: current?.snapshot?.active_jobs ?? [],
+    jobDatabases: open && databaseReading?.siteKey === siteKey ? databaseReading.jobs : EMPTY_JOB_DATABASES,
     recordPullJobsOnly: current?.snapshot?.record_pull_jobs_only === true,
     mode: current?.snapshot?.mode,
     agentStatus: current === null ? 'loading' : current.snapshot?.active_jobs ? 'ready' : 'unavailable',

@@ -1,7 +1,8 @@
 import { LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, TraceBufferByStation, GroupComponents, TraceMappingRow, IndexHealthSnapshot, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus } from '../entities';
 import type { ServerHealthSnapshot, ProcessMonitorSnapshot, ParseJobProgress, MappedHeadersResponse, RecordPullGroup, RecordPullStation, RecordPullDestination, RecordPullGroupJobStatus, PendingCountByStation, RecordPullSource } from '../entities';
 import type { IndividualRecordPullJobCreated, IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, IndividualRecordPullSourceUpdateResult, QueuedEmptyTokenRepairPreview, WizardAnalysisStatus, WizardErrorSummary } from '../entities';
-import type { PlcHeaderPreview, StationHeaderSample } from '../entities';
+import type { PlcHeaderPreview, StationHeaderSample, ZeroDataCleanupPreview, ZeroDataCleanupScope } from '../entities';
+import type { PlcBufferLayouts, PlcHeaderMarker } from '../plcHeaderEdit';
 
 export interface RecordPullRouting {
   groups: RecordPullGroup[];
@@ -39,6 +40,7 @@ export interface IDbConfigRepository {
   getConfig(): Promise<DbConfig>;
   getServerHealth(signal: AbortSignal): Promise<ServerHealthSnapshot>;
   getProcessMonitor(includeHistory: boolean, signal: AbortSignal): Promise<ProcessMonitorSnapshot>;
+  getRecordPullJobDatabases(signal: AbortSignal): Promise<ReadonlyMap<string, readonly string[]>>;
   getRecordPullRouting(signal?: AbortSignal): Promise<RecordPullRouting>;
   getRecordPullSetup(signal?: AbortSignal): Promise<RecordPullSetup>;
   getRecordPullJobStatus(signal?: AbortSignal): Promise<RecordPullSetup['jobStatus']>;
@@ -57,7 +59,9 @@ export interface ITraceAuditRepository {
   previewQueuedEmptyTokenRepair(stationOp: number, dbName: string, signal: AbortSignal): Promise<QueuedEmptyTokenRepairPreview>;
   stationHeaderSamples(stationOp: number, stationId: string, dbName: string, signal: AbortSignal): Promise<StationHeaderSample[]>;
   previewPlcHeaderRepair(stationOp: number, sampleId: number, dbName: string, signal: AbortSignal, verifyBuffer?: boolean): Promise<PlcHeaderPreview>;
-  countZeroDataCleanup(stationOp: number, dbName: string, filter: string, signal: AbortSignal): Promise<number>;
+  previewZeroDataCleanup(scope: ZeroDataCleanupScope, signal: AbortSignal): Promise<ZeroDataCleanupPreview>;
+  scanPlcHeaderMarkers(stationOp: number, dbName: string, signal: AbortSignal): Promise<PlcHeaderMarker[]>;
+  scanPlcBufferLayouts(stationOp: number, dbName: string, marker: PlcHeaderMarker, signal: AbortSignal): Promise<PlcBufferLayouts>;
   runQueuedEmptyTokenRepair(sql: string): Promise<{ success: boolean; rows_affected: number }>;
   getWizardErrorSummary(stationOp: number, dbName: string, signal: AbortSignal): Promise<WizardErrorSummary[]>;
   watchWizardAnalysis(

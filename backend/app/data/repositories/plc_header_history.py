@@ -7,8 +7,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ...domain.plc_header_repair import (
-    BufferHeaderCheck, MissingPlcHeader, PlcHeaderPreview, PlcHeaderRepairPreview, PlcValueGroup, StationHeaderSample, ZeroDataCleanupPreview,
-    assess_plc_header, find_missing_plc_header, is_two_unnamed_zeros, two_unnamed_values,
+    BufferHeaderCheck, MissingPlcHeader, PlcBufferLayout, PlcBufferLayouts, PlcHeaderPreview, PlcHeaderRepairPreview, PlcValueGroup, StationHeaderSample, ZeroDataCleanupPreview,
+    ZeroDataCleanupSelection, assess_plc_header, find_missing_plc_header, is_two_unnamed_zeros, two_unnamed_values,
 )
 
 _HISTORY_DAYS = 7
@@ -22,6 +22,40 @@ _SOURCE_PAIR = re.compile(r'\bNAME(\d{3})\s+IS\s+NULL\s+AND\s+DATA\1\s+IS\s+NULL
 
 _PAIRS = """N'["' + REPLACE(STRING_ESCAPE(CONVERT(nvarchar(max), b.DATA), 'json'), N',', N'","') + N'"]'"""
 
+_TOKEN_WHITESPACE = ', '.join(
+    f'NCHAR({code})' for code in (
+        *range(9, 14), *range(28, 33), 133, 160, 5760, *range(8192, 8203), 8232, 8233, 8239, 8287, 12288,
+    )
+)
+
+# Check the original digits so a nonzero reading cannot round or underflow to zero.
+_ZERO_DATA_FILTER = f"""
+  AND b.DATA LIKE '%,%,%,%' AND b.DATA NOT LIKE '%,%,%,%,%'
+  AND EXISTS (
+    SELECT 1
+    FROM OPENJSON({_PAIRS}) token
+    CROSS APPLY (VALUES (
+        TRIM(CONCAT({_TOKEN_WHITESPACE}) FROM token.[value]) COLLATE Latin1_General_100_BIN2
+    )) clean(token_text)
+    CROSS APPLY (VALUES (PATINDEX(N'%[eE]%', clean.token_text))) exp(position)
+    CROSS APPLY (VALUES (
+        LEFT(clean.token_text, COALESCE(NULLIF(exp.position, 0) - 1, LEN(clean.token_text))),
+        SUBSTRING(clean.token_text, exp.position + 1, 2147483647)
+    )) parts(mantissa, exponent)
+    CROSS APPLY (VALUES (
+        CASE WHEN LEFT(parts.mantissa, 1) IN (N'+', N'-') THEN STUFF(parts.mantissa, 1, 1, N'') ELSE parts.mantissa END,
+        CASE WHEN LEFT(parts.exponent, 1) IN (N'+', N'-') THEN STUFF(parts.exponent, 1, 1, N'') ELSE parts.exponent END
+    )) unsigned(mantissa, exponent)
+    HAVING COUNT(*) = 4 AND SUM(CASE
+        WHEN DATALENGTH(clean.token_text) = 0 THEN 1
+        WHEN token.[key] IN ('1', '3')
+         AND CHARINDEX(N'0', unsigned.mantissa) > 0
+         AND unsigned.mantissa NOT LIKE N'%[^0.]%'
+         AND DATALENGTH(unsigned.mantissa) - DATALENGTH(REPLACE(unsigned.mantissa, N'.', N'')) <= 2
+         AND (exp.position = 0 OR (DATALENGTH(unsigned.exponent) > 0 AND unsigned.exponent NOT LIKE N'%[^0-9]%'))
+         THEN 1 ELSE 0 END) = 4
+)"""
+
 
 def _identifier(value: str) -> str:
     return '[' + value.replace(']', ']]') + ']'
@@ -29,6 +63,75 @@ def _identifier(value: str) -> str:
 
 def _literal(value: str) -> str:
     return "N'" + value.replace("'", "''") + "'"
+
+
+def scan_plc_buffer_layouts(
+    conn: Connection, db_name: str, station_op: int, station_id: str, marker: str,
+) -> PlcBufferLayouts:
+    database = _identifier(db_name)
+    params = {"op": station_op, "station": station_id, "message": f"UNKNOWN COLUMN(s) {marker.strip()}."}
+    rows = conn.execute(text(f"""
+SELECT shape.headers, ISNULL(CONVERT(nvarchar(256), b.Model), N'') AS model,
+       ISNULL(CONVERT(nvarchar(256), b.DataFunction), N'') AS data_function,
+       COUNT_BIG(*) AS records, CONVERT(varchar(20), MAX(b.ID)) AS latest_id,
+       COUNT_BIG(CASE WHEN b.PROCESSING_ERROR = 0 THEN 1 END) AS pending,
+       COUNT_BIG(CASE WHEN b.PROCESSING_ERROR = 12
+                       AND TRIM(CONVERT(nvarchar(max), b.ERROR_MESSAGE)) COLLATE Latin1_General_100_CI_AS = :message
+                      THEN 1 END) AS requeue
+FROM {database}.[dbo].[TA_BUFFER_TABLE] b WITH (NOLOCK)
+CROSS APPLY (
+    SELECT COUNT(*) AS tokens,
+           STRING_AGG(CASE WHEN CONVERT(int, token.[key]) % 2 = 0
+                          THEN token.[value] COLLATE Latin1_General_100_BIN2 END, N',')
+               WITHIN GROUP (ORDER BY CONVERT(int, token.[key])) AS headers
+    FROM OPENJSON({_PAIRS}) token
+) shape
+WHERE b.StationOP = :op AND b.StationID = CONVERT(varchar(100), :station)
+  AND shape.tokens > 0 AND shape.tokens % 2 = 0 AND b.DATA IS NOT NULL
+GROUP BY shape.headers, DATALENGTH(shape.headers),
+         ISNULL(CONVERT(nvarchar(256), b.Model), N''), ISNULL(CONVERT(nvarchar(256), b.DataFunction), N'')
+OPTION (MAXDOP 2, RECOMPILE)
+"""), params).mappings().all()
+    mapped = conn.execute(text(f"""
+SELECT DISTINCT m.NAME_IN_HEADER
+FROM {database}.[dbo].[TA_LINE_OPERATION] o WITH (NOLOCK)
+JOIN {database}.[dbo].[TA_LINE_OPERATION_MAP] m WITH (NOLOCK) ON m.id_GROUP = o.id_GROUP
+WHERE o.StationOP = :op AND o.StationID = CONVERT(varchar(100), :station) AND m.NAME_IN_HEADER IS NOT NULL
+"""), params).scalars().all()
+    return PlcBufferLayouts([PlcBufferLayout(**row) for row in rows], list(mapped))
+
+
+def preview_zero_data_cleanup(
+    conn: Connection, db_name: str, station_op: int, selection: ZeroDataCleanupSelection | None,
+) -> ZeroDataCleanupPreview:
+    table = f"{_identifier(db_name)}.[dbo].[TA_BUFFER_TABLE]"
+    station_id = selection.station_id if selection else None
+    scope = ""
+    params: dict[str, str | int] = {"op": station_op}
+    if selection:
+        scope = "AND b.PROCESSING_ERROR = 12 AND b.StationID = :station AND b.ID >= :oldest AND b.ID <= :latest"
+        params.update(station=selection.station_id, oldest=selection.oldest_id, latest=selection.latest_id)
+    records, latest_id = conn.execute(text(f"""
+SELECT COUNT_BIG(*), MAX(b.ID)
+FROM {table} b WITH (NOLOCK)
+WHERE b.StationOP = :op {scope}
+{_ZERO_DATA_FILTER}
+OPTION (MAXDOP 2)
+"""), params).one()
+    if not records:
+        return ZeroDataCleanupPreview(station_id, 0, None)
+
+    if selection:
+        scope = f"AND b.PROCESSING_ERROR = 12 AND b.StationID = {_literal(selection.station_id)} AND b.ID >= {selection.oldest_id}"
+    sql = f"""UPDATE b WITH (ROWLOCK)
+SET DATA = '',
+    PROCESSING_ERROR = CASE WHEN b.PROCESSING_ERROR = 12 THEN 0 ELSE b.PROCESSING_ERROR END,
+    ERROR_MESSAGE = CASE WHEN b.PROCESSING_ERROR = 12 THEN NULL ELSE b.ERROR_MESSAGE END
+FROM {table} b
+WHERE b.StationOP = {station_op} AND b.ID <= {latest_id} {scope}
+{_ZERO_DATA_FILTER}
+OPTION (MAXDOP 2);"""
+    return ZeroDataCleanupPreview(station_id, records, sql)
 
 
 def _value(value) -> str:

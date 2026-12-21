@@ -1,7 +1,10 @@
 import { IHierarchyRepository, IDbConfigRepository, ITraceAuditRepository, IIndexHealthRepository, IFixAdvisorRepository } from '../../domain/repositories';
 import type { RecordPullRouting, RecordPullSetup } from '../../domain/repositories';
 import { ApiService } from '../datasources/api';
-import type { IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, WizardAnalysisStatus } from '../../domain/entities';
+import type { IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, LookupFilter, WizardAnalysisStatus, ZeroDataCleanupScope } from '../../domain/entities';
+import { recordPullDatabasesByJob } from '../../domain/processMonitor';
+import { buildZeroDataCleanupPreview, isBlankOrZeroData } from '../../domain/zeroDataCleanup';
+import { plcHeaderMarkersInData, plcHeaderMarkerText, type PlcBufferLayout, type PlcBufferLayouts, type PlcHeaderMarker } from '../../domain/plcHeaderEdit';
 import {
   LineCell,
   AssemblyDef,
@@ -112,6 +115,15 @@ export class DbConfigRepositoryImpl implements IDbConfigRepository {
     return ApiService.getProcessMonitor(includeHistory, signal);
   }
 
+  async getRecordPullJobDatabases(signal: AbortSignal) {
+    const [groups, destinations, statuses] = await Promise.all([
+      ApiService.getRecordPullGroups(signal),
+      ApiService.getRecordPullDestinations(signal),
+      this.getRecordPullJobStatus(signal),
+    ]);
+    return recordPullDatabasesByJob(groups, destinations, statuses);
+  }
+
   async getRecordPullRouting(signal?: AbortSignal): Promise<RecordPullRouting> {
     const [groups, stations, destinations] = await Promise.all([
       ApiService.getRecordPullGroups(signal),
@@ -190,9 +202,120 @@ export class TraceAuditRepositoryImpl implements ITraceAuditRepository {
     return ApiService.previewPlcHeaderRepair(stationOp, sampleId, dbName, signal, verifyBuffer);
   }
 
-  async countZeroDataCleanup(stationOp: number, dbName: string, filter: string, signal: AbortSignal) {
-    const result = await ApiService.validateFix({ station_op: stationOp, error_code: 12, db_name: dbName, data_filter_sql: filter }, signal);
-    return result.total;
+  async previewZeroDataCleanup(scope: ZeroDataCleanupScope, signal: AbortSignal) {
+    const preview = await ApiService.previewZeroDataCleanup(scope, signal);
+    if (preview) return preview;
+
+    const { dbName, stationOp, selection } = scope;
+    if (!Number.isSafeInteger(stationOp) || (selection && (
+      !Number.isSafeInteger(selection.oldestId) || !Number.isSafeInteger(selection.latestId)
+      || selection.oldestId <= 0 || selection.oldestId > selection.latestId
+    ))) {
+      throw new Error('Refresh the wizard to get a valid operation and record range.');
+    }
+    const filters: LookupFilter[] = [
+      { column: 'StationOP', operator: '=', value: String(stationOp), value2: '' },
+      { column: 'DATA', operator: 'LIKE', value: ',%,%,', value2: '' },
+      { column: 'DATA', operator: 'NOT LIKE', value: ',%,%,%,', value2: '' },
+    ];
+    if (selection) {
+      filters.push(
+        { column: 'StationID', operator: '=', value: selection.stationId, value2: '' },
+        { column: 'PROCESSING_ERROR', operator: '=', value: '12', value2: '' },
+        { column: 'ID', operator: 'BETWEEN', value: String(selection.oldestId), value2: String(selection.latestId) },
+      );
+    }
+
+    const patterns = new Set<string>();
+    let records = 0;
+    let latestId: bigint | null = null;
+    for await (const row of this.lookupBufferRows(dbName, filters, signal)) {
+      if (row.ID === null || row.DATA === null || !isBlankOrZeroData(row.DATA)) continue;
+      latestId ??= BigInt(row.ID);
+      patterns.add(row.DATA);
+      records++;
+    }
+    return buildZeroDataCleanupPreview(scope, records, latestId, patterns);
+  }
+
+  async scanPlcHeaderMarkers(stationOp: number, dbName: string, signal: AbortSignal) {
+    const filters: LookupFilter[] = [
+      { column: 'StationOP', operator: '=', value: String(stationOp), value2: '' },
+      { column: 'DATA', operator: 'LIKE', value: plcHeaderMarkerText, value2: '' },
+    ];
+    const markers = new Map<string, PlcHeaderMarker>();
+    for await (const { ID, DATA, StationID } of this.lookupBufferRows(dbName, filters, signal)) {
+      if (!ID || !DATA || !StationID) continue;
+      for (const token of plcHeaderMarkersInData(DATA)) {
+        const key = JSON.stringify([StationID, token]);
+        const marker = markers.get(key);
+        if (marker) marker.records++;
+        else markers.set(key, { stationId: StationID, token, records: 1, latestId: BigInt(ID) });
+      }
+    }
+    return [...markers.values()].sort((a, b) => b.records - a.records);
+  }
+
+  async scanPlcBufferLayouts(stationOp: number, dbName: string, marker: PlcHeaderMarker, signal: AbortSignal): Promise<PlcBufferLayouts> {
+    const result = await ApiService.scanPlcBufferLayouts(stationOp, dbName, marker, signal);
+    if (result) return result;
+    const filters: LookupFilter[] = [
+      { column: 'StationOP', operator: '=', value: String(stationOp), value2: '' },
+      { column: 'StationID', operator: '=', value: marker.stationId, value2: '' },
+    ];
+    const [layouts, mappedHeaders] = await Promise.all([
+      this.readLookupPlcLayouts(dbName, filters, marker.token, signal),
+      this.readLookupPlcMapping(dbName, filters, signal),
+    ]);
+    return { layouts, mapped_headers: mappedHeaders };
+  }
+
+  private async readLookupPlcLayouts(dbName: string, filters: LookupFilter[], marker: string, signal: AbortSignal) {
+    const layouts = new Map<string, PlcBufferLayout>();
+    const diagnostic = `UNKNOWN COLUMN(s) ${marker.trim()}.`.toUpperCase();
+    for await (const row of this.lookupBufferRows(dbName, filters, signal)) {
+      if (!row.ID || !row.DATA) continue;
+      const tokens = row.DATA.split(',');
+      if (tokens.length % 2 !== 0) continue;
+      const headers = tokens.filter((_, index) => index % 2 === 0).join(',');
+      const model = row.Model ?? '';
+      const dataFunction = row.DataFunction ?? '';
+      const key = JSON.stringify([headers, model, dataFunction]);
+      let layout = layouts.get(key);
+      if (!layout) {
+        layout = { headers, model, data_function: dataFunction, latest_id: row.ID, records: 0, pending: 0, requeue: 0 };
+        layouts.set(key, layout);
+      }
+      layout.records++;
+      if (row.PROCESSING_ERROR === '0') layout.pending++;
+      if (row.PROCESSING_ERROR === '12' && row.ERROR_MESSAGE?.trim().toUpperCase() === diagnostic) layout.requeue++;
+    }
+    return [...layouts.values()];
+  }
+
+  private async readLookupPlcMapping(dbName: string, filters: LookupFilter[], signal: AbortSignal) {
+    const { rows } = await ApiService.runLookupQuery({ db: dbName, table: 'TA_LINE_OPERATION', filters }, signal);
+    const groups = new Set(rows.flatMap(row => row.id_GROUP ? [row.id_GROUP] : []));
+    const mapping = await Promise.all([...groups].map(id => ApiService.getTraceMappingForGroup(Number(id), dbName, signal)));
+    return mapping.flatMap(rows => rows.flatMap(row => row.NAME_IN_HEADER ? [row.NAME_IN_HEADER] : []));
+  }
+
+  private async *lookupBufferRows(dbName: string, filters: LookupFilter[], signal: AbortSignal) {
+    const pageSize = 5000;
+    let beforeId: string | null = null;
+    for (;;) {
+      const { rows } = await ApiService.runLookupQuery({
+        db: dbName, table: 'TA_BUFFER_TABLE', order_by: 'ID', order_dir: 'DESC', top: pageSize,
+        filters: beforeId ? [...filters, { column: 'ID', operator: '<', value: beforeId, value2: '' }] : filters,
+      }, signal);
+      yield* rows;
+      if (rows.length < pageSize) return;
+      const nextId = rows[rows.length - 1].ID;
+      if (nextId === null || (beforeId !== null && BigInt(nextId) >= BigInt(beforeId))) {
+        throw new Error('The buffer scan could not advance. Try again.');
+      }
+      beforeId = nextId;
+    }
   }
 
   runQueuedEmptyTokenRepair(sql: string) {

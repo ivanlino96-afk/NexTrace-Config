@@ -117,6 +117,46 @@ def get_recurso(use_case: RecursoUseCase = Depends(get_recurso_use_case)):
 
 ## Changelog
 
+### 2026-12-19 — Reparación guiada de headers PLC
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/components/PlcHeaderRepair.tsx`, `frontend/src/presentation/viewmodels/{emptyHeaderRepair,usePlcHeaderEdit,usePlcHeaderRepair}.ts`
+- **Cambio:** El paso 3 busca primero el header original. Después permite revisar el SQL del error seleccionado o comprobar toda la estación, incluidos los pendientes y otros errores.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-18 — Filtros por base en Process Monitor
+- **Archivos:** `frontend/src/domain/processMonitor.ts`, `frontend/src/presentation/components/{ProcessMonitor,ProcessMonitorOverview,ProcessTaskCard,ProcessDatabaseBadges}.tsx`, `frontend/src/presentation/viewmodels/useProcessMonitor.ts`
+- **Cambio:** Los filtros Todas, XRS, CD6, GM y BMW agrupan las tareas por su base y los jobs Record Pull por su destino. Las tarjetas muestran la base junto con sus métricas y acciones.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-18 — Tarjetas panorámicas con acciones visibles
+- **Archivos:** `frontend/src/presentation/components/{ProcessMonitor,ProcessMonitorOverview,ProcessTaskCard}.tsx`, `frontend/src/presentation/viewmodels/useProcessMonitor.ts`
+- **Cambio:** Cada proceso muestra avance, métricas, errores por código y acciones en una fila de ancho completo. La paginación aprovecha la altura disponible y la gráfica abre en una vista separada.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-18 — Vistas de procesos y gráfica en Process Monitor
+- **Archivos:** `frontend/src/presentation/components/{ProcessMonitor,ProcessMonitorOverview,ProcessTaskCard,ProcessThroughputChart}.tsx`
+- **Cambio:** El monitor abre en una cuadrícula compacta priorizada por parseo. Ajusta las tarjetas por página a la pantalla y ofrece una vista separada para la gráfica.
+- **Impacto:** Visual
+
+### 2026-12-18 — Gráfica y tarjetas en Process Monitor
+- **Archivos:** `frontend/src/presentation/components/{ProcessMonitor,ProcessMonitorOverview,ProcessTaskCard,ProcessThroughputChart}.tsx`
+- **Cambio:** La gráfica y las tarjetas de tareas y jobs SQL aparecen en una sola vista. Las acciones están visibles en cada tarjeta y la gráfica muestra todas las series disponibles.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-18 — Búsqueda y reparación de headers PLC en todo el buffer
+- **Archivos:** `frontend/src/domain/plcHeaderMatch.ts`, `frontend/src/domain/plcHeaderEdit.ts`, `frontend/src/presentation/components/PlcHeaderEditPanel.tsx`, `backend/app/data/repositories/plc_header_history.py`, `backend/app/presentation/api/v1/trace_audit_router.py`
+- **Cambio:** El paso 3 compara los headers del buffer completo de la estación y propone nombres por estructura y función de DATA. La reparación SQL cubre las estructuras revisadas en todos los estados y conserva las lecturas.
+- **Impacto:** Funcional
+
+### 2026-12-17 — Edición de marcadores PLC desde Fix Error Wizard
+- **Archivos:** `frontend/src/domain/plcHeaderEdit.ts`, `frontend/src/presentation/components/PlcHeaderEditPanel.tsx`, `frontend/src/presentation/viewmodels/usePlcHeaderEdit.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** El paso 3 detecta marcadores PLC en posiciones de header y permite editar su nombre o su valor por estación, con revisión SQL. El renombre omite filas con el nuevo nombre duplicado.
+- **Impacto:** Funcional
+
+### 2026-12-17 — Limpieza de DATA en lote desde Fix Error Wizard
+- **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/components/PlcHeaderRepair.tsx`, `backend/app/data/repositories/plc_header_history.py`, `backend/app/presentation/api/v1/trace_audit_router.py`
+- **Cambio:** El paso 3 permite revisar la limpieza de la variante o analizar todo el buffer de la OP para detectar dos campos sin nombre con valores vacíos o cero. Una confirmación SQL aplica el lote y conserva los códigos de error distintos de 12. Si el backend aún no publica la ruta nueva, el Wizard consulta el buffer paginado por Lookup.
+- **Impacto:** Funcional
+
 ### 2026-12-17 — Asignación de roles por correo (User Access)
 - **Archivos:** `backend/app/data/user_roles_store.py`, `backend/app/core/security.py`, `backend/app/presentation/api/v1/access_router.py`, `backend/app/main.py`, `backend/tests/test_user_roles.py`, `frontend/src/presentation/{context/AuthContext.tsx,views/AccessPendingView.tsx,views/SettingsView.tsx,components/UserAccessSection.tsx,viewmodels/useUserAccess.ts}`, `frontend/src/{App.tsx,data/datasources/api.ts,domain/entities/index.ts}`
 - **Cambio:** Tras el SSO el backend busca el correo en `user_roles.json` (DATA_DIR). Sin rol → 403 y pantalla "No user role assigned yet". `rol.admin` de Entra sigue siendo admin siempre. Settings › User Access (solo admin) da de alta, cambia y quita correos (admin/viewer); no permite quitarse el propio acceso.

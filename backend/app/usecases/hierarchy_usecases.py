@@ -1,5 +1,5 @@
 from typing import List, Optional
-from ..domain.plc_header_repair import PlcHeaderPreview, StationHeaderSample
+from ..domain.plc_header_repair import PlcBufferLayouts, PlcHeaderPreview, StationHeaderSample, ZeroDataCleanupPreview, ZeroDataCleanupSelection
 from ..domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, GroupComponentsResult
 from ..domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot
 from ..domain.entities import (
@@ -281,6 +281,14 @@ class TraceAuditUseCase:
 
     def preview_queued_empty_token_repair(self, db_name: str, station_op: int) -> tuple[int, str | None]:
         return self.repository.preview_queued_empty_token_repair(db_name, station_op)
+
+    def preview_zero_data_cleanup(
+        self, db_name: str, station_op: int, selection: ZeroDataCleanupSelection | None,
+    ) -> ZeroDataCleanupPreview:
+        return self.repository.preview_zero_data_cleanup(db_name, station_op, selection)
+
+    def scan_plc_buffer_layouts(self, db_name: str, station_op: int, station_id: str, marker: str) -> PlcBufferLayouts:
+        return self.repository.scan_plc_buffer_layouts(db_name, station_op, station_id, marker)
 
     def station_header_samples(self, db_name: str, station_op: int, station_id: str) -> list[StationHeaderSample]:
         return self.repository.station_header_samples(db_name, station_op, station_id)

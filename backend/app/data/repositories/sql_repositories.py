@@ -24,8 +24,8 @@ from ...domain.repositories import (
 from ..models import ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, ta_buffer_table, ta_line_operation_map
 from ..database import db_manager
 from .queued_empty_tokens import queued_empty_token_count_sql, queued_empty_token_update_sql
-from .plc_header_history import preview_plc_header_repair, station_header_samples
-from ...domain.plc_header_repair import PlcHeaderPreview, StationHeaderSample
+from .plc_header_history import preview_plc_header_repair, preview_zero_data_cleanup, scan_plc_buffer_layouts, station_header_samples
+from ...domain.plc_header_repair import PlcBufferLayouts, PlcHeaderPreview, StationHeaderSample, ZeroDataCleanupPreview, ZeroDataCleanupSelection
 from app.core.config import DATA_DIR
 
 CONFIG_FILE = str(DATA_DIR / "db_config.json")
@@ -464,6 +464,16 @@ class TraceRepositoryImpl(ITraceRepository):
     def station_header_samples(self, db_name: str, station_op: int, station_id: str) -> list[StationHeaderSample]:
         return station_header_samples(self.session.connection(), db_name, station_op, station_id)
 
+    def scan_plc_buffer_layouts(self, db_name: str, station_op: int, station_id: str, marker: str) -> PlcBufferLayouts:
+        connection = self.session.connection()
+        odbc = connection.connection.driver_connection
+        previous_timeout = odbc.timeout
+        odbc.timeout = 100
+        try:
+            return scan_plc_buffer_layouts(connection, db_name, station_op, station_id, marker)
+        finally:
+            odbc.timeout = previous_timeout
+
     def preview_plc_header_repair(self, db_name: str, station_op: int, sample_id: int, verify_buffer: bool = False) -> PlcHeaderPreview:
         connection = self.session.connection()
         odbc = connection.connection.driver_connection
@@ -487,6 +497,18 @@ class TraceRepositoryImpl(ITraceRepository):
             odbc.timeout = previous_timeout
 
         return count, queued_empty_token_update_sql(db_name, station_op, latest_id) if count else None
+
+    def preview_zero_data_cleanup(
+        self, db_name: str, station_op: int, selection: ZeroDataCleanupSelection | None,
+    ) -> ZeroDataCleanupPreview:
+        connection = self.session.connection()
+        odbc = connection.connection.driver_connection
+        previous_timeout = odbc.timeout
+        odbc.timeout = 95
+        try:
+            return preview_zero_data_cleanup(connection, db_name, station_op, selection)
+        finally:
+            odbc.timeout = previous_timeout
 
     def get_buffer_records(self, top: int = 200) -> List[dict]:
         result = self.session.execute(

@@ -938,8 +938,18 @@ export interface PlcHeaderRepairPreview {
   sql: string | null;
 }
 
+export interface ZeroDataCleanupScope {
+  stationOp: number;
+  dbName: string;
+  selection?: {
+    stationId: string;
+    oldestId: number;
+    latestId: number;
+  };
+}
+
 export interface ZeroDataCleanupPreview {
-  station_id: string;
+  station_id: string | null;
   records: number;
   sql: string | null;
   recommendation: 'clear_zero_data';

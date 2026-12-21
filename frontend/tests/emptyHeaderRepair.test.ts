@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { buildEmptyHeaderRepairSql, buildHeaderStructureGuard, canAnalyzeMissingHeader, getEmptyHeaderRepairScope, hasTwoUnnamedHeaders, zeroDataCleanupStations } from '../src/presentation/viewmodels/emptyHeaderRepair';
-import { buildZeroDataCleanup } from '../src/domain/zeroDataCleanup';
+import { buildEmptyHeaderRepairSql, buildHeaderStructureGuard, canAnalyzeMissingHeader, getEmptyHeaderRepairScope, getPlcHeaderTarget, hasTwoUnnamedHeaders, zeroDataCleanupStations } from '../src/presentation/viewmodels/emptyHeaderRepair';
+import type { WizardErrorSummary } from '../src/domain/entities';
+import { buildPlcHeaderEditSql, plcHeaderMarkersInData } from '../src/domain/plcHeaderEdit';
+import type { PlcBufferLayout } from '../src/domain/plcHeaderEdit';
+import { matchPlcHeaderLayouts } from '../src/domain/plcHeaderMatch';
 
 const sql = buildEmptyHeaderRepairSql('NexTrace_CD6', 1880, 12, "ERROR_MESSAGE = 'test'", ['', ''], [
   { pairIndex: 0, action: 'rename', newName: 'Customer Barcode' },
@@ -45,9 +48,84 @@ assert.deepEqual(zeroDataCleanupStations([
   { station_id: 'S2', message: 'UNKNOWN COLUMN(s) TORQUE.', records: 3 },
 ], []), ['SD803117X01']);
 
-const cleanupScope = { stationOp: 1300, stationId: 'SD803117X01', dbName: 'NexTrace_CD6', oldestId: 90610743, latestId: 90616243 };
-const zeroCleanup = buildZeroDataCleanup(cleanupScope);
-assert.match(zeroCleanup.sql, /SET DATA = '', PROCESSING_ERROR = 0, ERROR_MESSAGE = NULL/);
-assert.match(zeroCleanup.filter, /ID\] BETWEEN 90610743 AND 90616243/);
-assert.ok(zeroCleanup.sql.includes(zeroCleanup.filter));
-assert.throws(() => buildZeroDataCleanup({ ...cleanupScope, oldestId: 0 }));
+const summary: WizardErrorSummary = {
+  Error_Code: 12, Records: 5500, Oldest_ID: 90610743, Latest_ID: 90616243,
+  Date_From: '2026-12-16', Date_To: '2026-12-17', message_groups: 1,
+  messages: [{ station_id: 'SD803117X01', message: 'UNKNOWN COLUMN(s) ,.', records: 5500 }],
+};
+assert.deepEqual(getPlcHeaderTarget('NexTrace_CD6', 1300, { ...summary, headers: ['', ''] }, summary), {
+  stationOp: 1300,
+  dbName: 'NexTrace_CD6',
+  selection: { stationId: 'SD803117X01', oldestId: 90610743, latestId: 90616243 },
+});
+
+const firstPieceError = { ...summary, Oldest_ID: 1015001, headers: ['TORQUE', ''] };
+assert.deepEqual(getPlcHeaderTarget('NexTrace_GM', 1015, firstPieceError, undefined, [], true), {
+  stationOp: 1015, dbName: 'NexTrace_GM', sampleId: 1015001,
+});
+assert.deepEqual(getPlcHeaderTarget('NexTrace_GM', 1015, { ...firstPieceError, Error_Code: 85 }, undefined, [], true), {
+  stationOp: 1015, dbName: 'NexTrace_GM', sampleId: 1015001,
+});
+assert.equal(getPlcHeaderTarget('NexTrace_GM', 1015, firstPieceError), null);
+
+const marker = 'Blank NAME found in PLC element(6)';
+assert.deepEqual(plcHeaderMarkersInData(`TORQUE,1,${marker},ABC,LOT,${marker}`), [marker]);
+assert.deepEqual(plcHeaderMarkersInData(`TORQUE,1,${marker},ABC,${marker},DEF`), []);
+assert.deepEqual(plcHeaderMarkersInData(`TORQUE,1,${marker}`), []);
+assert.deepEqual(plcHeaderMarkersInData('BLANK NAME FOUND IN PLC,ABC'), ['BLANK NAME FOUND IN PLC']);
+const candidate = { token: marker, stationId: 'SD803089X01', latestId: 157830766n, records: 4860 };
+const rename = buildPlcHeaderEditSql('NexTrace_CD6', 1235, candidate, 'header', 'SUB STRAP PART NUMBER');
+assert.ok(rename);
+assert.match(rename, /b\.StationOP = 1235 AND b\.StationID = N'SD803089X01' AND b\.ID <= 157830766/);
+assert.match(rename, /structure\.tokens % 2 = 0 AND structure\.markers = 1 AND structure\.duplicates = 0/);
+assert.match(rename, /structure\.position THEN N'SUB STRAP PART NUMBER'/);
+const valueEdit = buildPlcHeaderEditSql('NexTrace_CD6', 1235, candidate, 'value', "PART'S CODE");
+assert.ok(valueEdit);
+assert.match(valueEdit, /structure\.position \+ 1 THEN N'PART''S CODE'/);
+assert.doesNotMatch(valueEdit, /PROCESSING_ERROR|structure\.duplicates/);
+assert.equal(buildPlcHeaderEditSql('NexTrace_CD6', 1235, candidate, 'header', 'BAD,HEADER'), null);
+
+const layout = (headers: string, overrides: Partial<PlcBufferLayout> = {}): PlcBufferLayout => ({
+  headers, model: 'A', data_function: '10', latest_id: '157900000', records: 5, pending: 4, requeue: 1, ...overrides,
+});
+const damaged = layout(`EA STRAP LOT NUMBER,${marker},TORQUE RETRY 1`, {
+  records: 40_000, pending: 34_000, requeue: 5_000,
+});
+const part = layout('EA STRAP LOT NUMBER,SUB STRAP PART NUMBER,TORQUE RETRY 1', { model: 'B', records: 500 });
+const otherFunction = layout('EA STRAP LOT NUMBER,SUB STRAP LOT NUMBER,TORQUE RETRY 1', { data_function: '20' });
+const mappedHeaders = ['SUB STRAP PART NUMBER', 'SUB STRAP LOT NUMBER'];
+const exact = matchPlcHeaderLayouts('NexTrace_CD6', 1235, candidate, {
+  layouts: [damaged, part, otherFunction], mapped_headers: mappedHeaders,
+});
+assert.equal(exact.scanned, 40_505);
+assert.equal(exact.marked, 40_000);
+assert.equal(exact.unresolved, 0);
+assert.equal(exact.candidates.length, 1);
+const bulk = exact.candidates[0];
+assert.equal(bulk.name, 'SUB STRAP PART NUMBER');
+assert.equal(bulk.records, 40_000);
+assert.equal(bulk.pending, 34_000);
+assert.equal(bulk.requeue, 5_000);
+assert.ok(bulk.sql);
+assert.match(bulk.sql, /b\.ID <= matched\.latest_id/);
+assert.match(bulk.sql, /"model":"A","data_function":"10","latest_id":"157900000"/);
+assert.match(bulk.sql, /structure\.headers COLLATE Latin1_General_100_BIN2 = matched\.headers/);
+assert.match(bulk.sql, /SET DATA = repaired\.data/);
+assert.doesNotMatch(bulk.sql, /AND b\.PROCESSING_ERROR = [012]/);
+
+const conflict = matchPlcHeaderLayouts('Line', 1235, candidate, {
+  layouts: [damaged, { ...part, model: 'A' }, { ...otherFunction, data_function: '10' }], mapped_headers: mappedHeaders,
+});
+assert.equal(conflict.unresolved, 40_000);
+assert.equal(conflict.candidates.length, 2);
+assert.ok(conflict.candidates.every(match => match.sql === null));
+
+const expanded = matchPlcHeaderLayouts('Line', 1235, candidate, {
+  layouts: [damaged, layout('EA STRAP LOT NUMBER,SUB STRAP PART NUMBER,SUB STRAP LOT NUMBER,TORQUE RETRY 1', { model: 'B' })],
+  mapped_headers: mappedHeaders,
+});
+assert.deepEqual(expanded.candidates.map(match => [match.name, match.possible]), [
+  ['SUB STRAP PART NUMBER', 40_000], ['SUB STRAP LOT NUMBER', 0],
+]);
+assert.ok(expanded.candidates[0].sql);
+assert.equal(expanded.candidates[1].sql, null);

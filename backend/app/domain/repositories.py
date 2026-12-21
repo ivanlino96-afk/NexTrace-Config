@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 from typing import List, Optional
 from .entities import SiteInfo, LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponentsResult, WorkflowProject, Plant, Client, Area, AreaFlowNode, AreaFlowEdge
 from .fix_advisor_entities import FixCatalogEntry
-from .plc_header_repair import PlcHeaderPreview, StationHeaderSample
+from .plc_header_repair import PlcBufferLayouts, PlcHeaderPreview, StationHeaderSample, ZeroDataCleanupPreview, ZeroDataCleanupSelection
 from .entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot
 from .entities import (
     IndividualRecordPullJobCreated, IndividualRecordPullJobSetup,
@@ -161,11 +161,21 @@ class IGroupComponentsRepository(ABC):
 
 class ITraceRepository(ABC):
     @abstractmethod
+    def scan_plc_buffer_layouts(self, db_name: str, station_op: int, station_id: str, marker: str) -> PlcBufferLayouts:
+        pass
+
+    @abstractmethod
     def get_buffer_records(self, top: int = 200) -> List[dict]:
         pass
 
     @abstractmethod
     def preview_queued_empty_token_repair(self, db_name: str, station_op: int) -> tuple[int, str | None]:
+        pass
+
+    @abstractmethod
+    def preview_zero_data_cleanup(
+        self, db_name: str, station_op: int, selection: ZeroDataCleanupSelection | None,
+    ) -> ZeroDataCleanupPreview:
         pass
 
     @abstractmethod

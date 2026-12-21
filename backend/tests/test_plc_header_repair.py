@@ -7,9 +7,9 @@ from unittest.mock import MagicMock, patch
 
 from app.data.repositories.plc_header_history import (
     _affected_records, _preview_zero_data_cleanup, _processed_evidence, _source_evidence, _update_sql,
-    _confirmed_hint, _verify_buffer, preview_plc_header_repair, station_header_samples,
+    _confirmed_hint, _verify_buffer, preview_plc_header_repair, preview_zero_data_cleanup, station_header_samples,
 )
-from app.domain.plc_header_repair import assess_plc_header, find_missing_plc_header, is_two_unnamed_zeros
+from app.domain.plc_header_repair import ZeroDataCleanupSelection, assess_plc_header, find_missing_plc_header, is_two_unnamed_zeros
 
 
 MARKER = 'Blank NAME found in PLC element(62)'
@@ -260,6 +260,41 @@ class TestPlcHeaderRepair(TestCase):
         self.assertIn("SET DATA = '', PROCESSING_ERROR = 0, ERROR_MESSAGE = NULL", preview.sql)
         self.assertIn('DATALENGTH(CONVERT(nvarchar(max), b.DATA))', preview.sql)
         self.assertIn('b.PROCESSING_ERROR = 12', preview.sql)
+
+    def test_bulk_zero_cleanup_previews_all_states_and_rechecks_the_same_data_pattern(self):
+        conn = MagicMock()
+        conn.execute.return_value.one.return_value = (5620, 9500)
+        preview = preview_zero_data_cleanup(conn, 'Line]1', 1300, None)
+
+        query, params = conn.execute.call_args.args
+        self.assertEqual(params, {'op': 1300})
+        self.assertIn('[Line]]1].[dbo].[TA_BUFFER_TABLE] b WITH (NOLOCK)', str(query))
+        self.assertNotIn('PROCESSING_ERROR', str(query))
+        self.assertNotIn('StationID', str(query))
+        self.assertEqual(preview.records, 5620)
+        self.assertIsNone(preview.station_id)
+        self.assertIn('WHERE b.StationOP = 1300 AND b.ID <= 9500', preview.sql)
+        self.assertNotIn('AND b.PROCESSING_ERROR', preview.sql)
+        self.assertIn('THEN 0 ELSE b.PROCESSING_ERROR END', preview.sql)
+        self.assertIn('THEN NULL ELSE b.ERROR_MESSAGE END', preview.sql)
+        predicate = str(query).split('AND EXISTS', 1)[1]
+        self.assertIn('WHEN DATALENGTH(clean.token_text) = 0', predicate)
+        self.assertIn("WHEN token.[key] IN ('1', '3')", predicate)
+        self.assertIn('HAVING COUNT(*) = 4', predicate)
+        self.assertIn(predicate.strip().replace('OPTION (MAXDOP 2)', '').strip(), preview.sql)
+
+    def test_selected_zero_cleanup_keeps_station_and_range_and_omits_sql_without_matches(self):
+        conn = MagicMock()
+        conn.execute.return_value.one.side_effect = [(1, 40), (0, None)]
+        selection = ZeroDataCleanupSelection("Station'B", 10, 50)
+        preview = preview_zero_data_cleanup(conn, 'Line', 1300, selection)
+
+        query, params = conn.execute.call_args.args
+        self.assertEqual(params, {'op': 1300, 'station': "Station'B", 'oldest': 10, 'latest': 50})
+        self.assertIn('AND b.PROCESSING_ERROR = 12 AND b.StationID = :station', str(query))
+        self.assertIn("AND b.StationID = N'Station''B' AND b.ID >= 10", preview.sql)
+        self.assertIn('b.ID <= 40', preview.sql)
+        self.assertIsNone(preview_zero_data_cleanup(conn, 'Line', 1300, selection).sql)
 
     def test_requires_one_mapped_candidate_and_an_existing_mapping(self):
         before, failure, after = (datetime(2024, 6, day) for day in (18, 19, 20))

@@ -40,6 +40,7 @@ from ....core.empty_measurement_repair import (
     allows_empty_measurement_repair, build_empty_measurement_filter, is_empty_measurement_record,
 )
 from ....core.config import DATA_DIR
+from ....domain.plc_header_repair import PlcBufferLayouts, ZeroDataCleanupPreview, ZeroDataCleanupSelection
 
 router = APIRouter()
 
@@ -63,6 +64,42 @@ def preview_queued_empty_token_repair(
     try:
         records, sql = use_case.preview_queued_empty_token_repair(db_name, station_op)
         return QueuedEmptyTokenRepairPreview(records=records, sql=sql)
+    except Exception as e:
+        handle_exception(e)
+
+
+@router.get("/zero-data-cleanup/{station_op}", response_model=ZeroDataCleanupPreview, dependencies=[Depends(require_admin)])
+def preview_zero_data_cleanup(
+    station_op: int,
+    db_name: str = Query(..., min_length=1, max_length=128),
+    station_id: str | None = Query(None, min_length=1, max_length=100),
+    oldest_id: int | None = Query(None, gt=0),
+    latest_id: int | None = Query(None, gt=0),
+    use_case: TraceAuditUseCase = Depends(get_trace_audit_usecase),
+):
+    _sim_check()
+    selection = None
+    if station_id is not None or oldest_id is not None or latest_id is not None:
+        if not station_id or oldest_id is None or latest_id is None or oldest_id > latest_id:
+            raise HTTPException(status_code=422, detail="Select a station and a valid record range.")
+        selection = ZeroDataCleanupSelection(station_id, oldest_id, latest_id)
+    try:
+        return use_case.preview_zero_data_cleanup(db_name, station_op, selection)
+    except Exception as e:
+        handle_exception(e)
+
+
+@router.get("/plc-buffer-layouts/{station_op}", response_model=PlcBufferLayouts, dependencies=[Depends(require_admin)])
+def get_plc_buffer_layouts(
+    station_op: int,
+    db_name: str = Query(..., min_length=1, max_length=128),
+    station_id: str = Query(..., min_length=1, max_length=100),
+    marker: str = Query(..., min_length=1, max_length=128),
+    use_case: TraceAuditUseCase = Depends(get_trace_audit_usecase),
+):
+    _sim_check()
+    try:
+        return use_case.scan_plc_buffer_layouts(db_name, station_op, station_id, marker)
     except Exception as e:
         handle_exception(e)
 

@@ -75,6 +75,7 @@ export function useWizardErrorAnalysis(dbName: string, taskId: string, taskTray:
         id: taskId,
         title: `OP ${stationOp} · Error ${errorCode}`,
         kind: 'classify',
+        dbName,
         status: next.state,
         pct: progressPercent(next),
         detail: describeStatus(next),
@@ -99,7 +100,7 @@ export function useWizardErrorAnalysis(dbName: string, taskId: string, taskTray:
       const message = error instanceof Error ? error.message : 'Analysis connection lost';
       setConnectionError(message);
       tray.current.upsert({
-        id: taskId, title: `OP ${stationOp} · Error ${errorCode}`, kind: 'classify', status: 'error',
+        id: taskId, title: `OP ${stationOp} · Error ${errorCode}`, kind: 'classify', dbName, status: 'error',
         pct: 0, detail: message, onRetry: () => start(stationOp, errorCode),
       });
     }).finally(pause.release);

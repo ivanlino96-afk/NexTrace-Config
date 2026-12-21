@@ -135,6 +135,23 @@ class BufferHeaderCheck:
 
 
 @dataclass(frozen=True)
+class PlcBufferLayout:
+    headers: str
+    model: str
+    data_function: str
+    records: int
+    pending: int
+    requeue: int
+    latest_id: str
+
+
+@dataclass(frozen=True)
+class PlcBufferLayouts:
+    layouts: list[PlcBufferLayout]
+    mapped_headers: list[str]
+
+
+@dataclass(frozen=True)
 class PlcHeaderRepairPreview:
     station_id: str
     plc_element: int | None
@@ -157,8 +174,15 @@ class PlcHeaderRepairPreview:
 
 
 @dataclass(frozen=True)
-class ZeroDataCleanupPreview:
+class ZeroDataCleanupSelection:
     station_id: str
+    oldest_id: int
+    latest_id: int
+
+
+@dataclass(frozen=True)
+class ZeroDataCleanupPreview:
+    station_id: str | None
     records: int
     sql: str | None
     recommendation: Literal['clear_zero_data'] = 'clear_zero_data'

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { wizardErrorAnalysisUseCase } from '../../di';
-import type { PlcHeaderPreview, StationHeaderSample } from '../../domain/entities';
-import type { ZeroDataCleanupScope } from '../../domain/zeroDataCleanup';
+import type { PlcHeaderPreview, StationHeaderSample, ZeroDataCleanupScope } from '../../domain/entities';
 
 export type PlcHeaderRepairTarget = ZeroDataCleanupScope | { stationOp: number; sampleId: number; dbName: string };
 
@@ -33,7 +32,7 @@ export function useStationHeaderSamples(stationOp: number, stationId: string, db
   return { samples, sampleId, select, loading, error, scan };
 }
 
-export function usePlcHeaderRepair(target: PlcHeaderRepairTarget) {
+export function usePlcHeaderRepair(target: PlcHeaderRepairTarget, allowErrorRepair = false) {
   const request = useRef<AbortController | null>(null);
   const selectedSample = useRef('sampleId' in target ? target.sampleId : undefined);
   const [preview, setPreview] = useState<PlcHeaderPreview | null>(null);
@@ -68,7 +67,9 @@ export function usePlcHeaderRepair(target: PlcHeaderRepairTarget) {
       }
       setPreview(result);
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'PLC history could not be read.');
+      if (!controller.signal.aborted) {
+        setError(failure instanceof Error ? failure.message : ('sampleId' in target ? 'PLC history could not be read.' : 'Buffer DATA could not be analyzed.'));
+      }
     } finally {
       if (!controller.signal.aborted) setPhase(null);
     }
@@ -76,7 +77,8 @@ export function usePlcHeaderRepair(target: PlcHeaderRepairTarget) {
 
   const header = preview?.recommendation === 'repair' ? preview : null;
   const check = header?.buffer_check;
-  const reviewSql = preview?.recommendation === 'clear_zero_data' || (check && !check.conflicts.length)
+  const reviewSql = preview?.recommendation === 'clear_zero_data'
+    || (check ? !check.conflicts.length : allowErrorRepair && header)
     ? preview?.sql : null;
   return {
     preview, loading: phase !== null, verifying: phase === 'buffer', error, analyze, check, reviewSql,
