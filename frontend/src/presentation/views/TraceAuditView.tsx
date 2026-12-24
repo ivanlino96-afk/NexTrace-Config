@@ -18,7 +18,7 @@ import {
   TraceBufferRecord, TraceErrorCodeSummary, JobHistoryRecord, JobStepHistoryRecord,
   IndexFragmentationRecord, AssemblyDef, ErrorVariantDetail, LookupQueryResult, LookupFilter, RecordPullSource,
   LineCell, StructureTimelineResponse, StructureTimelineSegment, StructureTimelineProgress, DrainDateRange, IndividualRecordPullJob,
-  WizardErrorSummary
+  WizardErrorSummary, TraceBufferDataScope, EmptyHeaderBufferScope
 } from '../../domain/entities';
 import { ERROR_CATALOG_MAP, TraceErrorEntry, CATEGORY_LABELS } from '../../domain/traceErrorCatalog';
 import { recordPullProgressPercent, recordPullStationKey } from '../../domain/recordPull';
@@ -34,6 +34,7 @@ import PlcHeaderEditPanel from '../components/PlcHeaderEditPanel';
 import PlcHeaderRepair from '../components/PlcHeaderRepair';
 import StationHeaderSearch from '../components/StationHeaderSearch';
 import QueuedEmptyTokenRepair from '../components/QueuedEmptyTokenRepair';
+import OtherBufferHeaderRepair from '../components/OtherBufferHeaderRepair';
 import { useAuth } from '../context/AuthContext';
 import { useParseJobProgress } from '../viewmodels/useParseJobProgress';
 import { useAssemblyStations } from '../viewmodels/useAssemblyStations';
@@ -45,10 +46,10 @@ import { useStructureMappedHeaders } from '../viewmodels/useStructureSegments';
 import { useWizardErrorAnalysis } from '../viewmodels/useWizardErrorAnalysis';
 import { describeWizardErrorProgress } from '../viewmodels/wizardErrorProgress';
 import StructureSegmentCard from '../components/StructureSegmentCard';
-import { runningDrainsByOp, type DrainActivityInput } from '../viewmodels/drainActivity';
+import { pausedDrainForRepair, runningDrainsByOp, type DrainActivityInput, type PausedDrainInput } from '../viewmodels/drainActivity';
 import { buildMappedRetryFilter, scopeHeaderVariant } from '../viewmodels/mappingVariant';
-import { planDuplicateRepair, simulateHeaderRepair, suggestDuplicateEdits } from '../viewmodels/duplicateHeaderRepair';
-import { buildScopedHeaderUpdate, buildEmptyHeaderRepairSql, buildHeaderStructureGuard, canAnalyzeMissingHeader, getDetectedPlcMarker, getEmptyHeaderRepairScope, getPlcHeaderTarget } from '../viewmodels/emptyHeaderRepair';
+import { getDuplicateBufferScope, planDuplicateRepair, simulateHeaderRepair, suggestDuplicateEdits } from '../viewmodels/duplicateHeaderRepair';
+import { buildScopedHeaderUpdate, buildEmptyHeaderRepairSql, buildHeaderStructureGuard, canAnalyzeMissingHeader, getDetectedPlcMarker, getEmptyHeaderRepairScope, getOtherBufferHeaderScope, getPlcHeaderTarget } from '../viewmodels/emptyHeaderRepair';
 import type { TaskTray } from '../viewmodels/useTaskTray';
 import { bindRemotePause, createAnalysisPause } from '../viewmodels/processPause';
 import { getMappingAuditStateUseCase, setMappingAuditReadyUseCase } from '../../di';
@@ -705,6 +706,7 @@ interface AnalysisState {
   splitHeaderPairs: SplitHeaderPair[];
   splitHeaderExecuted: boolean;
   emptyHeaderRepair?: ReturnType<typeof getEmptyHeaderRepairScope>;
+  emptyHeaderSample?: Partial<TraceBufferDataScope>;
   emptyMeasurementSql?: string;
   duplicateFilter?: string;
   mappedRetry?: boolean;
@@ -4257,6 +4259,10 @@ function AnalysisPipelineOverlay({
 
 // ── Fix Error Wizard Modal ────────────────────────────────────────────────────
 
+const WIZARD_REQUEUE_ACTIONS = new Set([
+  'plc-header', 'zero-data-selected', 'zero-data-buffer', 'edit-plc-header', 'empty_measurement',
+]);
+
 export function FixErrorWizardModal({
   open,
   minimized,
@@ -4271,6 +4277,9 @@ export function FixErrorWizardModal({
   initialSegmentHeaders,
   initialRecordCount,
   dbName,
+  drains = [],
+  linkedDrainId,
+  onResumeDrain,
   taskTray,
   taskId,
   onConfirmSql,
@@ -4290,6 +4299,9 @@ export function FixErrorWizardModal({
   initialSegmentHeaders?: string[];
   initialRecordCount?: number;
   dbName: string;
+  drains?: readonly PausedDrainInput[];
+  linkedDrainId?: string;
+  onResumeDrain?: (runId: string) => boolean;
   taskTray: TaskTray;
   taskId: string;
   onConfirmSql: (sql: string, onConfirm: () => Promise<void>) => void;
@@ -4308,6 +4320,10 @@ export function FixErrorWizardModal({
   const [loadingErrors, setLoadingErrors] = useState(false);
   const [selectedError, setSelectedError] = useState<TraceActiveError | null>(null);
   const classificationScope = JSON.stringify([dbName.toLowerCase(), activeOp]);
+  const [requeuedScope, setRequeuedScope] = useState<string | null>(null);
+  const drainToResume = onResumeDrain && requeuedScope === classificationScope
+    ? pausedDrainForRepair(drains, dbName, activeOp, linkedDrainId)
+    : undefined;
   const summaryLoaded = loadedSummaryScope === classificationScope;
   const classificationTaskId = `${taskId}-classification`;
   const backgroundAnalysis = useWizardErrorAnalysis(dbName, classificationTaskId, taskTray);
@@ -4411,7 +4427,7 @@ export function FixErrorWizardModal({
   const [ehSamples, setEhSamples] = useState<TraceBufferDataSample[]>([]);
   const [ehPreviewConfirmed, setEhPreviewConfirmed] = useState(false);
   const [ehPreviewExpanded, setEhPreviewExpanded] = useState(false);
-  const [ehStepExecuted, setEhStepExecuted] = useState<Record<number, boolean>>({});
+  const [ehExecution, setEhExecution] = useState<{ bufferScope: EmptyHeaderBufferScope | null } | null>(null);
   const [hdrEditOpen, setHdrEditOpen] = useState(false);
   const [hdrEdits, setHdrEdits] = useState<{ pos: number; oldName: string; newName: string }[]>([]);
   const [hdrEditSqlOverrides, setHdrEditSqlOverrides] = useState<Record<string, string>>({});
@@ -4473,6 +4489,7 @@ export function FixErrorWizardModal({
       setLoadingErrors(false);
       setSelectedError(null);
       setLoadedSummaryScope(null);
+      setRequeuedScope(null);
       backgroundAnalysis.reset();
       setExpandedCodes(new Set());
       setAnalysis(null);
@@ -4490,7 +4507,7 @@ export function FixErrorWizardModal({
       setEhSamples([]);
       setEhPreviewConfirmed(false);
       setEhPreviewExpanded(false);
-      setEhStepExecuted({});
+      setEhExecution(null);
       setHdrEditOpen(false);
       setHdrEdits([]);
       setHdrEditSqlOverrides({});
@@ -4581,7 +4598,7 @@ export function FixErrorWizardModal({
     setExcludedHeaders(new Set());
     setRemoveSelectedPositions(new Set());
     setEhPreviewConfirmed(false);
-    setEhStepExecuted({});
+    setEhExecution(null);
     setEhSamples([]);
     void ApiService.getTraceStationInfo(op).then(info => {
       if (!request.signal.aborted) setStationInfo(info);
@@ -4621,7 +4638,9 @@ export function FixErrorWizardModal({
 
   // Fase B del pipeline: analiza un error ya resuelto (variante conocida) con progreso real
   // por pasos completados. basePct/pctSpan permiten re-escalar cuando corre después de Fase A.
-  const runAnalysisPipeline = async (errorEntry: TraceActiveError, basePct: number, pctSpan: number, reconnecting = false) => {
+  const runAnalysisPipeline = async (
+    errorEntry: TraceActiveError, basePct: number, pctSpan: number, reconnecting = false, headerSampleOnly = false,
+  ) => {
     if (activeOp === null) return;
     if (fetchingRef.current || (reconnecting && abortMapRef.current.has('pipeline'))) return;
 
@@ -4631,7 +4650,7 @@ export function FixErrorWizardModal({
     const signal = ctrl.signal;
     const pause = createAnalysisPause(signal);
     pipelinePauseRef.current = pause.setPaused;
-    pipelineRetryRef.current = () => { void runAnalysisPipeline(errorEntry, basePct, pctSpan, true); };
+    pipelineRetryRef.current = () => { void runAnalysisPipeline(errorEntry, basePct, pctSpan, true, headerSampleOnly); };
     setFixValidation(null);
     setVariantValidation(null);
     setFixValidLoading(false);
@@ -4660,7 +4679,7 @@ export function FixErrorWizardModal({
     setRemoveSelectedPositions(new Set());
     setEhPreviewConfirmed(false);
     setEhPreviewExpanded(false);
-    setEhStepExecuted({});
+    setEhExecution(null);
     setEhSamples([]);
     setDupPreviewConfirmed(false);
     setDupPreviewExpanded(false);
@@ -4756,7 +4775,7 @@ export function FixErrorWizardModal({
       }
 
       // Fast path for non-mapping errors: single validate-fix call
-      if (catalogEntry && catalogEntry.category !== 'mapping') {
+      if (!headerSampleOnly && catalogEntry && catalogEntry.category !== 'mapping') {
         const dfs = errorEntry.data_filter_sql ?? null;
         const resetSql = buildResetSql(activeOp, code, dbName, dfs, errorEntry.Records);
         setAnalysis({ ...initAnalysis(), catalogEntry, resetSql, loading: false });
@@ -4768,7 +4787,7 @@ export function FixErrorWizardModal({
 
       // Mapping errors: ensure signature is available before analysis
       let dataFilterSql: string | null = errorEntry.data_filter_sql ?? null;
-      const needsSignature = errorEntry.headers === undefined && dataFilterSql === null;
+      const needsSignature = !headerSampleOnly && errorEntry.headers === undefined && dataFilterSql === null;
       total = 3 + (needsSignature ? 1 : 0);
 
       if (needsSignature) {
@@ -4800,13 +4819,25 @@ export function FixErrorWizardModal({
 
       report('Fetching raw record…');
       let recordId = errorEntry.sample_id ?? errorEntry.Oldest_ID;
-      let rawRes = await requestAnalysis(() => ApiService.getTraceDataRaw(recordId, signal, dbName));
+      let rawRes = await requestAnalysis(() => ApiService.getTraceDataRaw(recordId, signal, dbName, code === 12 || headerSampleOnly));
+      if (headerSampleOnly) {
+        if (!rawRes.found || !rawRes.data || (rawRes.scope?.station_op != null && rawRes.scope.station_op !== activeOp)) {
+          throw new Error('No matching sample remains. Reload the error variants.');
+        }
+        setAnalysis({ ...initAnalysis(), catalogEntry, rawData: rawRes.data, emptyHeaderSample: rawRes.scope });
+        openAnalysis();
+        finish();
+        return;
+      }
+
+      let rawScope: Partial<TraceBufferDataScope> | undefined = rawRes.scope;
       if (!rawRes.found || !rawRes.data) {
         const candidates = await requestAnalysis(() => ApiService.getTraceBufferDataSamples(activeOp, code, dataFilterSql, signal, dbName));
         const sample = candidates.find(candidate => candidate.data) ?? candidates[0];
         if (!sample) throw new Error('No matching sample remains in this database. Reload the error variants and try again.');
         recordId = sample.ID;
         rawRes = { data: sample.data, found: true };
+        rawScope = sample;
         setSelectedError(previous => previous ? { ...previous, sample_id: sample.ID } : previous);
       }
       processed++;
@@ -4949,7 +4980,7 @@ export function FixErrorWizardModal({
         catalogEntry, error12Variant, trailingCommaCount, mappingRows, sampleRecords,
         glueFixSql, glueExecuted: false,
         splitHeaderFixSql, splitHeaderPairs, splitHeaderExecuted: false,
-        emptyHeaderRepair,
+        emptyHeaderRepair, emptyHeaderSample: rawScope,
       });
       if (duplicateFilter) {
         report('Loading matching duplicate samples…');
@@ -5089,6 +5120,9 @@ export function FixErrorWizardModal({
         if (key === 'insert') return;
       } else {
         onToast(`Executed successfully. Rows affected: ${res.rows_affected}.`, 'success');
+        if (activeOp !== null && (key.includes('reset') || WIZARD_REQUEUE_ACTIONS.has(key) || key.startsWith('station-header-'))) {
+          setRequeuedScope(classificationScope);
+        }
       }
       if (key.includes('reset')) {
         const fixCode = analysis?.catalogEntry?.code ?? selectedError?.Error_Code ?? null;
@@ -5188,10 +5222,16 @@ export function FixErrorWizardModal({
     [...(selectedError?.headers ?? []), ...(analysis?.dataRows.map(row => row.header) ?? [])],
     selectedError?.sample_message ?? '',
   );
-  const plcRepairTarget = step !== 1
+  const plcRepairTarget = step !== 1 && !analysis?.mappedRetry
     ? getPlcHeaderTarget(
       dbName, activeOp, selectedError, selectedErrorGroup?.entry, selectedErrorGroup?.allVariants,
-      Boolean(detectedPlcMarker || analysis?.error12Variant === 'empty_headers'),
+      {
+        data: analysis?.rawData || undefined,
+        stationId: analysis?.emptyHeaderSample?.station_id,
+        hasMissingHeader: Boolean(
+          analysis?.result ? analysis.error12Variant === 'empty_headers' : detectedPlcMarker,
+        ),
+      },
     )
     : null;
   const headerSearch = !!plcRepairTarget && 'sampleId' in plcRepairTarget;
@@ -5206,6 +5246,7 @@ export function FixErrorWizardModal({
       <PlcHeaderRepair
         target={plcRepairTarget}
         guided={headerSearch}
+        detectedMarker={detectedPlcMarker}
         applying={sqlExecuting || fixValidLoading}
         onReview={sql => onConfirmSql(sql, () => execSqlWizard(plcRepairKey, sql, () => {
           void fetchErrors(String(plcRepairTarget.stationOp));
@@ -5808,7 +5849,7 @@ export function FixErrorWizardModal({
                                               setSelectedError(entry);
                                               if (!v.pattern_sql) {
                                                 setAnalysis(null);
-                                                setStep(2);
+                                                void runAnalysisPipeline(entry, 0, 100, false, true);
                                                 return;
                                               }
                                               pipelineRetryRef.current = () => { void runAnalysisPipeline(entry, 0, 100); };
@@ -5911,7 +5952,7 @@ export function FixErrorWizardModal({
                         </div>
                       </div>
                     )}
-                    {headerSearch && !analysis && <p className="text-sm">Continue to Fix to look up the original header in PLC history.</p>}
+                    {headerSearch && !analysis?.result && <p className="text-sm">Continue to Fix to look up the original header in PLC history.</p>}
                     {(fixValidLoading || fixValidationError) && (
                       <div role="status" className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                         {fixValidLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <AlertTriangle className="h-4 w-4 text-amber-500" />}
@@ -6741,7 +6782,7 @@ export function FixErrorWizardModal({
                         />
                       </div>
                     )}
-                    {activeOp !== null && (
+                    {activeOp !== null && (!selectedError || (plcRepairTarget && !('sampleId' in plcRepairTarget))) && (
                       <section key={classificationScope} className="space-y-2 rounded-2xl border border-slate-200 bg-white pt-4 dark:border-neutral-700 dark:bg-neutral-900">
                         <h3 className="px-4 text-sm font-bold text-slate-800 dark:text-neutral-100">Buffer DATA cleanup · OP {activeOp}</h3>
                         <p className="px-4 text-xs text-slate-600 dark:text-slate-300">
@@ -6831,20 +6872,27 @@ export function FixErrorWizardModal({
                     {/* Error 12 duplicate fix */}
                     {analysis?.error12Variant === 'duplicate_columns' && selectedError && activeOp !== null && (() => {
                       const mapping = analysis.mappingRows ?? [];
-                      const plan = planDuplicateRepair(analysis.dataRows, analysis.fixEdits, mapping);
+                      const plan = planDuplicateRepair(analysis.dataRows, analysis.fixEdits, mapping,
+                        [analysis.rawData, ...dupDataSamples.map(sample => sample.data)]);
                       const groupId = analysis.result?.group_id;
                       const validGroup = groupId && (analysis.result?.station_op == null || Number(analysis.result.station_op) === activeOp);
                       const error = !validGroup ? 'Verify the station mapping group before repairing.'
                         : plan.error || (!fixValidLoading && fixValidation && fixValidation.total !== selectedError.Records
                           ? 'The matching record count changed. Reload the error variants before repairing.' : '');
                       const ready = !error && !!fixValidation?.all_match && !fixValidLoading && dupDataSamples.length > 0;
-                      const insertSql = plan.missing.length && groupId && !error
+                      const insertSql = plan.missing.length && groupId && validGroup && !plan.nameError
                         ? buildInsertSql(groupId, plan.missing.map(name => ({ ...EMPTY_NEW_HEADER, NAME_IN_HEADER: name, DISPLAY_NAME: name })),
                           Math.max(0, ...mapping.map(m => m.POSITION ?? 0)) + 1, dbName.replace(/]/g, ']]'))
                         : '';
                       const repairSql = ready && analysis.duplicateFilter && plan.actions.length
-                        ? buildScopedHeaderUpdate(dbName, activeOp, selectedError.Error_Code, analysis.duplicateFilter, plan.actions, true)
+                        ? buildScopedHeaderUpdate(dbName, activeOp, selectedError.Error_Code, analysis.duplicateFilter,
+                          plan.actions, true, plan.numericPositions)
                         : '';
+                      const bufferScope = validGroup
+                        ? getDuplicateBufferScope(activeOp, analysis.emptyHeaderSample, analysis.rawData, analysis.dataRows, plan)
+                        : null;
+                      const canConfirmPreview = ready || (!!bufferScope && !fixValidLoading && dupDataSamples.length > 0);
+                      const needsBufferMappings = !analysis.sqlExecuted && !!bufferScope?.renames.some(rename => plan.missing.includes(rename.new_name));
                       const pairs: [string, string][] = (() => {
                         const p = analysis.rawData.split(',');
                         const result: [string, string][] = [];
@@ -6876,15 +6924,10 @@ export function FixErrorWizardModal({
                               {plan.textAlternatives.join(', ')} is numeric. The suggested text header preserves alphanumeric values.
                             </p>
                           )}
-                          {error ? (
+                          {error && (
                             <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{error}</p>
-                          ) : insertSql && !analysis.sqlExecuted && (
-                            <p className="text-xs text-slate-600 dark:text-neutral-300">
-                              Review new text mappings for group {groupId} before updating DATA — {plan.missing.join(', ')}
-                            </p>
                           )}
-
-                          {!error && !dupPreviewConfirmed && (
+                          {(bufferScope || (!error && !dupPreviewConfirmed)) && (
                             <AnimatePresence mode="wait">
                               <motion.div
                                 key="dup_preview"
@@ -7030,46 +7073,56 @@ export function FixErrorWizardModal({
                                         : `View ${dupDataSamples.length - 1} more record${dupDataSamples.length - 1 > 1 ? 's' : ''}`}
                                     </button>
                                   ) : <span />}
-                                  <button
-                                    onClick={() => setDupPreviewConfirmed(true)}
-                                    disabled={!ready}
-                                    className="bg-[#0B192C] hover:bg-slate-800 disabled:opacity-40 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
-                                  >
-                                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-                                    Confirm and continue
-                                  </button>
+                                  {dupPreviewConfirmed ? (
+                                    <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">Preview confirmed</span>
+                                  ) : (
+                                    <button
+                                      onClick={() => setDupPreviewConfirmed(true)}
+                                      disabled={!canConfirmPreview}
+                                      className="bg-[#0B192C] hover:bg-slate-800 disabled:opacity-40 text-white rounded-xl px-5 py-2.5 text-xs font-bold transition-all active:scale-95 shadow-md flex items-center gap-2"
+                                    >
+                                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                                      Confirm and continue
+                                    </button>
+                                  )}
                                 </div>
+                                {dupPreviewConfirmed && bufferScope && (
+                                  <div key={JSON.stringify([dbName, activeOp, bufferScope])}>
+                                    <OtherBufferHeaderRepair stationOp={activeOp} dbName={dbName} scope={bufferScope}
+                                      applying={!!execLoading.dup_buffer_update}
+                                      applyDisabled={sqlExecuting || fixValidLoading || needsBufferMappings}
+                                      onApply={(sql, done) => onConfirmSql(sql, () => execSqlWizard('dup_buffer_update', sql, done))}
+                                    />
+                                  </div>
+                                )}
                               </motion.div>
                             </AnimatePresence>
                           )}
 
-                          {dupPreviewConfirmed && repairSql && (
-                            <>
-                              {insertSql && (
-                                <SqlBox
-                                  sql={insertSql}
-                                  label="Add missing text mappings"
-                                  loading={!!execLoading['insert']}
-                                  done={analysis.sqlExecuted}
-                                  onStop={() => abortMapRef.current.get('insert')?.abort()}
-                                  onExec={() => onConfirmSql(insertSql, () => execSqlWizard('insert', insertSql, () =>
-                                    setAnalysis(prev => prev ? { ...prev, sqlExecuted: true } : prev)
-                                  ))}
-                                />
-                              )}
-                              {(!insertSql || analysis.sqlExecuted) && (
-                                <SqlBox
-                                  sql={repairSql}
-                                  label="Repair matching DATA and queue for parsing"
-                                  loading={!!execLoading['dup_reset']}
-                                  done={analysis.fixExecuted}
-                                  onStop={() => abortMapRef.current.get('dup_reset')?.abort()}
-                                  onExec={() => onConfirmSql(repairSql, () => execSqlWizard('dup_reset', repairSql, () =>
-                                    setAnalysis(prev => prev ? { ...prev, fixExecuted: true, resetExecuted: true } : prev)
-                                  ))}
-                                />
-                              )}
-                            </>
+                          {dupPreviewConfirmed && insertSql && (
+                            <SqlBox
+                              sql={insertSql}
+                              label="Add missing text mappings"
+                              loading={!!execLoading.insert}
+                              done={analysis.sqlExecuted}
+                              onStop={() => abortMapRef.current.get('insert')?.abort()}
+                              onExec={() => onConfirmSql(insertSql, () => execSqlWizard('insert', insertSql, () =>
+                                setAnalysis(prev => prev ? { ...prev, sqlExecuted: true } : prev)
+                              ))}
+                            />
+                          )}
+
+                          {dupPreviewConfirmed && repairSql && !execLoading.dup_buffer_update && (!insertSql || analysis.sqlExecuted) && (
+                            <SqlBox
+                              sql={repairSql}
+                              label="Repair matching DATA and queue for parsing"
+                              loading={!!execLoading.dup_reset}
+                              done={analysis.fixExecuted}
+                              onStop={() => abortMapRef.current.get('dup_reset')?.abort()}
+                              onExec={() => onConfirmSql(repairSql, () => execSqlWizard('dup_reset', repairSql, () =>
+                                setAnalysis(prev => prev ? { ...prev, fixExecuted: true, resetExecuted: true } : prev)
+                              ))}
+                            />
                           )}
                         </div>
                       );
@@ -7851,7 +7904,7 @@ export function FixErrorWizardModal({
                       } else if (new Set(names.map(name => name.toLowerCase())).size !== names.length) {
                         previewError = 'Use a different name for each missing header.';
                       }
-                      const allUpdatesDone = !!ehStepExecuted[0];
+                      const allUpdatesDone = ehExecution !== null;
                       const dbNameSafe = dbName;
                       const repairedHeaders = repairScope?.headers.flatMap((header, index) => {
                         const action = emptyRows.find(item => item.pairIndex === index);
@@ -8086,13 +8139,25 @@ export function FixErrorWizardModal({
                                 const key = 'eh_update';
                                 const sql = buildEmptyHeaderRepairSql(dbNameSafe, activeOp!, selectedError.Error_Code,
                                   repairScope.filter, repairScope.headers, emptyRows);
-                                return <SqlBox sql={sqlOverrides[key] ?? sql}
-                                  onExec={() => execSqlWizard(key, sqlOverrides[key] ?? sql, () => setEhStepExecuted({ 0: true }))}
+                                const executedSql = sqlOverrides[key] ?? sql;
+                                return <SqlBox sql={executedSql}
+                                  onExec={() => execSqlWizard(key, executedSql, () => setEhExecution({
+                                    bufferScope: executedSql.trim() === sql.trim() && activeOp !== null
+                                      ? getOtherBufferHeaderScope(activeOp, analysis.emptyHeaderSample, repairScope.headers, emptyRows)
+                                      : null,
+                                  }))}
                                   onStop={() => abortMapRef.current.get(key)?.abort()}
                                   loading={!!execLoading[key]} done={allUpdatesDone}
                                   label="Step 1 — Repair matching DATA structure"
                                   onSqlChange={s => setSqlOverrides(p => ({ ...p, [key]: s }))} />;
                               })()}
+
+                              {ehExecution?.bufferScope && activeOp !== null && (
+                                <OtherBufferHeaderRepair stationOp={activeOp} dbName={dbNameSafe} scope={ehExecution.bufferScope}
+                                  applying={!!execLoading.eh_other_update}
+                                  onApply={(sql, done) => onConfirmSql(sql, () => execSqlWizard('eh_other_update', sql, done))}
+                                />
+                              )}
 
                               {/* INSERT for renamed columns */}
                               {allUpdatesDone && hasRenames && (() => {
@@ -8104,7 +8169,7 @@ export function FixErrorWizardModal({
                                   DISPLAY_NAME: a.newName.trim(),
                                   TYPE: '', FTC: false, FTQ_Error: false, FTQ_ErrorGroup: '',
                                   FTQ_TestOrder: '', Report: false, AssemblyName: '',
-                                  Numeric: a.numeric, Multiplier: '1.0', UOMCode: '', Y_Axis: true, X_Axis: true,
+                                  Numeric: a.numeric, Multiplier: '1.0', UOMCode: '', Y_Axis: a.numeric, X_Axis: a.numeric,
                                 }));
                                 const insertSql = buildInsertSql(groupId, insertRows, existingMax + 1, dbNameSafe);
                                 return (
@@ -8280,7 +8345,7 @@ export function FixErrorWizardModal({
             </AnimatePresence>
 
             {/* Footer */}
-            <div className="shrink-0 px-4 sm:px-8 lg:px-14 py-6 border-t border-slate-100 dark:border-neutral-800 flex items-center justify-between">
+            <div className="shrink-0 px-4 sm:px-8 lg:px-14 py-6 border-t border-slate-100 dark:border-neutral-800 flex items-center justify-between gap-3">
               <button
                 disabled={step !== 1 && sqlExecuting}
                 onClick={() => {
@@ -8292,7 +8357,7 @@ export function FixErrorWizardModal({
               >
                 {step === 1 ? 'Cancel' : '← Back'}
               </button>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center justify-end gap-3">
                 <button
                   onClick={() => setLookupOpen(v => !v)}
                   className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 text-neutral-400 dark:text-neutral-500 bg-white dark:bg-neutral-900 hover:border-neutral-300 dark:hover:border-neutral-600 text-[12px] font-semibold transition-all active:scale-95 cursor-pointer"
@@ -8352,6 +8417,22 @@ export function FixErrorWizardModal({
                     </button>
                   </>
                 )}
+                <AnimatePresence>
+                  {drainToResume && (
+                    <motion.button
+                      type="button"
+                      initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -15 }}
+                      disabled={sqlExecuting || loadingErrors || fixValidLoading}
+                      onClick={() => {
+                        if (onResumeDrain?.(drainToResume.runId)) setRequeuedScope(null);
+                      }}
+                      title={drainToResume.dateRange && `${drainToResume.dateRange.from} – ${drainToResume.dateRange.to}`}
+                      className="flex items-center gap-2 rounded-xl bg-[#0B192C] px-5 py-2.5 text-[12px] font-bold text-white shadow-md transition-all hover:bg-[#15253F] active:scale-95 disabled:opacity-50"
+                    >
+                      <Play className="w-4 h-4" /> Resume drain
+                    </motion.button>
+                  )}
+                </AnimatePresence>
               </div>
             </div>
 

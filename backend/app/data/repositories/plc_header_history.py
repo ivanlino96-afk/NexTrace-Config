@@ -7,12 +7,14 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ...domain.plc_header_repair import (
-    BufferHeaderCheck, MissingPlcHeader, PlcBufferLayout, PlcBufferLayouts, PlcHeaderPreview, PlcHeaderRepairPreview, PlcValueGroup, StationHeaderSample, ZeroDataCleanupPreview,
-    ZeroDataCleanupSelection, assess_plc_header, find_missing_plc_header, is_two_unnamed_zeros, two_unnamed_values,
+    BufferHeaderCheck, MissingPlcHeader, PlcBufferLayout, PlcBufferLayouts, PlcHeaderPreview, PlcHeaderRepairPreview, PlcHeaderSampleScope, PlcValueGroup, StationHeaderSample, ZeroDataCleanupPreview,
+    ZeroDataCleanupSelection, assess_plc_header, find_missing_plc_header, is_two_unnamed_zeros,
 )
 
 _HISTORY_DAYS = 7
 _HISTORY_LIMIT = 1500
+_RECENT_LAYOUT_ID_SPAN = 20_000_000
+_RECENT_LAYOUT_LIMIT = 600
 _HISTORY_WINDOWS = 10
 _WINDOW_IDS = 300_000
 _BUFFER_BATCH = 2000
@@ -281,14 +283,55 @@ def _processed_evidence(conn: Connection, database: str, damaged: MissingPlcHead
         conn, table, ['DATA'], 'AND StationOP = :op AND PROCESSING_ERROR = 0 AND DATA IS NOT NULL',
         {**history, 'op': scope['op']},
     )
+    return len(rows), _named_header_matches(rows, damaged, 'TA_BUFFER_TABLE_DONE')
+
+
+def _recent_processed_layouts(conn: Connection, database: str, scope: dict):
+    # Archive IDs follow drain order. Recent successful parses can corroborate a
+    # layout even when their PLC timestamps fall outside the incident window.
+    return conn.execute(text(f"""
+        SELECT TOP ({_RECENT_LAYOUT_LIMIT}) b.[Timestamp], b.DATA
+        FROM {database}.[dbo].[TA_BUFFER_TABLE_DONE] b WITH (NOLOCK)
+        WHERE b.ID > (SELECT MAX(ID) FROM {database}.[dbo].[TA_BUFFER_TABLE_DONE] WITH (NOLOCK)) - {_RECENT_LAYOUT_ID_SPAN}
+          AND b.StationOP = :op AND b.StationID = CONVERT(varchar(100), :station)
+          AND ISNULL(b.Model, '') = :model AND ISNULL(b.DataFunction, '') = :data_function
+          AND b.PROCESSING_ERROR = 0 AND b.DATA IS NOT NULL AND b.[Timestamp] IS NOT NULL
+        ORDER BY b.ID DESC OPTION (MAXDOP 2, RECOMPILE)
+    """), scope).all()
+
+
+def _named_header_matches(rows, damaged: MissingPlcHeader, source: str, *, match_reading: bool = True):
     matches = []
     for event, data in rows:
         tokens = data.split(',')
         if len(tokens) == 2 * len(damaged.headers):
-            name = damaged.historical_name(tuple(tokens[::2]), tokens[2 * damaged.index + 1])
+            headers = tuple(tokens[::2])
+            name = (damaged.historical_name(headers, tokens[2 * damaged.index + 1])
+                    if match_reading else damaged.reference_name(headers))
             if name:
-                matches.append((name, event, 'TA_BUFFER_TABLE_DONE'))
-    return len(rows), matches
+                matches.append((name, event, source))
+    return matches
+
+
+def _buffer_evidence(conn: Connection, database: str, damaged: MissingPlcHeader, history: dict):
+    if not damaged.value.strip():
+        return 0, []
+
+    # Adjacent PLC events can be present in a different model or awaiting a mapping.
+    packed = conn.execute(text(f"""
+        SELECT COMPRESS((
+            SELECT b.[Timestamp] AS event, b.DATA AS data
+            FROM {database}.[dbo].[TA_BUFFER_TABLE] b WITH (NOLOCK)
+            WHERE b.StationOP = :op AND b.StationID = CONVERT(varchar(100), :station)
+              AND ISNULL(b.DataFunction, '') = :data_function
+              AND b.[Timestamp] BETWEEN :start AND :end
+              AND CHARINDEX(CONVERT(varchar(max), :reading), b.DATA) > 0
+            FOR JSON PATH
+        )) OPTION (MAXDOP 2, RECOMPILE)
+    """), {**history, 'reading': damaged.value.strip()[:4000]}).scalar()
+    rows = json.loads(gzip.decompress(packed).decode('utf-16-le')) if packed else []
+    events = ((datetime.fromisoformat(row['event']), row['data']) for row in rows)
+    return len(rows), _named_header_matches(events, damaged, 'TA_BUFFER_TABLE')
 
 
 def _buffer_error_rows(conn: Connection, database: str, station_op: int, station_id: str, scope: dict | None = None):
@@ -412,7 +455,7 @@ def station_header_samples(conn: Connection, db_name: str, station_op: int, stat
             field = find_missing_plc_header(row['DATA'])
         except ValueError:
             continue
-        if not field or not field.value.strip() or two_unnamed_values(row['DATA']) is not None:
+        if not field or not field.value.strip():
             continue
         key = (field.index, field.headers[:field.index], field.value, field.element)
         groups.setdefault(key, []).append(row['ID'])
@@ -571,7 +614,7 @@ def preview_plc_header_repair(conn: Connection, db_name: str, station_op: int, s
           ON o.StationOP = b.StationOP AND o.StationID = b.StationID
         WHERE b.ID = :id AND b.StationOP = :op
     """), {'id': sample_id, 'op': station_op}).one_or_none()
-    if sample and sample.PROCESSING_ERROR == 12 and two_unnamed_values(sample.DATA or '') is not None:
+    if sample and sample.PROCESSING_ERROR == 12 and is_two_unnamed_zeros(sample.DATA or ''):
         return _preview_zero_data_cleanup(conn, database, station_op, sample.StationID)
 
     damaged = find_missing_plc_header(sample.DATA or '') if sample else None
@@ -610,7 +653,34 @@ def preview_plc_header_repair(conn: Connection, db_name: str, station_op: int, s
             history['start'] = min(history['start'], event)
             history['end'] = max(history['end'], event)
 
+    layout_match = False
+    layouts = []
+    if not matches and not verify_buffer and damaged.element is not None:
+        layouts = _recent_processed_layouts(conn, database, scope)
+        checked += len(layouts)
+        matches = _named_header_matches(layouts, damaged, 'TA_BUFFER_TABLE_DONE (same DATA layout)', match_reading=False)
+        layout_match = bool(matches)
+        if layouts:
+            layout_start = min(event for event, _ in layouts)
+            layout_end = max(event for event, _ in layouts)
+
+    buffer_match = False
+    if not matches and not verify_buffer:
+        history['end'] = last_affected + timedelta(days=_HISTORY_DAYS)
+        buffer_count, matches = _buffer_evidence(conn, database, damaged, history)
+        checked += buffer_count
+        buffer_match = bool(matches)
+
+    if layouts:
+        history['start'] = min(history['start'], min(event for event, _ in layouts))
+        history['end'] = max(history['end'], max(event for event, _ in layouts))
+
     candidates, recommendation = assess_plc_header(damaged, mapping, matches, first_affected)
+    if buffer_match and recommendation == 'repair':
+        recommendation = 'buffer_match'
+    if layout_match and len(candidates) == 1:
+        recommendation = 'layout_match'
+
     sql = None
     check = None
     if recommendation == 'repair' and verify_buffer:
@@ -622,9 +692,15 @@ def preview_plc_header_repair(conn: Connection, db_name: str, station_op: int, s
             sql = _update_sql(database, scope, ids, damaged, candidates[0].name, groups=groups)
     elif recommendation == 'repair' and sample.PROCESSING_ERROR == 12:
         sql = _update_sql(database, scope, [record_id for record_id, _ in affected], damaged, candidates[0].name)
+    sample_scope = None
+    if damaged.element is not None:
+        sample_scope = PlcHeaderSampleScope(
+            ','.join(damaged.headers), str(min(record_id for record_id, _ in affected)),
+            str(max(record_id for record_id, _ in affected)), sample.PROCESSING_ERROR, sample.ERROR_MESSAGE,
+        )
     return PlcHeaderRepairPreview(
         sample.StationID, damaged.element, damaged.index + 1, len(affected),
         first_affected, last_affected, history['start'], history['end'], checked,
         candidates, recommendation, sql, scope['model'], scope['data_function'], damaged.value, others,
-        hints if not matches else [], check,
+        hints if not matches else [], check, sample_scope,
     )

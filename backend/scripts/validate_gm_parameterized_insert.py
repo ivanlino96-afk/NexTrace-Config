@@ -1,9 +1,11 @@
 """Replay the GM INSERT and its genealogy link in local SQL temporary tables."""
 
+import argparse
 import hashlib
 import json
 import re
 from collections import defaultdict
+from math import ceil
 from pathlib import Path
 from statistics import median
 
@@ -14,7 +16,10 @@ CONFIG_PATH = Path(__file__).resolve().parents[1] / "db_config.json"
 ORIGINAL_GATE = "IF @StationOP IN (1100, 1105) AND @Debug = 0"
 PILOT_GATE = "IF @StationOP IN (1015, 1100, 1105) AND @Debug = 0"
 VALIDATED_GATE = "IF @StationOP IN (1000, 1005, 1010, 1015, 1050, 1055, 1100, 1105) AND @Debug = 0"
+LOWER_ASSEMBLY_OPS = frozenset({1020, 1040, 1045})
+LOWER_ASSEMBLY_GATE = "IF @StationOP IN (1000, 1005, 1010, 1015, 1020, 1040, 1045, 1050, 1055, 1100, 1105) AND @Debug = 0"
 ORIGINAL_HASH = "cbbd01044d0728ab4b302129d04bb3a62f723071a8051b9d18508e605730d848"
+LOWER_ASSEMBLY_ORIGINAL_HASH = "53d2857b31f5e02ba2d135d61a86ffd1e3c6fc35af9550fcdb59f9eb18bf5e40"
 FIXED_FIELDS = {
     "Timestamp": ("TIMESTAMP", "datetime2(3)"), "PLCID": ("PLCID", "varchar(255)"),
     "StationOP": ("StationOP", "int"), "StationID": ("StationID", "varchar(50)"),
@@ -73,7 +78,7 @@ def statement_blocks(body):
     return preparation, branch, genealogy
 
 
-def read_samples(cursor):
+def read_samples(cursor, target_ops=None):
     mappings = defaultdict(set)
     groups = {}
     for op, station, group, raw in cursor.execute("""
@@ -82,6 +87,8 @@ def read_samples(cursor):
         JOIN dbo.TA_LINE_OPERATION_MAPPING m WITH (NOLOCK) ON m.LINE_OPERATION = o.ID
         WHERE ISNULL(o.Deleted, 0) = 0 AND o.StationOP IS NOT NULL
     """):
+        if target_ops is not None and op not in target_ops:
+            continue
         if not raw or not re.fullmatch(r"\d{3}", raw.strip()):
             raise ValueError("Review a nonstandard destination in the active mapping.")
         mappings[op, station].add(raw.strip())
@@ -130,8 +137,9 @@ def read_samples(cursor):
     links = defaultdict(list)
     for trace_id, data_id, genealogy_id in cursor.execute(f"""
         SELECT Traceability_ID, Data_ID, Genealogy_ID
-        FROM dbo._GEN_TRACEABILITY WITH (NOLOCK, INDEX(IX__GEN_TRACEABILITY_Traceability_ID))
+        FROM dbo._GEN_TRACEABILITY WITH (NOLOCK, INDEX(IX__GEN_TRACEABILITY_Traceability_ID), FORCESEEK)
         WHERE Traceability_ID IN ({placeholders})
+        OPTION (MAXDOP 1)
     """, *trace_ids):
         links[trace_id].append((data_id, genealogy_id))
     linked_samples = [(fixed, values, links[trace_id], group) for trace_id, fixed, values, group in samples]
@@ -247,7 +255,53 @@ def check_sample(local, batches, sample, debug=False, expected_route=True, expec
     return timings
 
 
+def replay_lower_assembly(local, blocks, samples):
+    baseline = ("Legacy", local_batch(blocks, "Legacy", VALIDATED_GATE))
+    candidate = ("Candidate", local_batch(blocks, "Candidate", LOWER_ASSEMBLY_GATE))
+    batches = (baseline, candidate)
+    for op in sorted(LOWER_ASSEMBLY_OPS):
+        op_samples = [sample for sample in samples if sample[0]["StationOP"] == op]
+        if not op_samples or not any(sample[2] for sample in op_samples):
+            raise AssertionError(f"Missing historical samples or genealogy for OP {op}.")
+
+        timings = defaultdict(list)
+        eligible_count = 0
+        for index, sample in enumerate(op_samples):
+            eligible = all(sample[0][key] in (0, 1) for key in ("Status", "FTQ_FirstTime", "FTC"))
+            observed = check_sample(local, batches if index % 2 == 0 else batches[::-1], sample,
+                                    expected_route=eligible)
+            if eligible:
+                eligible_count += 1
+                for route, duration in observed.items():
+                    timings[route].append(duration)
+        if not eligible_count:
+            raise AssertionError(f"The candidate did not use the parameterized route for OP {op}.")
+
+        edge_sample = next((sample for sample in op_samples if sample[2] and sample[1]
+                            and all(sample[0][key] in (0, 1) for key in ("Status", "FTQ_FirstTime", "FTC"))), None)
+        if edge_sample is None:
+            raise AssertionError(f"Missing eligible sample with genealogy and mapped values for OP {op}.")
+        fixed, values, links, group = edge_sample
+        for value, expected_route in ((None, True), ("", True), ("O''Brien", False)):
+            check_sample(local, batches, (fixed, values + [{"n": "399", "v": value}], links, group),
+                         expected_route=expected_route)
+        check_sample(local, batches, (fixed, values + [values[0]], links, group),
+                     expected_route=False, expected_error=264)
+        check_sample(local, batches, (fixed, values, links, group), debug=True, expected_route=False)
+        check_sample(local, batches, (fixed, [], links, group))
+        print(json.dumps({"op": op, "historical_records": len(op_samples), "parameterized": eligible_count,
+                          "genealogy_links": sum(len(sample[2]) for sample in op_samples),
+                          "column_shapes": len({tuple(item["n"] for item in sample[1]) for sample in op_samples}),
+                          "insert_median_us": {route: median(times) for route, times in timings.items()},
+                          "insert_p95_us": {route: sorted(times)[ceil(len(times) * .95) - 1]
+                                            for route, times in timings.items()},
+                          "edge_cases": 6}), flush=True)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lower-assembly", action="store_true", help="Replay OPs 1020, 1040 and 1045.")
+    args = parser.parse_args()
     with connect_source() as source, pyodbc.connect(
         "DRIVER={ODBC Driver 18 for SQL Server};SERVER=lpc:localhost;DATABASE=tempdb;"
         "Trusted_Connection=yes;Encrypt=Optional;TrustServerCertificate=yes",
@@ -264,14 +318,21 @@ def main():
         installed = prod.execute("""
             SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo._TA_PARSE_RESULT_NHC'))
         """).fetchval()
-        original = installed.replace(VALIDATED_GATE, ORIGINAL_GATE).replace(PILOT_GATE, ORIGINAL_GATE)
-        if hashlib.sha256(original.encode("utf-16-le")).hexdigest() != ORIGINAL_HASH:
+        original = installed.replace("ALTER PROCEDURE [dbo].[_TA_PARSE_RESULT_NHC]",
+                                     "CREATE PROCEDURE [dbo].[_TA_PARSE_RESULT_NHC]")
+        original = original.replace(LOWER_ASSEMBLY_GATE, ORIGINAL_GATE).replace(
+            VALIDATED_GATE, ORIGINAL_GATE).replace(PILOT_GATE, ORIGINAL_GATE)
+        expected_hash = LOWER_ASSEMBLY_ORIGINAL_HASH if args.lower_assembly else ORIGINAL_HASH
+        if hashlib.sha256(original.encode("utf-16-le")).hexdigest() != expected_hash:
             raise ValueError("The deployed definition has not been reviewed for this replay.")
         blocks = statement_blocks(original)
-        samples, all_fields, mapped_ops = read_samples(prod)
+        samples, all_fields, mapped_ops = read_samples(prod, LOWER_ASSEMBLY_OPS if args.lower_assembly else None)
         print(f"Read {len(samples)} historical rows from {len(mapped_ops)} mapped operations.", flush=True)
         create_tables(prod, local, all_fields)
         print("Local traceability and genealogy copies ready.", flush=True)
+        if args.lower_assembly:
+            replay_lower_assembly(local, blocks, samples)
+            return
         legacy = ("Legacy", local_batch(blocks, "Legacy"))
         batches = [legacy, ("Candidate", local_batch(blocks, "Candidate", VALIDATED_GATE))]
         pilot = [legacy, ("Candidate", local_batch(blocks, "Candidate", PILOT_GATE))]

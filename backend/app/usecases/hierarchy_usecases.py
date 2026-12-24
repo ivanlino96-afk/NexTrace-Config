@@ -1,10 +1,11 @@
 from typing import List, Optional
 from ..domain.plc_header_repair import PlcBufferLayouts, PlcHeaderPreview, StationHeaderSample, ZeroDataCleanupPreview, ZeroDataCleanupSelection
 from ..domain.entities import LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, GroupComponentsResult
-from ..domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot
+from ..domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot, QueuedEmptyTokenRepairPreview
 from ..domain.entities import (
     IndividualRecordPullJobCreated, IndividualRecordPullJobSetup,
     IndividualRecordPullSourceChange, IndividualRecordPullSourceState,
+    EmptyHeaderBufferScope, EmptyHeaderBufferPage,
 )
 from ..domain.repositories import (
     ICellRepository,
@@ -279,8 +280,15 @@ class TraceAuditUseCase:
         """Get the most recent records from TA_BUFFER_TABLE with payload and error information"""
         return self.repository.get_buffer_records(top)
 
-    def preview_queued_empty_token_repair(self, db_name: str, station_op: int) -> tuple[int, str | None]:
-        return self.repository.preview_queued_empty_token_repair(db_name, station_op)
+    def preview_queued_empty_token_repair(
+        self, db_name: str, station_op: int, after_id: int | None = None, through_id: int | None = None,
+    ) -> QueuedEmptyTokenRepairPreview:
+        return self.repository.preview_queued_empty_token_repair(db_name, station_op, after_id, through_id)
+
+    def scan_empty_header_buffer_page(
+        self, db_name: str, station_op: int, scope: EmptyHeaderBufferScope, after_id: int, through_id: int | None,
+    ) -> EmptyHeaderBufferPage:
+        return self.repository.scan_empty_header_buffer_page(db_name, station_op, scope, after_id, through_id)
 
     def preview_zero_data_cleanup(
         self, db_name: str, station_op: int, selection: ZeroDataCleanupSelection | None,

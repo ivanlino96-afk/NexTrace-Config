@@ -1,10 +1,10 @@
 import { IHierarchyRepository, IDbConfigRepository, ITraceAuditRepository, IIndexHealthRepository, IFixAdvisorRepository } from '../../domain/repositories';
 import type { RecordPullRouting, RecordPullSetup } from '../../domain/repositories';
 import { ApiService } from '../datasources/api';
-import type { IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, LookupFilter, WizardAnalysisStatus, ZeroDataCleanupScope } from '../../domain/entities';
+import type { IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, LookupFilter, WizardAnalysisStatus, ZeroDataCleanupScope, EmptyHeaderBufferScope } from '../../domain/entities';
 import { recordPullDatabasesByJob } from '../../domain/processMonitor';
 import { buildZeroDataCleanupPreview, isBlankOrZeroData } from '../../domain/zeroDataCleanup';
-import { plcHeaderMarkersInData, plcHeaderMarkerText, type PlcBufferLayout, type PlcBufferLayouts, type PlcHeaderMarker } from '../../domain/plcHeaderEdit';
+import { plcHeaderMarkersInData, plcHeaderMarkerText, type PlcBufferLayout, type PlcBufferLayouts, type PlcHeaderMarker, type PlcHeaderSampleLookup } from '../../domain/plcHeaderEdit';
 import {
   LineCell,
   AssemblyDef,
@@ -103,6 +103,10 @@ export class HierarchyRepositoryImpl implements IHierarchyRepository {
 }
 
 export class DbConfigRepositoryImpl implements IDbConfigRepository {
+  getActiveDrains(signal: AbortSignal) {
+    return ApiService.getActiveDrains(signal);
+  }
+
   async getConfig(): Promise<DbConfig> {
     return ApiService.getDbConfig();
   }
@@ -190,8 +194,15 @@ export class DbConfigRepositoryImpl implements IDbConfigRepository {
 }
 
 export class TraceAuditRepositoryImpl implements ITraceAuditRepository {
-  previewQueuedEmptyTokenRepair(stationOp: number, dbName: string, signal: AbortSignal) {
-    return ApiService.previewQueuedEmptyTokenRepair(stationOp, dbName, signal);
+  previewQueuedEmptyTokenRepairPage(stationOp: number, dbName: string, afterId: number, throughId: number | null, signal: AbortSignal) {
+    return ApiService.previewQueuedEmptyTokenRepairPage(stationOp, dbName, afterId, throughId, signal);
+  }
+
+  scanEmptyHeaderBufferPage(
+    stationOp: number, dbName: string, scope: EmptyHeaderBufferScope,
+    afterId: number, throughId: number | null, signal: AbortSignal,
+  ) {
+    return ApiService.scanEmptyHeaderBufferPage(stationOp, dbName, scope, afterId, throughId, signal);
   }
 
   stationHeaderSamples(stationOp: number, stationId: string, dbName: string, signal: AbortSignal) {
@@ -238,11 +249,12 @@ export class TraceAuditRepositoryImpl implements ITraceAuditRepository {
     return buildZeroDataCleanupPreview(scope, records, latestId, patterns);
   }
 
-  async scanPlcHeaderMarkers(stationOp: number, dbName: string, signal: AbortSignal) {
+  async scanPlcHeaderMarkers(stationOp: number, dbName: string, signal: AbortSignal, stationId?: string) {
     const filters: LookupFilter[] = [
       { column: 'StationOP', operator: '=', value: String(stationOp), value2: '' },
       { column: 'DATA', operator: 'LIKE', value: plcHeaderMarkerText, value2: '' },
     ];
+    if (stationId) filters.push({ column: 'StationID', operator: '=', value: stationId, value2: '' });
     const markers = new Map<string, PlcHeaderMarker>();
     for await (const { ID, DATA, StationID } of this.lookupBufferRows(dbName, filters, signal)) {
       if (!ID || !DATA || !StationID) continue;
@@ -254,6 +266,49 @@ export class TraceAuditRepositoryImpl implements ITraceAuditRepository {
       }
     }
     return [...markers.values()].sort((a, b) => b.records - a.records);
+  }
+
+  async getPlcHeaderSampleScope(selection: PlcHeaderSampleLookup, signal: AbortSignal) {
+    const position = 2 * (selection.pairPosition - 1);
+    const filters: LookupFilter[] = [
+      { column: 'StationOP', operator: '=', value: String(selection.stationOp), value2: '' },
+      { column: 'StationID', operator: '=', value: selection.stationId, value2: '' },
+    ];
+    const { rows: [reference] } = await ApiService.runLookupQuery({
+      db: selection.dbName, table: 'TA_BUFFER_TABLE', top: 1,
+      filters: [...filters, { column: 'ID', operator: '=', value: String(selection.sampleId), value2: '' }],
+    }, signal);
+    const fields = reference?.DATA?.split(',') ?? [];
+    const marker = fields[position];
+    if (!reference?.ID || !plcHeaderMarkersInData(reference.DATA ?? '').includes(marker)
+      || fields[position + 1] !== selection.reading || (reference.Model ?? '') !== selection.model
+      || (reference.DataFunction ?? '') !== selection.dataFunction) {
+      throw new Error('The sample changed. Find the original header again.');
+    }
+    const headers = fields.filter((_, index) => index % 2 === 0).join(',');
+    let oldest = BigInt(reference.ID);
+    let latest = oldest;
+    const error = reference.PROCESSING_ERROR === null ? null : Number(reference.PROCESSING_ERROR);
+    if (error === 12) {
+      filters.push(
+        { column: 'DATA', operator: 'LIKE', value: marker, value2: '' },
+        { column: 'PROCESSING_ERROR', operator: '=', value: '12', value2: '' },
+      );
+      for await (const row of this.lookupBufferRows(selection.dbName, filters, signal)) {
+        if (!row.ID || !row.DATA || (row.Model ?? '') !== selection.model
+          || (row.DataFunction ?? '') !== selection.dataFunction || row.ERROR_MESSAGE !== reference.ERROR_MESSAGE) continue;
+        const tokens = row.DATA.split(',');
+        if (tokens.length !== fields.length || tokens[position + 1] !== selection.reading
+          || tokens.filter((_, index) => index % 2 === 0).join(',') !== headers) continue;
+        const id = BigInt(row.ID);
+        if (id < oldest) oldest = id;
+        if (id > latest) latest = id;
+      }
+    }
+    return {
+      headers, oldest_id: String(oldest), latest_id: String(latest),
+      processing_error: error, error_message: reference.ERROR_MESSAGE ?? null,
+    };
   }
 
   async scanPlcBufferLayouts(stationOp: number, dbName: string, marker: PlcHeaderMarker, signal: AbortSignal): Promise<PlcBufferLayouts> {

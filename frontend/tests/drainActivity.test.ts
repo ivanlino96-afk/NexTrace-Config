@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { drainRangeKey, drainStatusByRange, mergeDrainErrorBreakdown, observeDrainRate, runningDrainsByOp } from '../src/presentation/viewmodels/drainActivity';
+import { drainRangeKey, drainStatusByRange, mergeDrainErrorBreakdown, observeDrainRate, pausedDrainForRepair, runningDrainsByOp } from '../src/presentation/viewmodels/drainActivity';
 
 type Input = Parameters<typeof runningDrainsByOp>[0][number];
 const drain = (overrides: Partial<Input>): Input => ({
@@ -38,6 +38,17 @@ assert.equal(drainStatusByRange([rangeDrain({ phase: 'error' })], 1910, 'NexTrac
 assert.equal(drainStatusByRange([rangeDrain({ stationOp: 1870 })], 1910, 'NexTrace_CD6').size, 0);
 assert.equal(drainStatusByRange([rangeDrain({ dbName: 'NexTrace_GM' })], 1910, 'NexTrace_CD6').size, 0);
 assert.equal(drainStatusByRange([rangeDrain({ dateRange: undefined })], 1910, 'NexTrace_CD6').size, 0);
+
+const pausedRange = { ...rangeDrain({ phase: 'paused' }), runId: 'first' };
+const otherRange = { ...pausedRange, runId: 'second', dateRange: { from: 'c', to: 'd' } };
+assert.equal(pausedDrainForRepair([pausedRange], 'nextrace_cd6', 1910), pausedRange);
+assert.equal(pausedDrainForRepair([pausedRange, otherRange], 'NexTrace_CD6', 1910), undefined);
+assert.equal(pausedDrainForRepair([pausedRange, otherRange], 'NexTrace_CD6', 1910, 'second'), otherRange);
+assert.equal(pausedDrainForRepair([pausedRange], 'NexTrace_CD6', 1910, 'second'), undefined);
+assert.equal(pausedDrainForRepair([pausedRange], 'NexTrace_GM', 1910, 'first'), undefined);
+assert.equal(pausedDrainForRepair([pausedRange], 'NexTrace_CD6', 1915, 'first'), undefined);
+assert.equal(pausedDrainForRepair([{ ...pausedRange, cancelRequested: true }], 'NexTrace_CD6', 1910), undefined);
+assert.equal(pausedDrainForRepair([{ ...pausedRange, phase: 'running' }], 'NexTrace_CD6', 1910), undefined);
 
 const rateSnapshot = (processed: number, errors = 0) => ({ processed_total: processed, errors_total: errors });
 const opening = observeDrainRate(undefined, rateSnapshot(4_000, 200), 0);

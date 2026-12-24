@@ -48,7 +48,9 @@ export default function QueuedEmptyTokenRepair({ stationOp, dbName, onConfirmSql
             exit={{ opacity: 0, y: -15 }}
             className={`text-xs ${state.status === 'error' ? 'text-rose-600 dark:text-rose-400' : 'text-slate-600 dark:text-slate-300'}`}
           >
-            {state.status === 'scanning' && 'Checking pending records for trailing empty tokens…'}
+            {state.status === 'scanning' && (state.scanned > 0
+              ? `${state.scanned.toLocaleString()} pending records checked. Analysis in progress…`
+              : 'Checking pending records for trailing empty tokens…')}
             {preview && (preview.records > 0
               ? `${preview.records.toLocaleString()} pending records with trailing empty tokens.`
               : 'No pending records with trailing empty tokens.')}

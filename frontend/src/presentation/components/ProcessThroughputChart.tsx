@@ -118,7 +118,7 @@ export default function ProcessThroughputChart({ series, now }: ProcessThroughpu
                   d={path}
                   className={colors[colorIndex]}
                   stroke="currentColor"
-                  strokeWidth={hitPoint && hitLine?.series.id === item.id ? 3 : 2}
+                  strokeWidth={item.source === 'Parser' || hitPoint && hitLine?.series.id === item.id ? 3 : 2}
                   opacity={hitPoint && hitLine?.series.id !== item.id ? 0.35 : 1}
                   strokeLinecap="round"
                   strokeDasharray={item.source === 'Drain' ? '5 3' : undefined}
@@ -181,7 +181,7 @@ export default function ProcessThroughputChart({ series, now }: ProcessThroughpu
           {focused && processLabel(focused)} · {timeFormat.format(latest.at)} · {rateFormat.format(latest.rate)} records/min
         </p>
       )}
-      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">Record Pull counts completed loads per minute. Drains use the rate from recent batches.</p>
+      <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">GM parser counts completed buffer records. Record Pull shows arrivals. Drains use recent batch rates.</p>
     </section>
   );
 }

@@ -99,7 +99,7 @@ export function useDrainManager(
         : session.phase === 'interrupted' ? (session.errorMsg || 'Interrupted by a backend restart. Resume after reviewing the saved state.') : session.errorMsg,
       onStop: active ? () => stop(session.runId) : undefined,
       onPause: active && !session.stopping && !session.pauseRequested ? () => { void pause(session.runId); } : undefined,
-      onResume: session.phase === 'paused' ? () => retry(session.runId) : undefined,
+      onResume: session.phase === 'paused' ? () => retry(session.runId, true) : undefined,
       onRetry: statusForDrain(session) === 'error' && !session.cancelRequested ? () => retry(session.runId) : undefined,
       onDismiss: active ? undefined : () => dismiss(session.runId),
     });
@@ -551,10 +551,12 @@ export function useDrainManager(
     }
   };
 
-  const retry = (runId: string) => {
+  const retry = (runId: string, pausedOnly = false) => {
     const session = drainsRef.current[runId];
-    if (!session || (session.phase !== 'paused' && statusForDrain(session) !== 'error') || session.cancelRequested || controllers.current[runId]) return;
+    if (!session || session.cancelRequested || controllers.current[runId]) return false;
+    if (session.phase !== 'paused' && (pausedOnly || statusForDrain(session) !== 'error')) return false;
     beginDrain(session.stationOp, session.stationName, session.dbName, !!session.recoveryQueue, session.dateRange, session);
+    return true;
   };
 
   return {
@@ -576,5 +578,6 @@ export function useDrainManager(
     reenableJob,
     refreshJob,
     refreshLiveStats,
+    resumePaused: (runId: string) => retry(runId, true),
   };
 }

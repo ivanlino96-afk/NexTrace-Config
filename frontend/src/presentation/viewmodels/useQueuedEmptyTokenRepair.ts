@@ -3,7 +3,8 @@ import { wizardErrorAnalysisUseCase } from '../../di';
 import type { QueuedEmptyTokenRepairPreview } from '../../domain/entities';
 
 type RepairState =
-  | { status: 'idle' | 'scanning' | 'applying' }
+  | { status: 'idle' | 'applying' }
+  | { status: 'scanning'; scanned: number }
   | { status: 'ready'; preview: QueuedEmptyTokenRepairPreview }
   | { status: 'applied'; records: number }
   | { status: 'error'; message: string };
@@ -18,9 +19,11 @@ export function useQueuedEmptyTokenRepair(stationOp: number, dbName: string) {
     if (scan.current || state.status === 'applying') return;
     const request = new AbortController();
     scan.current = request;
-    setState({ status: 'scanning' });
+    setState({ status: 'scanning', scanned: 0 });
     try {
-      const preview = await wizardErrorAnalysisUseCase.previewQueuedEmptyTokenRepair(stationOp, dbName, request.signal);
+      const preview = await wizardErrorAnalysisUseCase.previewQueuedEmptyTokenRepair(
+        stationOp, dbName, request.signal, scanned => setState({ status: 'scanning', scanned }),
+      );
       if (!request.signal.aborted) setState({ status: 'ready', preview });
     } catch (error: unknown) {
       if (!request.signal.aborted) {

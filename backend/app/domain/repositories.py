@@ -3,10 +3,11 @@ from typing import List, Optional
 from .entities import SiteInfo, LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, BufferRecord, GroupComponentsResult, WorkflowProject, Plant, Client, Area, AreaFlowNode, AreaFlowEdge
 from .fix_advisor_entities import FixCatalogEntry
 from .plc_header_repair import PlcBufferLayouts, PlcHeaderPreview, StationHeaderSample, ZeroDataCleanupPreview, ZeroDataCleanupSelection
-from .entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot
+from .entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot, QueuedEmptyTokenRepairPreview
 from .entities import (
     IndividualRecordPullJobCreated, IndividualRecordPullJobSetup,
     IndividualRecordPullSourceChange, IndividualRecordPullSourceState,
+    EmptyHeaderBufferScope, EmptyHeaderBufferPage,
 )
 
 class ICellRepository(ABC):
@@ -169,7 +170,15 @@ class ITraceRepository(ABC):
         pass
 
     @abstractmethod
-    def preview_queued_empty_token_repair(self, db_name: str, station_op: int) -> tuple[int, str | None]:
+    def preview_queued_empty_token_repair(
+        self, db_name: str, station_op: int, after_id: int | None = None, through_id: int | None = None,
+    ) -> QueuedEmptyTokenRepairPreview:
+        pass
+
+    @abstractmethod
+    def scan_empty_header_buffer_page(
+        self, db_name: str, station_op: int, scope: EmptyHeaderBufferScope, after_id: int, through_id: int | None,
+    ) -> EmptyHeaderBufferPage:
         pass
 
     @abstractmethod

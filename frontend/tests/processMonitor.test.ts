@@ -1,7 +1,34 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { RecordPullDestination, RecordPullGroup } from '../src/domain/entities';
-import { processDatabaseFamilies, processJobFamilies, recordPullDatabasesByJob } from '../src/domain/processMonitor';
+import { measureParserRate, processDatabaseFamilies, processJobFamilies, recordPullDatabasesByJob, type ParserRateReading } from '../src/domain/processMonitor';
+
+function parserSample(seconds: number, completed: number) {
+  return { sampled_at: new Date(seconds * 1_000).toISOString(), completed_count: completed };
+}
+
+test('measures completed records over a full minute using SQL sample timestamps', () => {
+  let reading = measureParserRate(undefined, parserSample(0, 100_000));
+  for (let seconds = 7; seconds < 60; seconds += 7) {
+    reading = measureParserRate(reading, parserSample(seconds, 100_000 + seconds * 125));
+    assert.equal(reading.rate, null);
+  }
+  reading = measureParserRate(reading, parserSample(63, 107_875));
+  assert.equal(reading.rate, 7_500);
+  reading = measureParserRate(reading, parserSample(70, 108_750));
+  assert.equal(reading.rate, 7_500);
+});
+
+test('reports real zero activity and discards baselines across counter resets or polling gaps', () => {
+  let reading: ParserRateReading | undefined;
+  for (let seconds = 0; seconds <= 60; seconds += 5) {
+    reading = measureParserRate(reading, parserSample(seconds, 1_000));
+  }
+  assert.equal(reading?.rate, 0);
+  assert.equal(measureParserRate(reading, parserSample(65, 3)).rate, null);
+  assert.equal(measureParserRate(reading, parserSample(90, 1_100)).rate, null);
+  assert.equal(measureParserRate(reading, null).rate, null);
+});
 
 test('recognizes configured database variants without matching partial names', () => {
   assert.deepEqual(processDatabaseFamilies(['NexTrace_CD6Manual', 'NexTrace_CD6Power', 'CD6_Actuators']), ['CD6']);

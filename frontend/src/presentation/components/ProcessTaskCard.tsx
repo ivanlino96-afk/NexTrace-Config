@@ -15,7 +15,7 @@ interface ProcessTaskCardProps {
   activeDb: string;
   togglingJob: boolean;
   onOpenTask: (id: string) => void;
-  onFixError: (stationOp: number, errorCode: number) => void;
+  onFixError: (stationOp: number, errorCode: number, runId: string) => void;
   onForceKill: (runId: string) => void;
   onReenableJob: (dbName: string) => void;
   onRefreshLiveStats: (runId: string) => void;
@@ -115,7 +115,7 @@ export default function ProcessTaskCard({
                       <span className="font-bold tabular-nums text-slate-900 dark:text-white">{error.count.toLocaleString()}</span>
                       <button type="button" disabled={drain.dbName !== activeDb}
                         title={drain.dbName !== activeDb ? `Select ${drain.dbName} before opening the wizard` : 'Open Fix Error Wizard'}
-                        onClick={() => onFixError(drain.stationOp, error.code)}
+                        onClick={() => onFixError(drain.stationOp, error.code, drain.runId)}
                         className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-sky-50 px-2 py-1 font-semibold text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-sky-900/20 dark:text-sky-300">
                         <Wrench className="h-3.5 w-3.5" /> Fix
                       </button>

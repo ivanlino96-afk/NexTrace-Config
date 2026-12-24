@@ -5,14 +5,16 @@ SET XACT_ABORT ON;
 SET LOCK_TIMEOUT 3000;
 SET DEADLOCK_PRIORITY LOW;
 
--- VALIDATED promotes the pilot to the eight reviewed OPs. Its rollback restores the pilot.
+-- LOWER_ASSY builds on VALIDATED and rolls back to its eight reviewed OPs.
 DECLARE @Stage varchar(10) = 'PILOT';
 DECLARE @Action varchar(8) = 'PREVIEW';
 DECLARE @ProcedureId int = OBJECT_ID(N'dbo._TA_PARSE_RESULT_NHC', N'P');
 DECLARE @OriginalHash binary(32) = 0xCBBD01044D0728AB4B302129D04BB3A62F723071A8051B9D18508E605730D848;
+DECLARE @LowerAssemblyOriginalHash binary(32) = 0x53D2857B31F5E02BA2D135D61A86FFD1E3C6FC35AF9550FCDB59F9EB18BF5E40;
 DECLARE @OriginalGate nvarchar(100) = N'IF @StationOP IN (1100, 1105) AND @Debug = 0';
 DECLARE @PilotGate nvarchar(100) = N'IF @StationOP IN (1015, 1100, 1105) AND @Debug = 0';
 DECLARE @ValidatedGate nvarchar(100) = N'IF @StationOP IN (1000, 1005, 1010, 1015, 1050, 1055, 1100, 1105) AND @Debug = 0';
+DECLARE @LowerAssemblyGate nvarchar(120) = N'IF @StationOP IN (1000, 1005, 1010, 1015, 1020, 1040, 1045, 1050, 1055, 1100, 1105) AND @Debug = 0';
 DECLARE @CreateHeader nvarchar(100) = N'CREATE PROCEDURE [dbo].[_TA_PARSE_RESULT_NHC]';
 DECLARE @AlterHeader nvarchar(100) = N'ALTER PROCEDURE [dbo].[_TA_PARSE_RESULT_NHC]';
 
@@ -22,8 +24,8 @@ IF DB_NAME() <> N'NexTrace_GM'
 IF @Action IS NULL OR @Action NOT IN ('PREVIEW', 'APPLY', 'ROLLBACK')
     THROW 51001, 'Use PREVIEW, APPLY, or ROLLBACK.', 1;
 
-IF @Stage IS NULL OR @Stage NOT IN ('PILOT', 'VALIDATED')
-    THROW 51007, 'Use PILOT or VALIDATED.', 1;
+IF @Stage IS NULL OR @Stage NOT IN ('PILOT', 'VALIDATED', 'LOWER_ASSY')
+    THROW 51007, 'Use PILOT, VALIDATED, or LOWER_ASSY.', 1;
 
 DECLARE @Installed nvarchar(max);
 SELECT @Installed = REPLACE(m.definition COLLATE Latin1_General_100_BIN2, @AlterHeader, @CreateHeader)
@@ -33,15 +35,19 @@ WHERE m.object_id = @ProcedureId AND m.uses_ansi_nulls = 1 AND m.uses_quoted_ide
 IF @Installed IS NULL
     THROW 51002, 'The reviewed GM parser or its module settings are unavailable.', 1;
 
-DECLARE @BaselineGate nvarchar(100) = CASE WHEN @Stage = 'VALIDATED' THEN @PilotGate ELSE @OriginalGate END;
-DECLARE @CandidateGate nvarchar(100) = CASE WHEN @Stage = 'VALIDATED' THEN @ValidatedGate ELSE @PilotGate END;
+DECLARE @BaselineGate nvarchar(120) = CASE @Stage
+    WHEN 'LOWER_ASSY' THEN @ValidatedGate WHEN 'VALIDATED' THEN @PilotGate ELSE @OriginalGate END;
+DECLARE @CandidateGate nvarchar(120) = CASE @Stage
+    WHEN 'LOWER_ASSY' THEN @LowerAssemblyGate WHEN 'VALIDATED' THEN @ValidatedGate ELSE @PilotGate END;
 DECLARE @IsApplied bit = CASE WHEN CHARINDEX(@CandidateGate, @Installed COLLATE Latin1_General_100_BIN2) > 0
     THEN 1 ELSE 0 END;
-DECLARE @InstalledGate nvarchar(100) = CASE WHEN @IsApplied = 1 THEN @CandidateGate ELSE @BaselineGate END;
+DECLARE @InstalledGate nvarchar(120) = CASE WHEN @IsApplied = 1 THEN @CandidateGate ELSE @BaselineGate END;
 DECLARE @Original nvarchar(max) = REPLACE(@Installed COLLATE Latin1_General_100_BIN2, @InstalledGate, @OriginalGate);
 DECLARE @GatePosition int = CHARINDEX(@OriginalGate, @Original COLLATE Latin1_General_100_BIN2);
 
-IF HASHBYTES('SHA2_256', @Original) <> @OriginalHash OR @GatePosition = 0
+DECLARE @ExpectedOriginalHash binary(32) = CASE WHEN @Stage = 'LOWER_ASSY'
+    THEN @LowerAssemblyOriginalHash ELSE @OriginalHash END;
+IF HASHBYTES('SHA2_256', @Original) <> @ExpectedOriginalHash OR @GatePosition = 0
    OR CHARINDEX(@OriginalGate, @Original COLLATE Latin1_General_100_BIN2, @GatePosition + LEN(@OriginalGate)) > 0
     THROW 51003, 'The GM parser differs from the definition validated for this change.', 1;
 

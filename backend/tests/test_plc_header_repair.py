@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app.data.repositories.plc_header_history import (
-    _affected_records, _preview_zero_data_cleanup, _processed_evidence, _source_evidence, _update_sql,
+    _affected_records, _buffer_evidence, _preview_zero_data_cleanup, _processed_evidence, _source_evidence, _update_sql,
     _confirmed_hint, _verify_buffer, preview_plc_header_repair, preview_zero_data_cleanup, station_header_samples,
 )
 from app.domain.plc_header_repair import ZeroDataCleanupSelection, assess_plc_header, find_missing_plc_header, is_two_unnamed_zeros
@@ -117,6 +117,101 @@ class TestPlcHeaderRepair(TestCase):
             _, matches = _processed_evidence(None, '[db]', damaged, {'op': 1441}, {})
             self.assertEqual([name for name, *_ in matches], names)
 
+    def test_buffer_evidence_requires_matching_layout_and_reading(self):
+        event = datetime(2025, 8, 11)
+        rows = [
+            f'TORQUE,1,{MARKER},07,ANGLE,2',
+            'TORQUE,1,Rundown,07,ANGLE,2',
+            'TORQUE,1,Other,08,ANGLE,2',
+            'TORQUE,1,Other,07,Speed,2',
+            'TORQUE,1,Other,07,ANGLE',
+        ]
+        conn = MagicMock()
+        conn.execute.return_value.scalar.return_value = gzip.compress(json.dumps([
+            {'event': event.isoformat(), 'data': row} for row in rows
+        ]).encode('utf-16-le'))
+        history = dict(op=1025, station='Station', data_function='10', start=event, end=event)
+        checked, matches = _buffer_evidence(conn, '[db]', self.damaged, history)
+        self.assertEqual(checked, len(rows))
+        self.assertEqual(matches, [('RUNDOWN', event, 'TA_BUFFER_TABLE')])
+        sql, params = conn.execute.call_args.args
+        self.assertEqual(params, {**history, 'reading': '07'})
+        self.assertNotIn('b.Model', str(sql))
+        self.assertNotIn('b.PROCESSING_ERROR', str(sql))
+
+    @patch('app.data.repositories.plc_header_history._processed_evidence', return_value=(0, []))
+    @patch('app.data.repositories.plc_header_history._source_evidence', return_value=(0, [], []))
+    @patch('app.data.repositories.plc_header_history._affected_records')
+    def test_preview_shows_buffer_candidates_after_no_historical_match(self, affected, source, processed):
+        event = datetime(2025, 8, 11)
+        sample = SimpleNamespace(
+            Timestamp=event, StationID='Station', Model='A', DataFunction='10',
+            PROCESSING_ERROR=12, ERROR_MESSAGE=MESSAGE, id_GROUP=7,
+            DATA=f'TORQUE,1,{MARKER},07,ANGLE,2',
+        )
+        conn = MagicMock()
+        conn.execute.return_value.one_or_none.return_value = sample
+        affected.return_value = ([(123, event)], [])
+        conn.execute.return_value.all.return_value = []
+        for mapping, names, expected in [
+            (['TORQUE', 'ANGLE'], ['RUNDOWN'], 'mapping_review'),
+            (['TORQUE', 'ANGLE', 'RUNDOWN'], ['RUNDOWN'], 'buffer_match'),
+            (['TORQUE', 'ANGLE'], ['RUNDOWN', 'OTHER'], 'ambiguous'),
+            (['TORQUE', 'ANGLE'], [], 'no_match'),
+        ]:
+            with self.subTest(expected=expected):
+                conn.execute.return_value.scalars.return_value.all.return_value = mapping
+                conn.execute.return_value.scalar.return_value = gzip.compress(json.dumps([
+                    {'event': '2025-08-15T00:00:00', 'data': f'TORQUE,1,{name},07,ANGLE,2'} for name in names
+                ]).encode('utf-16-le'))
+                result = preview_plc_header_repair(conn, 'db', 1025, 123)
+                self.assertEqual(result.recommendation, expected)
+                self.assertEqual({candidate.name for candidate in result.candidates}, set(names))
+                self.assertIsNone(result.sql)
+                self.assertEqual(result.sample_scope.headers, f'TORQUE,{MARKER},ANGLE')
+                self.assertEqual((result.sample_scope.oldest_id, result.sample_scope.latest_id), ('123', '123'))
+                self.assertEqual(result.sample_scope.error_message, MESSAGE)
+        self.assertEqual(source.call_count, 4)
+        self.assertEqual(processed.call_count, 4)
+
+    @patch('app.data.repositories.plc_header_history._buffer_evidence', return_value=(0, []))
+    @patch('app.data.repositories.plc_header_history._processed_evidence', return_value=(0, []))
+    @patch('app.data.repositories.plc_header_history._source_evidence', return_value=(0, [], []))
+    @patch('app.data.repositories.plc_header_history._affected_records')
+    def test_suggests_header_from_successful_layout_even_when_readings_differ(self, affected, source, processed, buffer):
+        event = datetime(2025, 8, 11)
+        historical = datetime(2025, 7, 1)
+        affected.return_value = ([(123, event)], [])
+        conn = MagicMock()
+        conn.execute.return_value.one_or_none.return_value = SimpleNamespace(
+            Timestamp=event, StationID='Station', Model='A', DataFunction='10', PROCESSING_ERROR=12,
+            ERROR_MESSAGE=MESSAGE, id_GROUP=7, DATA=f'EA STRAP LOT NUMBER,,{MARKER},56,Torque Retry 1,0',
+        )
+        conn.execute.return_value.scalars.return_value.all.return_value = [
+            'EA STRAP LOT NUMBER', 'SUB STRAP PART NUMBER', 'SUB STRAP LOT NUMBER', 'Torque Retry 1',
+        ]
+        matching = (historical, 'EA STRAP LOT NUMBER   ,,SUB STRAP PART NUMBER,72,Torque Retry 1,0')
+        different = (historical, 'EA STRAP LOT NUMBER,,SUB STRAP LOT NUMBER,56,Rundown Retry 1,0')
+        conn.execute.return_value.all.return_value = [matching, different]
+
+        preview = preview_plc_header_repair(conn, 'db', 1235, 123)
+
+        self.assertEqual(preview.recommendation, 'layout_match')
+        self.assertEqual([(item.name, item.records) for item in preview.candidates], [('SUB STRAP PART NUMBER', 1)])
+        self.assertEqual(preview.history_from, historical)
+        self.assertIsNone(preview.sql)
+        buffer.assert_not_called()
+        query, params = conn.execute.call_args.args
+        self.assertIn('b.PROCESSING_ERROR = 0', str(query))
+        self.assertEqual((params['op'], params['station'], params['model'], params['data_function']), (1235, 'Station', 'A', '10'))
+
+        conn.execute.return_value.all.return_value.append(
+            (historical, 'EA STRAP LOT NUMBER,,SUB STRAP LOT NUMBER,81,Torque Retry 1,0')
+        )
+        preview = preview_plc_header_repair(conn, 'db', 1235, 123)
+        self.assertEqual(preview.recommendation, 'ambiguous')
+        self.assertIsNone(preview.sql)
+
     @patch('app.data.repositories.plc_header_history._processed_evidence', return_value=(0, []))
     @patch('app.data.repositories.plc_header_history._source_evidence')
     @patch('app.data.repositories.plc_header_history._affected_records')
@@ -129,6 +224,7 @@ class TestPlcHeaderRepair(TestCase):
         conn = MagicMock()
         conn.execute.return_value.one_or_none.return_value = sample
         conn.execute.return_value.scalars.return_value.all.return_value = ['Torque', 'PRIMERA PIEZA']
+        conn.execute.return_value.scalar.return_value = None
         affected.return_value = ([(123, event)], [])
         source.return_value = (12, [], ['PRIMERA PIEZA'])
         preview = preview_plc_header_repair(conn, 'db', 1441, 123)
@@ -231,17 +327,43 @@ class TestPlcHeaderRepair(TestCase):
         self.assertEqual(preview.buffer_check.conflicts, ['OTHER'])
         self.assertIsNone(preview.sql)
 
-    def test_accepts_exactly_two_unnamed_numeric_zeros(self):
-        for data in (',0,,0.0', ' , -0.000,\t,+0', ',.00,,0E+16'):
+    def test_accepts_exactly_two_unnamed_blank_or_zero_values(self):
+        for data in (',0,,0.0', ' , -0.000,\t,+0', ',.00,,0E+16', ',0,,', ',,,'):
             with self.subTest(data=data):
                 self.assertTrue(is_two_unnamed_zeros(data))
 
         for data in (
             ',0,,1', ',0,,0.000000000000000000000001', ',1e-400,,0', 'TORQUE,0,,0',
-            ',0,,', ',0,,0,', ',0,,0,,0', ',0,Blank NAME found in PLC element(2),0',
+            ',0,,0,', ',0,,0,,0', ',0,Blank NAME found in PLC element(2),0',
         ):
             with self.subTest(data=data):
                 self.assertFalse(is_two_unnamed_zeros(data))
+
+    @patch('app.data.repositories.plc_header_history._buffer_evidence', return_value=(0, []))
+    @patch('app.data.repositories.plc_header_history._processed_evidence', return_value=(0, []))
+    @patch('app.data.repositories.plc_header_history._source_evidence', return_value=(0, [], []))
+    @patch('app.data.repositories.plc_header_history._affected_records')
+    @patch('app.data.repositories.plc_header_history._preview_zero_data_cleanup')
+    def test_two_unnamed_pairs_with_one_reading_use_plc_history(self, cleanup, affected, source, processed, buffer):
+        event = datetime(2025, 8, 11)
+        sample = SimpleNamespace(
+            Timestamp=event, StationID='Station', Model='A', DataFunction='10',
+            PROCESSING_ERROR=12, ERROR_MESSAGE='UNKNOWN COLUMN(s) ,.', id_GROUP=7, DATA=',0,,A23',
+        )
+        conn = MagicMock()
+        conn.execute.return_value.one_or_none.return_value = sample
+        conn.execute.return_value.scalars.return_value.all.return_value = []
+        affected.return_value = ([(123, event)], [])
+
+        preview = preview_plc_header_repair(conn, 'db', 1025, 123)
+
+        cleanup.assert_not_called()
+        source.assert_called_once()
+        self.assertEqual((preview.pair_position, preview.value, preview.recommendation), (2, 'A23', 'no_match'))
+
+        sample.DATA = ',0,,'
+        preview_plc_header_repair(conn, 'db', 1025, 123)
+        cleanup.assert_called_once_with(conn, '[db]', 1025, 'Station')
 
     def test_zero_cleanup_proposes_only_validated_rows_across_models(self):
         station = 'SD803117X01'

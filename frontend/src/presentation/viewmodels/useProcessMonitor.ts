@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { getProcessMonitorUseCase } from '../../di';
-import type { ProcessMonitorSnapshot } from '../../domain/entities';
-import { processDatabaseFamilies, processJobFamilies, type ProcessDatabase } from '../../domain/processMonitor';
+import type { ParserCompletionSample, ProcessMonitorSnapshot } from '../../domain/entities';
+import { measureParserRate, processDatabaseFamilies, processJobFamilies, type ParserRateReading, type ProcessDatabase } from '../../domain/processMonitor';
 import type { DrainRate } from './drainActivity';
 import type { DrainSession } from './useDrainManager';
 import type { TaskSummary } from './useTaskTray';
@@ -16,7 +16,7 @@ export interface ProcessRateSample {
 export interface ProcessRateSeries {
   id: string;
   name: string;
-  source: 'Record Pull' | 'Drain';
+  source: 'Record Pull' | 'Drain' | 'Parser';
   samples: ProcessRateSample[];
   database?: string | null;
   stationOp?: number;
@@ -27,6 +27,12 @@ interface AgentReading {
   siteKey: string;
   snapshot: ProcessMonitorSnapshot | null;
   history: ProcessMonitorSnapshot['record_pull'] | undefined;
+  parser: ParserObservations;
+}
+
+interface ParserObservations {
+  reading: ParserRateReading;
+  samples: ProcessRateSample[];
 }
 
 type MonitorJob = NonNullable<ProcessMonitorSnapshot['active_jobs']>[number];
@@ -39,6 +45,17 @@ const DRAIN_SAMPLE_MS = 5_000;
 const EMPTY_JOB_DATABASES: ReadonlyMap<string, readonly string[]> = new Map();
 export const PROCESS_HISTORY_MS = 60 * 60_000;
 export const PROCESS_CARD_GAP = 8;
+
+function observeParserCompletion(
+  previous: ParserObservations | undefined, counter: ParserCompletionSample | null | undefined, receivedAt: number,
+): ParserObservations {
+  const reading = measureParserRate(previous?.reading, counter);
+  const samples = (previous?.samples ?? []).filter(sample => sample.at >= receivedAt - PROCESS_HISTORY_MS);
+  if (reading !== previous?.reading && (reading.rate !== null || samples.at(-1)?.rate != null)) {
+    samples.push({ at: receivedAt, rate: reading.rate });
+  }
+  return { reading, samples };
+}
 
 interface ProcessPage {
   start: number;
@@ -182,20 +199,30 @@ export function useProcessMonitor(siteKey: string, open: boolean, drains: DrainS
       try {
         const snapshot = await getProcessMonitorUseCase.execute(includeHistory, controller.signal);
         if (!controller.signal.aborted) {
-          setReading(previous => ({
-            siteKey,
-            snapshot,
-            history: includeHistory ? snapshot.record_pull : previous?.siteKey === siteKey ? previous.history : undefined,
-          }));
+          const receivedAt = Date.now();
+          setReading(previous => {
+            const sameSite = previous?.siteKey === siteKey ? previous : null;
+            return {
+              siteKey,
+              snapshot,
+              history: includeHistory ? snapshot.record_pull : sameSite?.history,
+              parser: observeParserCompletion(sameSite?.parser, snapshot.gm_parser, receivedAt),
+            };
+          });
           if (snapshot.mode === 'sqlserver' && snapshot.active_jobs?.length) void readJobDatabases();
         }
       } catch {
         if (!controller.signal.aborted) {
-          setReading(previous => ({
-            siteKey,
-            snapshot: null,
-            history: previous?.siteKey === siteKey ? previous.history : undefined,
-          }));
+          const receivedAt = Date.now();
+          setReading(previous => {
+            const sameSite = previous?.siteKey === siteKey ? previous : null;
+            return {
+              siteKey,
+              snapshot: null,
+              history: sameSite?.history,
+              parser: observeParserCompletion(sameSite?.parser, null, receivedAt),
+            };
+          });
         }
       } finally {
         pending = false;
@@ -280,6 +307,14 @@ export function useProcessMonitor(siteKey: string, open: boolean, drains: DrainS
     stations: group.stations,
     samples: group.samples.map(sample => ({ at: Date.parse(sample.sampled_at), rate: sample.records_per_minute })),
   })), [history]);
+  const parserSamples = current?.parser?.samples;
+  const parserSeries = useMemo<ProcessRateSeries[]>(() => parserSamples?.length ? [{
+    id: 'gm-parser-completions',
+    name: 'Completed records',
+    source: 'Parser',
+    database: 'NexTrace_GM',
+    samples: parserSamples,
+  }] : [], [parserSamples]);
 
   return {
     jobs: current?.snapshot?.active_jobs ?? [],
@@ -288,6 +323,8 @@ export function useProcessMonitor(siteKey: string, open: boolean, drains: DrainS
     mode: current?.snapshot?.mode,
     agentStatus: current === null ? 'loading' : current.snapshot?.active_jobs ? 'ready' : 'unavailable',
     historyUnavailable: history === null || current?.snapshot === null && history === undefined,
-    series: useMemo(() => [...pullSeries, ...drainSeries], [pullSeries, drainSeries]),
+    gmParserSample: parserSamples?.at(-1),
+    gmParserAvailable: current === null || current.snapshot?.gm_parser != null,
+    series: useMemo(() => [...parserSeries, ...pullSeries, ...drainSeries], [parserSeries, pullSeries, drainSeries]),
   } as const;
 }

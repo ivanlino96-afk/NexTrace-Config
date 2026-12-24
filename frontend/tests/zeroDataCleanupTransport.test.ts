@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { build } from 'esbuild';
 import type { LookupFilter } from '../src/domain/entities';
+import { PrepareBackendRestartUseCase } from '../src/domain/usecases';
 
 test('Buffer repairs use paged Lookup when the dedicated scan routes are missing', async () => {
   const repository = new URL('../src/data/repositories/index.ts', import.meta.url);
@@ -30,7 +31,7 @@ test('Buffer repairs use paged Lookup when the dedicated scan routes are missing
     }],
   });
   const moduleUrl = `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`;
-  const { TraceAuditRepositoryImpl } = await import(moduleUrl) as typeof import('../src/data/repositories');
+  const { DbConfigRepositoryImpl, TraceAuditRepositoryImpl } = await import(moduleUrl) as typeof import('../src/data/repositories');
   const repo = new TraceAuditRepositoryImpl();
   const signal = new AbortController().signal;
   const scope = { dbName: 'Line', stationOp: 1200 };
@@ -38,6 +39,7 @@ test('Buffer repairs use paged Lookup when the dedicated scan routes are missing
   const lookups: LookupFilter[][] = [];
   let status = 404;
   let scanLayouts = false;
+  let scanSample = false;
   const marker = 'Blank NAME found in PLC element(6)';
 
   globalThis.fetch = async (input, init) => {
@@ -45,6 +47,15 @@ test('Buffer repairs use paged Lookup when the dedicated scan routes are missing
     if (path.endsWith('/zero-data-cleanup/1200')) return Response.json({ detail: status === 404 ? 'Not Found' : 'Forbidden' }, { status });
     if (path.endsWith('/plc-buffer-layouts/1200')) return Response.json({ detail: 'Not Found' }, { status: 404 });
     if (path.endsWith('/mapping/21')) return Response.json([{ NAME_IN_HEADER: 'SUB STRAP PART NUMBER' }]);
+    if (path.endsWith('/parse/active-drains')) {
+      assert.equal(init?.signal, signal);
+      return Response.json({ drains: [
+        { run_id: 'active', station_op: 1200, db_name: 'Line' },
+        { run_id: 'queued', station_op: 1205, db_name: 'Line', queued: true },
+        { run_id: 'interrupted', station_op: 1210, db_name: 'Line', interrupted: true },
+        { run_id: 'paused', station_op: 1215, db_name: 'Line', paused: true },
+      ] });
+    }
     assert.equal(path, '/api/v1/lookup/query');
     assert.equal(init?.method, 'POST');
     assert.equal(init.signal, signal);
@@ -52,6 +63,22 @@ test('Buffer repairs use paged Lookup when the dedicated scan routes are missing
     assert.equal(db, 'Line');
     if (scanLayouts && table === 'TA_LINE_OPERATION') return Response.json({ rows: [{ id_GROUP: '21' }] });
     assert.equal(table, 'TA_BUFFER_TABLE');
+    if (scanSample) {
+      const reference = {
+        ID: '10', DATA: `LOT,A,${marker},001`, Model: 'A', DataFunction: '10',
+        PROCESSING_ERROR: '12', ERROR_MESSAGE: `UNKNOWN COLUMN(s) ${marker}.`,
+      };
+      assert.ok(filters.some((filter: LookupFilter) => filter.column === 'StationID' && filter.value === 'SD803118X01'));
+      if (top === 1) {
+        assert.ok(filters.some((filter: LookupFilter) => filter.column === 'ID' && filter.value === '10'));
+        return Response.json({ rows: [reference] });
+      }
+      return Response.json({ rows: [
+        { ...reference, ID: '12' }, { ...reference, ID: '11', Model: 'B' },
+        reference, { ...reference, ID: '9', DATA: `LOT,B,${marker},002` },
+        { ...reference, ID: '8' }, { ...reference, ID: '7', ERROR_MESSAGE: 'Other error' },
+      ] });
+    }
     assert.equal(order_dir, 'DESC');
     assert.equal(top, 5000);
     lookups.push(filters);
@@ -109,6 +136,17 @@ test('Buffer repairs use paged Lookup when the dedicated scan routes are missing
     assert.deepEqual(layouts.layouts[0], {
       headers: `LOT,${marker}`, model: 'A', data_function: '10', latest_id: '10', records: 2, pending: 1, requeue: 1,
     });
+    scanSample = true;
+    assert.deepEqual(await repo.getPlcHeaderSampleScope({
+      ...scope, stationId: 'SD803118X01', sampleId: 10, pairPosition: 2,
+      model: 'A', dataFunction: '10', reading: '001',
+    }, signal), {
+      headers: `LOT,${marker}`, oldest_id: '8', latest_id: '12',
+      processing_error: 12, error_message: `UNKNOWN COLUMN(s) ${marker}.`,
+    });
+
+    const preparation = new PrepareBackendRestartUseCase(new DbConfigRepositoryImpl());
+    assert.deepEqual((await preparation.execute(signal)).map(drain => drain.run_id), ['active', 'queued']);
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -117,6 +117,76 @@ def get_recurso(use_case: RecursoUseCase = Depends(get_recurso_use_case)):
 
 ## Changelog
 
+### 2026-12-24 — INSERT parametrizado para las OP 1060 y 1065 de GM en copia
+- **Archivos:** `backend/sql/nextrace_gm_parameterized_insert_op1060_1065_copy.sql`
+- **Cambio:** Amplía la ruta parametrizada a las OP 1060 y 1065 en una copia aislada. El ensayo redujo su tiempo de parseo cerca del 50 % y conservó los 1,200 registros y sus vínculos de genealogía, incluida la OP 1045 como control.
+- **Impacto:** Funcional, limitado a la copia de prueba.
+
+### 2026-12-23 — Prueba de traslado por componente en GM
+- **Archivos:** `backend/sql/nextrace_gm_scoped_component_move_copy.sql`
+- **Cambio:** En copias aisladas, el parser trasladó el componente escaneado y sus descendientes confirmados. Recuperó 74 de 109 registros con error 85 y completó los 36 controles. Los otros 35 quedaron en el buffer de la OP 1015 para proteger vínculos ambiguos. Se cotejaron los 145 registros y se conservaron 760 vínculos históricos.
+- **Impacto:** Funcional en la copia de prueba.
+
+### 2026-12-23 — INSERT parametrizado para las OP 1025 y 1030 de GM
+- **Archivos:** `backend/sql/nextrace_gm_parameterized_insert_op1025_1030_copy.sql`
+- **Cambio:** Amplía la ruta parametrizada del parser GM a las OP 1025 y 1030. En dos copias aisladas, 1,800 registros conservaron los datos de proceso, los ensambles y la genealogía. Tras la aplicación en GM, el ritmo combinado subió de 3,660 a 5,150 registros/min sin nuevos errores 12 ni 85 en la ventana observada. Se cotejaron 200 registros y 360 vínculos de genealogía.
+- **Impacto:** Funcional.
+
+### 2026-12-22 — Corrección del error 85 de GM en copia local
+- **Archivos:** `backend/sql/nextrace_gm_assembly_rework_copy.sql`
+- **Cambio:** Protege la transacción de ensamble y genealogía del parser NHC, asigna IDs por secuencia y valida la identidad de cada componente al moverlo. En las OP 1000, 1005, 1010, 1015 y 1020 completó 300 de 300 registros con 0 errores 85. La genealogía coincidió con el control en serie.
+- **Impacto:** Funcional, limitado a la copia de prueba.
+
+### 2026-12-22 — Drenado real de GM en Process Monitor
+- **Archivos:** `backend/app/data/repositories/process_monitor_repository.py`, `frontend/src/domain/processMonitor.ts`, `frontend/src/presentation/components/ProcessMonitor.tsx`, `frontend/src/presentation/components/ProcessThroughputChart.tsx`
+- **Cambio:** Muestra los registros completados por minuto de GM con el contador SQL de `TA_BUFFER_TABLE_DONE` en la cabecera y la gráfica.
+- **Impacto:** Funcional y visual
+
+### 2026-12-21 — Opciones del Wizard según el DATA de muestra
+- **Archivos:** `frontend/src/presentation/{views/TraceAuditView.tsx,viewmodels/emptyHeaderRepair.ts,components/PlcHeaderRepair.tsx}`, `backend/app/{domain/plc_header_repair,data/repositories/plc_header_history}.py`
+- **Cambio:** El Wizard verifica los valores antes de ofrecer limpieza. Un header vacío con lectura se busca en el historial PLC.
+- **Impacto:** Funcional
+
+### 2026-12-22 — INSERT parametrizado para las OP 1020, 1040 y 1045 de GM
+- **Archivos:** `backend/sql/nextrace_gm_parameterized_insert_op1015.sql`, `backend/scripts/validate_gm_parameterized_insert.py`
+- **Cambio:** Añade la etapa `LOWER_ASSY` con vista previa y reversión. En copias locales, 4.500 filas conservaron trazabilidad y genealogía con 55,4 % menos tiempo de parseo. Aplicada en GM a las 17:20, hora SQL Server. En la ventana posterior se verificaron 24.940 vínculos de genealogía de las OP 1040 y 1045 con 0 anomalías de ensamble.
+- **Impacto:** Funcional
+
+### 2026-12-22 — Renombrar duplicados por posición en todo el buffer
+- **Archivos:** `frontend/src/presentation/viewmodels/duplicateHeaderRepair.ts`, `frontend/src/presentation/views/TraceAuditView.tsx`, `backend/app/data/repositories/empty_header_buffer.py`
+- **Cambio:** Tras confirmar la vista previa, extender los renombres por posición a los registros con la misma estructura en todos los estados, incluido 0.
+- **Impacto:** Funcional. Renombra los encabezados compatibles y conserva los valores y estados.
+
+### 2026-12-22 — Buscar el mismo encabezado en otros estados del buffer
+- **Archivos:** `backend/app/data/repositories/empty_header_buffer.py`, `frontend/src/presentation/components/OtherBufferHeaderRepair.tsx`, `frontend/src/presentation/views/TraceAuditView.tsx`
+- **Cambio:** Tras ejecutar la reparación manual, el Wizard analiza por páginas la misma estructura en otros estados y permite revisar SQL para aplicar los nombres confirmados.
+- **Impacto:** Funcional
+
+### 2026-12-21 — Análisis paginado de pendientes en Fix Error Wizard
+- **Archivos:** `backend/app/data/repositories/queued_empty_tokens.py`, `backend/app/presentation/api/v1/trace_audit_router.py`, `frontend/src/presentation/components/QueuedEmptyTokenRepair.tsx`
+- **Cambio:** Recorre los pendientes por ID, muestra el progreso y conserva el error de SQL Server al perderse la conexión.
+- **Impacto:** Funcional
+
+### 2026-12-21 — Reanudar drenados desde Fix Error Wizard
+- **Archivos:** `frontend/src/App.tsx`, `frontend/src/presentation/{components/ProcessMonitor.tsx,components/ProcessTaskCard.tsx,viewmodels/drainActivity.ts,viewmodels/useDrainManager.ts,viewmodels/useWizardSessions.ts,views/TraceAuditView.tsx}`
+- **Cambio:** El wizard conserva el drenado que abrió la reparación y habilita Resume drain al reencolar registros. Si se abrió por separado, ofrece reanudar cuando hay un único drenado pausado para la operación y la base.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-21 — Sugerencias PLC por estructura de DATA
+- **Archivos:** `backend/app/{data/repositories/plc_header_history,domain/plc_header_repair}.py`, `frontend/src/domain/{entities/index,plcHeaderEdit}.ts`, `frontend/src/presentation/{components/PlcHeaderRepair.tsx,viewmodels/usePlcHeaderRepair.ts,views/TraceAuditView.tsx}`
+- **Cambio:** Fix Error Wizard sugiere nombres del historial procesado para la misma estación, operación, modelo, función y estructura, aunque cambie la lectura. Muestra la opción de reintento cuando los headers ya están mapeados.
+- **Impacto:** Funcional
+
+### 2026-12-21 — Reparación guiada de nombres PLC y preparación de reinicio
+- **Archivos:** `frontend/src/presentation/components/{PlcHeaderRepair,BackendRestartPreparation}.tsx`, `frontend/src/presentation/viewmodels/{usePlcHeaderRepair,useBackendRestartPreparation}.ts`, `frontend/src/presentation/views/{TraceAuditView,SettingsView}.tsx`, `frontend/src/domain/plcHeaderEdit.ts`, `backend/app/data/repositories/plc_header_history.py`
+- **Cambio:** El Wizard permite usar la sugerencia o escribir otro nombre y elegir entre la muestra y el búfer de la estación antes de revisar SQL. Configuración consulta los drenados y pide confirmar la preparación del reinicio manual.
+- **Impacto:** Visual / Funcional
+
+### 2026-12-21 — Búsqueda de headers PLC en el buffer
+- **Archivos:** `backend/app/data/repositories/plc_header_history.py`, `backend/app/domain/plc_header_repair.py`, `frontend/src/domain/entities/index.ts`, `frontend/src/presentation/components/PlcHeaderRepair.tsx`
+- **Cambio:** Cuando el histórico no devuelve coincidencias, el Wizard compara la estructura y lectura con registros del buffer de la estación y muestra el nombre sugerido aunque falte el mapeo.
+- **Impacto:** Visual / Funcional
+
 ### 2026-12-19 — Reparación guiada de headers PLC
 - **Archivos:** `frontend/src/presentation/views/TraceAuditView.tsx`, `frontend/src/presentation/components/PlcHeaderRepair.tsx`, `frontend/src/presentation/viewmodels/{emptyHeaderRepair,usePlcHeaderEdit,usePlcHeaderRepair}.ts`
 - **Cambio:** El paso 3 busca primero el header original. Después permite revisar el SQL del error seleccionado o comprobar toda la estación, incluidos los pendientes y otros errores.

@@ -221,10 +221,17 @@ class RecordPullRateSeries:
 
 
 @dataclass
+class ParserCompletionSample:
+    sampled_at: datetime
+    completed_count: int
+
+
+@dataclass
 class ProcessMonitorSnapshot:
     mode: Literal["sqlserver", "simulation"]
     active_jobs: list[ActiveAgentJob] | None
     record_pull: list[RecordPullRateSeries] | None = None
+    gm_parser: ParserCompletionSample | None = None
 
 
 @dataclass
@@ -263,6 +270,41 @@ class GroupComponent:
 class GroupComponentsResult:
     lot_components: List[GroupComponent]
     assembled_components: List[GroupComponent]
+
+@dataclass(frozen=True)
+class QueuedEmptyTokenRepairPreview:
+    records: int
+    sql: str | None
+    scanned: int | None = None
+    next_after_id: int | None = None
+    through_id: int | None = None
+
+@dataclass(frozen=True)
+class EmptyHeaderRename:
+    pair_index: int
+    new_name: str
+    numeric: bool
+
+@dataclass(frozen=True)
+class EmptyHeaderBufferScope:
+    station_id: str
+    headers: list[str]
+    renames: list[EmptyHeaderRename]
+    mode: Literal['unnamed', 'duplicate'] = 'unnamed'
+
+@dataclass(frozen=True)
+class EmptyHeaderBufferCount:
+    error_code: int | None
+    records: int
+
+@dataclass(frozen=True)
+class EmptyHeaderBufferPage:
+    counts: list[EmptyHeaderBufferCount]
+    sql: str | None
+    scanned: int
+    next_after_id: int | None
+    through_id: int | None
+    incompatible_records: int = 0
 
 @dataclass
 class BufferRecord:

@@ -26,6 +26,7 @@ import RecordPullDetailModal, { type FieldDef } from '../components/RecordPullDe
 import RecordPullGroupEditModal from '../components/RecordPullGroupEditModal';
 import RecordPullGroupHistoryModal from '../components/RecordPullGroupHistoryModal';
 import DangerConfirmModal from '../components/DangerConfirmModal';
+import BackendRestartPreparation from '../components/BackendRestartPreparation';
 import ServerHealthView from './ServerHealthView';
 
 type SectionId = 'generals' | 'database' | 'server-health' | 'relations' | 'record-pulls' | 'sql-jobs' | 'users' | 'access';
@@ -517,6 +518,7 @@ export default function DbConnectionSettings({
                       </button>
                     </div>
                   </div>
+                  {!isLocked && <BackendRestartPreparation />}
                 </motion.div>
               )}
 

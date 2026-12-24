@@ -1,6 +1,6 @@
 import { scopeHeaderVariant } from '../src/presentation/viewmodels/mappingVariant';
 import assert from 'node:assert/strict';
-import { planDuplicateRepair, simulateHeaderRepair, suggestDuplicateEdits } from '../src/presentation/viewmodels/duplicateHeaderRepair';
+import { getDuplicateBufferScope, planDuplicateRepair, simulateHeaderRepair, suggestDuplicateEdits } from '../src/presentation/viewmodels/duplicateHeaderRepair';
 import { buildScopedHeaderUpdate } from '../src/presentation/viewmodels/emptyHeaderRepair';
 import type { ErrorVariantDetail } from '../src/domain/entities';
 
@@ -58,3 +58,39 @@ assert.deepEqual(deleted.missing, []);
 assert.match(buildScopedHeaderUpdate('db', 1430, 12, filter, deleted.actions, true), /\[Counter\] = \[Counter\] - 1/);
 const collisions = ['A', 'A', 'A 2', 'A'].map((header, pos) => ({ header, pos }));
 assert.deepEqual(suggestDuplicateEdits(collisions, []).map(e => e.newHeader), ['A', 'A 3', 'A 2', 'A 4']);
+
+const rivetHeader = 'RIGHT RIVET POSITION';
+const rivetRows = [rivetHeader, 'EFFORT', rivetHeader].map((header, pos) => ({ header, pos }));
+const rivetNames = [`${rivetHeader} MAX`, 'EFFORT', `${rivetHeader} MIN`];
+const rivetEdits = rivetNames.map((newHeader, pos) => ({ pos, newHeader, delete: false }));
+const rivetMapping = rivetNames.map(NAME_IN_HEADER => ({ NAME_IN_HEADER, Numeric: 1 }));
+const rivetData = `${rivetHeader} ,11.0000000,EFFORT,52.58,${rivetHeader},9.00000000`;
+const rivetPlan = planDuplicateRepair(rivetRows, rivetEdits, rivetMapping, [rivetData, rivetData.replace('9.00000000', ' 9 ')]);
+assert.equal(rivetPlan.error, '');
+assert.deepEqual(rivetPlan.numericPositions, [0, 2]);
+assert.equal(simulateHeaderRepair(rivetData, rivetPlan.actions), `${rivetNames[0]},11.0000000,EFFORT,52.58,${rivetNames[2]},9.00000000`);
+assert.match(buildScopedHeaderUpdate('NexTrace_CD6', 1490, 12, 'ID = 1', rivetPlan.actions, true, rivetPlan.numericPositions),
+  /token\.\[key\]\) IN \(1, 5\)[\s\S]+TRY_CONVERT\(float/);
+
+const station = { station_id: 'SD803099X01', station_op: 1490 };
+const mixed = planDuplicateRepair(rivetRows, rivetEdits, rivetMapping, [rivetData, rivetData.replace('9.00000000', 'ABC')]);
+assert.match(mixed.error, /requires numeric values at position 3/);
+assert.deepEqual(getDuplicateBufferScope(1490, station, rivetData, rivetRows, mixed), {
+  station_id: station.station_id, headers: [`${rivetHeader} `, 'EFFORT', rivetHeader], mode: 'duplicate',
+  renames: [
+    { pair_index: 0, new_name: rivetNames[0], numeric: true },
+    { pair_index: 2, new_name: rivetNames[2], numeric: true },
+  ],
+});
+assert.equal(getDuplicateBufferScope(1491, station, rivetData, rivetRows, rivetPlan), null);
+const remove = planDuplicateRepair(rivetRows, rivetEdits.map(edit => ({ ...edit, delete: edit.pos === 2 })), rivetMapping, [rivetData]);
+assert.equal(getDuplicateBufferScope(1490, station, rivetData, rivetRows, remove), null);
+
+const confirmedNames = [`${rivetHeader} MIN`, 'EFFORT', `${rivetHeader} MAX`];
+const confirmedEdits = confirmedNames.map((newHeader, pos) => ({ pos, newHeader, delete: false }));
+const confirmed = planDuplicateRepair(rivetRows, confirmedEdits, rivetMapping, [rivetData]);
+const expanded = getDuplicateBufferScope(1490, station, rivetData, rivetRows, confirmed);
+assert.deepEqual(expanded?.renames.map(({ pair_index, new_name }) => [pair_index, new_name]), [
+  [0, `${rivetHeader} MIN`], [2, `${rivetHeader} MAX`],
+]);
+assert.equal(simulateHeaderRepair(rivetData, confirmed.actions), `${rivetHeader} MIN,11.0000000,EFFORT,52.58,${rivetHeader} MAX,9.00000000`);

@@ -7,7 +7,7 @@ from typing import Literal
 
 _PLC_MARKER = re.compile(r'Blank\s+NAME\s+found\s+in\s+PLC\s+element\s*\(\s*(\d{1,3})\s*\)', re.IGNORECASE)
 _EXACT_ZERO = re.compile(r'[+-]?(?:0+(?:\.0*)?|\.0+)(?:[eE][+-]?[0-9]+)?')
-PlcHeaderRecommendation = Literal['repair', 'no_match', 'ambiguous', 'mapping_review']
+PlcHeaderRecommendation = Literal['repair', 'no_match', 'ambiguous', 'mapping_review', 'buffer_match', 'layout_match']
 
 
 @dataclass(frozen=True)
@@ -152,6 +152,15 @@ class PlcBufferLayouts:
 
 
 @dataclass(frozen=True)
+class PlcHeaderSampleScope:
+    headers: str
+    oldest_id: str
+    latest_id: str
+    processing_error: int | None
+    error_message: str | None
+
+
+@dataclass(frozen=True)
 class PlcHeaderRepairPreview:
     station_id: str
     plc_element: int | None
@@ -171,6 +180,7 @@ class PlcHeaderRepairPreview:
     other_values: list[PlcValueGroup]
     names_without_reading: list[str]
     buffer_check: BufferHeaderCheck | None = None
+    sample_scope: PlcHeaderSampleScope | None = None
 
 
 @dataclass(frozen=True)
@@ -203,7 +213,7 @@ def two_unnamed_values(data: str) -> tuple[str, str] | None:
 
 def is_two_unnamed_zeros(data: str) -> bool:
     values = two_unnamed_values(data)
-    return values is not None and all(_EXACT_ZERO.fullmatch(value) for value in values)
+    return values is not None and all(not value or _EXACT_ZERO.fullmatch(value) for value in values)
 
 
 def find_missing_plc_header(data: str) -> MissingPlcHeader | None:
@@ -212,10 +222,13 @@ def find_missing_plc_header(data: str) -> MissingPlcHeader | None:
         return None
 
     headers = tuple(tokens[::2])
+    unnamed_values = two_unnamed_values(data)
     last_named = max((index for index, header in enumerate(headers) if header.strip()), default=-1)
     missing = []
     for index, header in enumerate(headers):
         value = tokens[index * 2 + 1]
+        if unnamed_values is not None and (not unnamed_values[index] or _EXACT_ZERO.fullmatch(unnamed_values[index])):
+            continue
         marker = _PLC_MARKER.fullmatch(header.strip())
         if marker or (not header.strip() and (value.strip() or index < last_named)):
             missing.append(MissingPlcHeader(headers, index, int(marker[1]) if marker else None, value))

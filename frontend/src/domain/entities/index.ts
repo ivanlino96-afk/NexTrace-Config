@@ -324,10 +324,16 @@ export interface RecordPullGroupJobHistory {
   history: RecordPullJobHistoryEntry[];
 }
 
+export interface ParserCompletionSample {
+  sampled_at: string;
+  completed_count: number;
+}
+
 export interface ProcessMonitorSnapshot {
   mode: 'sqlserver' | 'simulation';
   active_jobs: { id: string; name: string; started_at: string | null }[] | null;
   record_pull_jobs_only?: boolean;
+  gm_parser?: ParserCompletionSample | null;
   record_pull: {
     group_id: number;
     name: string;
@@ -891,6 +897,36 @@ export interface QueuedEmptyTokenRepairPreview {
   sql: string | null;
 }
 
+export interface QueuedEmptyTokenRepairPage extends QueuedEmptyTokenRepairPreview {
+  scanned: number;
+  next_after_id: number | null;
+  through_id: number | null;
+}
+
+export interface TraceBufferDataScope {
+  station_id: string | null;
+  station_op: number | null;
+}
+
+export interface EmptyHeaderBufferScope {
+  station_id: string;
+  headers: string[];
+  renames: { pair_index: number; new_name: string; numeric: boolean }[];
+  mode?: 'unnamed' | 'duplicate';
+}
+
+export interface EmptyHeaderBufferPreview {
+  counts: { error_code: number | null; records: number }[];
+  incompatible_records: number;
+  sql: string | null;
+}
+
+export interface EmptyHeaderBufferPage extends EmptyHeaderBufferPreview {
+  scanned: number;
+  next_after_id: number | null;
+  through_id: number | null;
+}
+
 export interface StationHeaderSample {
   sample_id: number;
   pair_position: number;
@@ -898,7 +934,16 @@ export interface StationHeaderSample {
   records: number;
 }
 
+export interface PlcHeaderSampleScope {
+  headers: string;
+  oldest_id: string;
+  latest_id: string;
+  processing_error: number | null;
+  error_message: string | null;
+}
+
 export interface PlcHeaderRepairPreview {
+  sample_scope?: PlcHeaderSampleScope | null;
   station_id: string;
   model: string;
   data_function: string;
@@ -934,7 +979,7 @@ export interface PlcHeaderRepairPreview {
     source: string;
     mapped: boolean;
   }[];
-  recommendation: 'repair' | 'no_match' | 'ambiguous' | 'mapping_review';
+  recommendation: 'repair' | 'no_match' | 'ambiguous' | 'mapping_review' | 'buffer_match' | 'layout_match';
   sql: string | null;
 }
 
@@ -1004,7 +1049,7 @@ export interface TraceErrorSample {
   Timestamp: string;
 }
 
-export interface TraceBufferDataSample {
+export interface TraceBufferDataSample extends Partial<TraceBufferDataScope> {
   ID: number;
   data: string;
 }

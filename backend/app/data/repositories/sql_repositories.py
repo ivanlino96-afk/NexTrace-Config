@@ -8,6 +8,8 @@ from .. import site_store
 from ...domain.entities import (
     IndividualRecordPullJobCreated, IndividualRecordPullJobSetup,
     IndividualRecordPullSourceChange, IndividualRecordPullSourceState,
+    QueuedEmptyTokenRepairPreview,
+    EmptyHeaderBufferScope, EmptyHeaderBufferPage, EmptyHeaderBufferCount,
 )
 from ...domain.repositories import (
     ICellRepository,
@@ -23,7 +25,11 @@ from ...domain.repositories import (
 )
 from ..models import ta_line_cell, ta_assembly_def, ta_line_group, ta_line_operation, ta_buffer_table, ta_line_operation_map
 from ..database import db_manager
-from .queued_empty_tokens import queued_empty_token_count_sql, queued_empty_token_update_sql
+from .empty_header_buffer import PAGE_SIZE as EMPTY_HEADER_PAGE_SIZE, empty_header_scan_sql, empty_header_update_sql
+from .queued_empty_tokens import (
+    QUEUED_EMPTY_TOKEN_PAGE_SIZE, queued_empty_token_count_sql,
+    queued_empty_token_page_sql, queued_empty_token_update_sql,
+)
 from .plc_header_history import preview_plc_header_repair, preview_zero_data_cleanup, scan_plc_buffer_layouts, station_header_samples
 from ...domain.plc_header_repair import PlcBufferLayouts, PlcHeaderPreview, StationHeaderSample, ZeroDataCleanupPreview, ZeroDataCleanupSelection
 from app.core.config import DATA_DIR
@@ -484,19 +490,60 @@ class TraceRepositoryImpl(ITraceRepository):
         finally:
             odbc.timeout = previous_timeout
 
-    def preview_queued_empty_token_repair(self, db_name: str, station_op: int) -> tuple[int, str | None]:
+    def preview_queued_empty_token_repair(
+        self, db_name: str, station_op: int, after_id: int | None = None, through_id: int | None = None,
+    ) -> QueuedEmptyTokenRepairPreview:
         connection = self.session.connection()
         odbc = connection.connection.driver_connection
         previous_timeout = odbc.timeout
-        odbc.timeout = 95
         try:
-            count, latest_id = connection.execute(
-                text(queued_empty_token_count_sql(db_name)), {"station_op": station_op},
-            ).one()
-        finally:
-            odbc.timeout = previous_timeout
+            if after_id is None:
+                odbc.timeout = 95
+                count, latest_id = connection.execute(
+                    text(queued_empty_token_count_sql(db_name)), {"station_op": station_op},
+                ).one()
+                sql = queued_empty_token_update_sql(db_name, station_op, latest_id) if count else None
+                return QueuedEmptyTokenRepairPreview(count, sql)
 
-        return count, queued_empty_token_update_sql(db_name, station_op, latest_id) if count else None
+            odbc.timeout = 45
+            count, latest_id, scanned, last_scanned_id, upper_id = connection.execute(
+                text(queued_empty_token_page_sql(db_name)),
+                {"station_op": station_op, "after_id": after_id, "through_id": through_id},
+            ).one()
+            next_after_id = None
+            if scanned == QUEUED_EMPTY_TOKEN_PAGE_SIZE and last_scanned_id < upper_id:
+                next_after_id = last_scanned_id
+            sql = queued_empty_token_update_sql(db_name, station_op, latest_id) if count else None
+            return QueuedEmptyTokenRepairPreview(count, sql, scanned, next_after_id, upper_id)
+        finally:
+            if not connection.invalidated:
+                odbc.timeout = previous_timeout
+
+    def scan_empty_header_buffer_page(
+        self, db_name: str, station_op: int, scope: EmptyHeaderBufferScope, after_id: int, through_id: int | None,
+    ) -> EmptyHeaderBufferPage:
+        connection = self.session.connection()
+        odbc = connection.connection.driver_connection
+        previous_timeout = odbc.timeout
+        try:
+            odbc.timeout = 45
+            rows = connection.execute(text(empty_header_scan_sql(db_name, scope)), {
+                'station_op': station_op, 'station_id': scope.station_id,
+                'after_id': after_id, 'through_id': through_id,
+            }).all()
+        finally:
+            if not connection.invalidated:
+                odbc.timeout = previous_timeout
+
+        if not rows:
+            return EmptyHeaderBufferPage([], None, 0, None, through_id)
+
+        scanned, last_id, upper_id = rows[0][3:6]
+        counts = [EmptyHeaderBufferCount(code, count) for code, count, *_ in rows if count]
+        latest_match = max((row[2] for row in rows if row[1]), default=None)
+        sql = empty_header_update_sql(db_name, station_op, scope, latest_match) if latest_match is not None else None
+        next_id = last_id if scanned == EMPTY_HEADER_PAGE_SIZE and last_id < upper_id else None
+        return EmptyHeaderBufferPage(counts, sql, scanned, next_id, upper_id, sum(row[6] for row in rows))
 
     def preview_zero_data_cleanup(
         self, db_name: str, station_op: int, selection: ZeroDataCleanupSelection | None,

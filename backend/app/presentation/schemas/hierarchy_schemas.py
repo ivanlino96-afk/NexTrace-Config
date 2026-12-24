@@ -1,7 +1,8 @@
-from pydantic import BaseModel, Field, RootModel, field_validator
+from pydantic import BaseModel, Field, RootModel, field_validator, model_validator
 from typing import List, Optional
 
 from ...domain.entities import ServerHealth, ParseJobProgress, ParseJobHistoryEntry, ProcessMonitorSnapshot
+from ...domain.entities import EmptyHeaderBufferPage, EmptyHeaderBufferScope, EmptyHeaderRename
 from ...domain.plc_header_repair import PlcHeaderPreview, StationHeaderSample
 
 
@@ -416,6 +417,56 @@ class StationFieldsUpdateRequest(BaseModel):
 class QueuedEmptyTokenRepairPreview(BaseModel):
     records: int
     sql: str | None
+    scanned: int | None = None
+    next_after_id: int | None = None
+    through_id: int | None = None
+
+
+class EmptyHeaderBufferScanRequest(BaseModel):
+    db_name: str = Field(min_length=1, max_length=128)
+    scope: EmptyHeaderBufferScope
+    after_id: int = Field(default=0, ge=0)
+    through_id: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode='after')
+    def validate_scope(self):
+        scope = self.scope
+        if not scope.station_id.strip() or not scope.headers or not scope.renames:
+            raise ValueError('A station, DATA structure and at least one rename are required.')
+        if any(',' in value or '\x00' in value for value in scope.headers):
+            raise ValueError('Each header must be one DATA token.')
+        if len({item.pair_index for item in scope.renames}) != len(scope.renames):
+            raise ValueError('Each header position can be renamed once.')
+        duplicates = scope.mode == 'duplicate'
+        original_names = [value.strip().casefold() for value in scope.headers if value.strip()]
+        if duplicates and len(set(original_names)) == len(original_names):
+            raise ValueError('The original DATA structure must contain duplicate headers.')
+        final_headers = list(scope.headers)
+        names = set(original_names)
+        renames = []
+        for item in scope.renames:
+            name = item.new_name.strip()
+            if not 0 <= item.pair_index < len(scope.headers) or not name or ',' in name or '\x00' in name:
+                raise ValueError('Provide a valid header name and pair position.')
+            original = scope.headers[item.pair_index].strip()
+            if duplicates:
+                if original == name or len(name) > 100 or '\r' in name or '\n' in name or name.casefold() == 'none':
+                    raise ValueError('Provide a new header name of 1–100 characters without line breaks.')
+            elif original or name.casefold() in names:
+                raise ValueError('Assign a unique name to each blank header position.')
+            names.add(name.casefold())
+            final_headers[item.pair_index] = name
+            renames.append(EmptyHeaderRename(item.pair_index, name, item.numeric))
+        if duplicates:
+            final_names = [value.strip().casefold() for value in final_headers]
+            if '' in final_names or len(set(final_names)) != len(final_names):
+                raise ValueError('Assign a unique name to every header in the resulting DATA structure.')
+        self.scope = EmptyHeaderBufferScope(scope.station_id, scope.headers, renames, scope.mode)
+        return self
+
+
+class EmptyHeaderBufferScanResponse(RootModel[EmptyHeaderBufferPage]):
+    pass
 
 
 class StationHeaderSamplesResponse(RootModel[list[StationHeaderSample]]):

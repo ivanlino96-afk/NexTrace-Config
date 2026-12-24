@@ -12,6 +12,7 @@ export interface WizardSession {
   initialOp: string;
   initialErrorCode?: number;
   seed?: WizardSeed;
+  drainRunId?: string;
   minimized: boolean;
   operation: number | null;
   dbName: string;
@@ -24,10 +25,11 @@ export interface WizardSession {
 export function useWizardSessions(taskTray: TaskTray, dbName: string) {
   const [wizardSessions, setWizardSessions] = useState<WizardSession[]>([]);
 
-  const openWizard = (initialOp: string = '', initialErrorCode?: number, seed?: WizardSeed): string => {
+  const openWizard = (initialOp: string = '', initialErrorCode?: number, seed?: WizardSeed, drainRunId?: string): string => {
     const operation = initialOp ? Number(initialOp) : null;
     if (operation !== null && !seed) {
-      const existing = wizardSessions.find(s => !s.seed && s.operation === operation && s.dbName === dbName);
+      const existing = wizardSessions.find(s => !s.seed && s.operation === operation && s.dbName === dbName
+        && s.drainRunId === drainRunId);
       if (existing) {
         setWizardSessions(prev => prev.map(s => s.id === existing.id ? { ...s, minimized: false } : s));
         taskTray.expand(`wizard-${existing.id}`);
@@ -35,7 +37,7 @@ export function useWizardSessions(taskTray: TaskTray, dbName: string) {
       }
     }
     const id = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
-    setWizardSessions(prev => [...prev, { id, initialOp, initialErrorCode, seed, minimized: false, operation, dbName }]);
+    setWizardSessions(prev => [...prev, { id, initialOp, initialErrorCode, seed, drainRunId, minimized: false, operation, dbName }]);
     return id;
   };
 

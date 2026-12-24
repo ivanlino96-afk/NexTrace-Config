@@ -6,7 +6,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...domain.entities import (
-    ActiveAgentJob, ProcessMonitorSnapshot, RecordPullRateSample, RecordPullRateSeries, RecordPullRateStation,
+    ActiveAgentJob, ParserCompletionSample, ProcessMonitorSnapshot,
+    RecordPullRateSample, RecordPullRateSeries, RecordPullRateStation,
 )
 from ...domain.repositories import IProcessMonitorRepository
 
@@ -21,6 +22,21 @@ ACTIVE_JOBS_SQL = """
     WHERE a.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions WITH (NOLOCK))
       AND a.start_execution_date IS NOT NULL AND a.stop_execution_date IS NULL
     ORDER BY a.start_execution_date DESC, j.name
+"""
+
+GM_PARSER_COUNTER_SQL = """
+    DECLARE @database_id int = DB_ID(N'NexTrace_GM');
+    DECLARE @object_id int = OBJECT_ID(N'NexTrace_GM.dbo.TA_BUFFER_TABLE_DONE', N'U');
+    DECLARE @completed_count bigint;
+
+    IF @database_id IS NOT NULL AND @object_id IS NOT NULL
+    BEGIN
+        SELECT @completed_count = SUM(leaf_insert_count)
+        FROM sys.dm_db_index_operational_stats(@database_id, @object_id, NULL, NULL)
+        WHERE index_id IN (0, 1);
+    END;
+
+    SELECT SYSUTCDATETIME() AS sampled_at, @completed_count AS completed_count;
 """
 
 RECORD_PULL_RATES_SQL = """
@@ -76,8 +92,9 @@ class ProcessMonitorRepository(IProcessMonitorRepository):
             self.session.rollback()
             logger.warning("Could not read SQL Agent activity", exc_info=True)
             jobs = None
+        gm_parser = self._read_gm_parser()
         if not include_history:
-            return ProcessMonitorSnapshot("sqlserver", jobs)
+            return ProcessMonitorSnapshot("sqlserver", jobs, gm_parser=gm_parser)
 
         try:
             history = self._read_record_pull_rates()
@@ -86,7 +103,18 @@ class ProcessMonitorRepository(IProcessMonitorRepository):
             logger.warning("Could not read Record Pull throughput", exc_info=True)
             history = None
 
-        return ProcessMonitorSnapshot("sqlserver", jobs, history)
+        return ProcessMonitorSnapshot("sqlserver", jobs, history, gm_parser)
+
+    def _read_gm_parser(self) -> ParserCompletionSample | None:
+        try:
+            row = self.session.execute(text(GM_PARSER_COUNTER_SQL)).one()
+        except SQLAlchemyError:
+            self.session.rollback()
+            logger.warning("Could not read GM parser throughput", exc_info=True)
+            return None
+        if row.completed_count is None:
+            return None
+        return ParserCompletionSample(row.sampled_at.replace(tzinfo=timezone.utc), row.completed_count)
 
     def _read_active_jobs(self) -> list[ActiveAgentJob]:
         return [

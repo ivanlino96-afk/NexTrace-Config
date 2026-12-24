@@ -1,22 +1,12 @@
-import type { ErrorVariantDetail, TraceActiveError, TraceDataRow, WizardErrorSummary } from '../../domain/entities';
+import type { EmptyHeaderBufferScope, ErrorVariantDetail, TraceActiveError, TraceBufferDataScope, TraceDataRow, WizardErrorSummary } from '../../domain/entities';
 import { findPlcHeaderMarker } from '../../domain/plcHeaderEdit';
+import { isBlankOrZeroData } from '../../domain/zeroDataCleanup';
 import type { PlcHeaderRepairTarget } from './usePlcHeaderRepair';
 
 const plcHeaderMarker = /\bBlank\s+NAME\s+found\s+in\s+PLC\s+element\s*\(\s*\d{1,3}\s*\)/i;
 
 export function hasTwoUnnamedHeaders(headers?: string[]) {
   return headers?.length === 2 && headers.every(header => !header.trim());
-}
-
-export function zeroDataCleanupStations(messages: WizardErrorSummary['messages'], variants: ErrorVariantDetail[]) {
-  const stations = new Set<string>();
-  for (const { station_id, message } of messages) {
-    if (station_id && /^UNKNOWN\s+COLUMN\(s\)\s*,\s*\.\s*$/i.test(message.trim())) stations.add(station_id);
-  }
-  for (const variant of variants) {
-    if (variant.station_id && hasTwoUnnamedHeaders(variant.headers)) stations.add(variant.station_id);
-  }
-  return [...stations];
 }
 
 export function canAnalyzeMissingHeader(variant: Pick<ErrorVariantDetail, 'variant' | 'headers' | 'sample_message' | 'message'>) {
@@ -33,41 +23,51 @@ export function getDetectedPlcMarker(headers: string[] = [], message = ''): stri
 export function getPlcHeaderTarget(
   dbName: string, stationOp: number | null, error: TraceActiveError | null,
   summary?: WizardErrorSummary, variants: ErrorVariantDetail[] = [],
-  sampleHasMissingHeader = false,
+  sample?: { data?: string; stationId?: string | null; hasMissingHeader?: boolean },
 ): PlcHeaderRepairTarget | null {
   if (stationOp === null || !error) return null;
 
   const sampleId = error.sample_id ?? error.Oldest_ID;
-  if (error.Error_Code !== 12) {
-    return sampleId > 0 && sampleHasMissingHeader ? { dbName, stationOp, sampleId } : null;
-  }
-
+  if (sampleId <= 0) return null;
   const variant = variants.find(item => item.sample_id === error.sample_id)
     ?? variants.find(item => error.data_filter_sql && item.pattern_sql === error.data_filter_sql);
-  const variantStations = variant ? zeroDataCleanupStations([{
-    station_id: variant.station_id ?? null,
-    message: variant.sample_message ?? variant.message ?? '',
-    records: variant.Records,
-  }], [variant]) : [];
-  const zeroDataCandidate = hasTwoUnnamedHeaders(error.headers) || variantStations.length > 0;
-  if (zeroDataCandidate && summary) {
-    const stations = zeroDataCleanupStations(summary.messages, variants);
-    const stationId = variant?.station_id ?? (stations.length === 1 ? stations[0] : undefined);
-    if (stationId && summary.Oldest_ID > 0 && summary.Latest_ID >= summary.Oldest_ID) {
-      return { dbName, stationOp, selection: { stationId, oldestId: summary.Oldest_ID, latestId: summary.Latest_ID } };
-    }
+  if (error.Error_Code === 12 && sample?.data !== undefined && isBlankOrZeroData(sample.data)) {
+    const stations = [...new Set(summary?.messages.flatMap(item => item.station_id ? [item.station_id] : []))];
+    const stationId = sample.stationId ?? variant?.station_id ?? (stations.length === 1 ? stations[0] : undefined);
+    if (!stationId) return null;
+    const hasRange = summary && summary.Oldest_ID > 0 && summary.Latest_ID >= summary.Oldest_ID;
+    const oldestId = hasRange ? summary.Oldest_ID : sampleId;
+    const latestId = hasRange ? summary.Latest_ID : sampleId;
+    return { dbName, stationOp, selection: { stationId, oldestId, latestId } };
   }
 
-  const canSearch = sampleHasMissingHeader || zeroDataCandidate || (variant && canAnalyzeMissingHeader(variant));
-  return sampleId > 0 && canSearch
-    ? { dbName, stationOp, sampleId }
-    : null;
+  const tokens = sample?.data?.split(',').map(token => token.trim());
+  const hasReadingWithoutHeader = tokens && tokens.length % 2 === 0 && tokens.some((token, index) =>
+    index % 2 === 0 && (token ? findPlcHeaderMarker(token) === token : !!tokens[index + 1]),
+  );
+  const canSearch = sample?.hasMissingHeader || hasReadingWithoutHeader || (
+    sample?.data === undefined && error.Error_Code === 12
+    && (hasTwoUnnamedHeaders(error.headers) || (variant && canAnalyzeMissingHeader(variant)))
+  );
+  return canSearch ? { dbName, stationOp, sampleId } : null;
 }
 
 export interface EmptyHeaderRepairAction {
   pairIndex: number;
   action: 'delete' | 'rename';
   newName: string;
+}
+
+export function getOtherBufferHeaderScope(
+  stationOp: number, sample: Partial<TraceBufferDataScope> | undefined, headers: string[],
+  actions: (EmptyHeaderRepairAction & { numeric: boolean })[],
+): EmptyHeaderBufferScope | null {
+  if (sample?.station_op !== stationOp || !sample.station_id?.trim()) return null;
+  const renames = actions.filter(item => item.action === 'rename').map(item => ({
+    pair_index: item.pairIndex, new_name: item.newName.trim(), numeric: item.numeric,
+  }));
+  if (!renames.length) return null;
+  return { station_id: sample.station_id, headers: [...headers], renames };
 }
 
 export function getEmptyHeaderRepairScope(
@@ -102,7 +102,7 @@ export function buildEmptyHeaderRepairSql(
 
 export function buildScopedHeaderUpdate(
   dbName: string, stationOp: number, errorCode: number, filter: string,
-  actions: EmptyHeaderRepairAction[], reset = false,
+  actions: EmptyHeaderRepairAction[], reset = false, numericPositions: number[] = [],
 ): string {
   const quote = (value: string) => `N'${value.replace(/'/g, "''")}'`;
   const json = `N'["' + REPLACE(STRING_ESCAPE(CAST(b.DATA AS NVARCHAR(MAX)), 'json'), N',', N'","') + N'"]'`;
@@ -113,5 +113,7 @@ export function buildScopedHeaderUpdate(
   const value = replacements ? `CASE CONVERT(int, token.[key]) ${replacements} ELSE token.[value] END` : 'token.[value]';
   const counter = reset && deleted.length ? `, [Counter] = [Counter] - ${deleted.length}` : '';
   const requeue = reset ? ', PROCESSING_ERROR = 0' : '';
-  return `UPDATE b WITH (ROWLOCK)\nSET DATA = (SELECT STRING_AGG(CONVERT(NVARCHAR(MAX), ${value}), N',') WITHIN GROUP (ORDER BY CONVERT(int, token.[key])) FROM OPENJSON(${json}) AS token ${keep})${counter}${requeue}\nFROM [${dbName.replace(/]/g, ']]')}].[dbo].[TA_BUFFER_TABLE] AS b\nWHERE b.StationOP = ${stationOp} AND b.PROCESSING_ERROR = ${errorCode}\n  AND (${filter});`;
+  const readings = numericPositions.map(pos => pos * 2 + 1).join(', ');
+  const numericGuard = readings ? `\n  AND NOT EXISTS (SELECT 1 FROM OPENJSON(${json}) AS token\n    WHERE CONVERT(int, token.[key]) IN (${readings})\n      AND (DATALENGTH(token.[value]) > 8000 OR TRY_CONVERT(float, NULLIF(TRIM(CONVERT(nvarchar(4000), token.[value])), N'')) IS NULL))` : '';
+  return `UPDATE b WITH (ROWLOCK)\nSET DATA = (SELECT STRING_AGG(CONVERT(NVARCHAR(MAX), ${value}), N',') WITHIN GROUP (ORDER BY CONVERT(int, token.[key])) FROM OPENJSON(${json}) AS token ${keep})${counter}${requeue}\nFROM [${dbName.replace(/]/g, ']]')}].[dbo].[TA_BUFFER_TABLE] AS b\nWHERE b.StationOP = ${stationOp} AND b.PROCESSING_ERROR = ${errorCode}\n  AND (${filter})${numericGuard};`;
 }

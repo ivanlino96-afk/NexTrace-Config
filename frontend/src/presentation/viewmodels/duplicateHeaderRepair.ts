@@ -1,11 +1,12 @@
-import type { TraceDataRow, TraceMappingRow } from '../../domain/entities';
-import { type EmptyHeaderRepairAction } from './emptyHeaderRepair';
+import type { TraceBufferDataScope, TraceDataRow, TraceMappingRow } from '../../domain/entities';
+import { getOtherBufferHeaderScope, type EmptyHeaderRepairAction } from './emptyHeaderRepair';
 
 type Mapping = Pick<TraceMappingRow, 'NAME_IN_HEADER' | 'Numeric'>;
 type HeaderRow = Pick<TraceDataRow, 'pos' | 'header'>;
 interface HeaderEdit { pos: number; delete: boolean; newHeader: string }
 
 const key = (header: string) => header.trim().toUpperCase();
+const numericReading = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 export function suggestDuplicateEdits(rows: HeaderRow[], mapping: Mapping[]): HeaderEdit[] {
   const mapped = new Map(mapping.map(m => [key(m.NAME_IN_HEADER), m]));
@@ -28,13 +29,16 @@ export function suggestDuplicateEdits(rows: HeaderRow[], mapping: Mapping[]): He
   });
 }
 
-export function planDuplicateRepair(rows: HeaderRow[], edits: HeaderEdit[], mapping: Mapping[]) {
+export function planDuplicateRepair(rows: HeaderRow[], edits: HeaderEdit[], mapping: Mapping[], samples: string[] = []) {
   const mapped = new Map(mapping.map(m => [key(m.NAME_IN_HEADER), m]));
   const seen = new Set<string>();
   const actions: EmptyHeaderRepairAction[] = [];
   const missing: string[] = [];
   const textAlternatives: string[] = [];
-  let error = '';
+  const numericPositions: number[] = [];
+  let nameError = '';
+  let numericError = '';
+  const sampleTokens = samples.map(sample => sample.split(','));
   for (const { pos, header } of rows) {
     const edit = edits[pos];
     if (edit?.delete) {
@@ -43,16 +47,22 @@ export function planDuplicateRepair(rows: HeaderRow[], edits: HeaderEdit[], mapp
     }
     const name = edit?.newHeader.trim() ?? '';
     const normalized = key(name);
-    if (!name || name.length > 100 || /[,\r\n]/.test(name) || normalized === 'NONE') {
-      error = 'Use a header of 1–100 characters without commas or line breaks.';
+    if (!name || name.length > 100 || /[,\r\n\0]/.test(name) || normalized === 'NONE') {
+      nameError = 'Use a header of 1–100 characters without commas or line breaks.';
     } else if (seen.has(normalized)) {
-      error = `Header "${name}" is still duplicated. Choose a unique name or delete the repeated pair.`;
+      nameError = `Header "${name}" is still duplicated. Choose a unique name or delete the repeated pair.`;
     }
     seen.add(normalized);
     if (name !== header) {
       actions.push({ pairIndex: pos, action: 'rename', newName: name });
-      if (!mapped.get(key(header))?.Numeric && mapped.get(normalized)?.Numeric) {
-        error = `"${name}" is numeric. Choose a text header to preserve alphanumeric values.`;
+      if (mapped.get(normalized)?.Numeric) {
+        numericPositions.push(pos);
+        const compatible = sampleTokens.length > 0 && sampleTokens.every(tokens => {
+          const value = tokens[pos * 2 + 1]?.trim() ?? '';
+          return tokens.length === rows.length * 2 && key(tokens[pos * 2]) === key(header)
+            && numericReading.test(value) && Number.isFinite(Number(value));
+        });
+        if (!compatible) numericError = `"${name}" requires numeric values at position ${pos + 1}. Use the buffer scan to find compatible records.`;
       }
       if (normalized.endsWith(' TEXT') && mapped.get(normalized.slice(0, -5))?.Numeric) {
         textAlternatives.push(name.slice(0, -5));
@@ -60,8 +70,26 @@ export function planDuplicateRepair(rows: HeaderRow[], edits: HeaderEdit[], mapp
     }
     if (!mapped.has(normalized)) missing.push(name);
   }
-  if (!seen.size) error = 'Keep at least one header/value pair.';
-  return { actions, missing, textAlternatives, error };
+  if (!seen.size) nameError = 'Keep at least one header/value pair.';
+  return { actions, missing, textAlternatives, numericPositions, nameError, error: nameError || numericError };
+}
+
+export function getDuplicateBufferScope(
+  stationOp: number, sample: Partial<TraceBufferDataScope> | undefined, raw: string,
+  rows: HeaderRow[], plan: ReturnType<typeof planDuplicateRepair>,
+) {
+  if (plan.nameError || plan.actions.some(action => action.action === 'delete')) return null;
+  const tokens = raw.split(',');
+  if (tokens.length !== rows.length * 2 || rows.some(({ pos, header }, index) =>
+    pos !== index || header !== tokens[index * 2].trim(),
+  )) return null;
+  const headers = rows.map(({ pos }) => tokens[pos * 2]);
+  const names = headers.map(key).filter(Boolean);
+  if (new Set(names).size === names.length) return null;
+  const scope = getOtherBufferHeaderScope(stationOp, sample, headers, plan.actions.map(action => ({
+    ...action, numeric: plan.numericPositions.includes(action.pairIndex),
+  })));
+  return scope && { ...scope, mode: 'duplicate' as const };
 }
 
 export function simulateHeaderRepair(raw: string, actions: EmptyHeaderRepairAction[]): string {

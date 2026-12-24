@@ -29,10 +29,11 @@ from ....presentation.schemas.hierarchy_schemas import (
     TraceBufferRecord, SerialFlowNode, SerialFlowEdge, SerialFlowResponse,
     MappingAuditUpdateRequest, MappingAuditStateResponse,
     ParseJobProgressResponse, ParseJobHistoryResponse, QueuedEmptyTokenRepairPreview, PlcHeaderRepairResponse,
-    StationHeaderSamplesResponse,
+    StationHeaderSamplesResponse, EmptyHeaderBufferScanRequest, EmptyHeaderBufferScanResponse,
 )
 from sqlalchemy.orm import Session
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from .endpoints import handle_exception, _ACTIVE_DRAINS
 from ....core.security import require_admin
 from ....core.process_connection import is_process_connection_error
@@ -54,16 +55,52 @@ def get_parse_job_usecase(session: Session = Depends(get_db_session)) -> ParseJo
     return ParseJobUseCase(ParseJobRepository(session))
 
 
-@router.get("/queued-empty-token-repair/{station_op}", response_model=QueuedEmptyTokenRepairPreview)
+@router.get(
+    "/queued-empty-token-repair/{station_op}",
+    response_model=QueuedEmptyTokenRepairPreview,
+    response_model_exclude_unset=True,
+)
 def preview_queued_empty_token_repair(
     station_op: int,
     db_name: str = Query(..., min_length=1, max_length=128),
+    after_id: int | None = Query(None, ge=0),
+    through_id: int | None = Query(None, ge=0),
     use_case: TraceAuditUseCase = Depends(get_trace_audit_usecase),
 ):
     _sim_check()
     try:
-        records, sql = use_case.preview_queued_empty_token_repair(db_name, station_op)
-        return QueuedEmptyTokenRepairPreview(records=records, sql=sql)
+        preview = use_case.preview_queued_empty_token_repair(db_name, station_op, after_id, through_id)
+        if after_id is None:
+            return QueuedEmptyTokenRepairPreview(records=preview.records, sql=preview.sql)
+        return QueuedEmptyTokenRepairPreview.model_validate(preview, from_attributes=True)
+    except DBAPIError as e:
+        if e.connection_invalidated or is_process_connection_error(e):
+            raise HTTPException(
+                status_code=503,
+                detail="SQL Server interrupted the pending records scan. Try the analysis again.",
+            ) from e
+        handle_exception(e)
+    except Exception as e:
+        handle_exception(e)
+
+
+@router.post(
+    "/empty-header-buffer-scan/{station_op}", response_model=EmptyHeaderBufferScanResponse,
+    dependencies=[Depends(require_admin)],
+)
+def scan_empty_header_buffer_page(
+    station_op: int, request: EmptyHeaderBufferScanRequest,
+    use_case: TraceAuditUseCase = Depends(get_trace_audit_usecase),
+):
+    _sim_check()
+    try:
+        return use_case.scan_empty_header_buffer_page(
+            request.db_name, station_op, request.scope, request.after_id, request.through_id,
+        )
+    except DBAPIError as e:
+        if e.connection_invalidated or is_process_connection_error(e):
+            raise HTTPException(503, 'SQL Server interrupted the buffer scan. Try the analysis again.') from e
+        handle_exception(e)
     except Exception as e:
         handle_exception(e)
 
@@ -2139,15 +2176,21 @@ def analyze_mapping(req: AnalyzeMappingRequest):
 # ── GET /data-raw/{record_id} ──────────────────────────────────────────────────
 
 @router.get("/data-raw/{record_id}")
-def get_data_raw(record_id: int, db_name: str | None = None):
+def get_data_raw(record_id: int, db_name: str | None = None, include_scope: bool = False):
     _sim_check()
     try:
         conn = _get_pyodbc_conn(db_name=db_name)
         cur = conn.cursor()
-        cur.execute("SELECT TOP 1 DATA FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) WHERE ID = ?", record_id)
+        if include_scope:
+            cur.execute("SELECT TOP 1 DATA, StationID, StationOP FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) WHERE ID = ?", record_id)
+        else:
+            cur.execute("SELECT TOP 1 DATA FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK) WHERE ID = ?", record_id)
         row = cur.fetchone()
         conn.close()
-        return {"data": str(row[0]) if row and row[0] else "", "found": row is not None}
+        result = {"data": str(row[0]) if row and row[0] else "", "found": row is not None}
+        if include_scope and row:
+            result["scope"] = {"station_id": row[1], "station_op": row[2]}
+        return result
     except Exception as e:
         handle_exception(e)
 
@@ -2228,7 +2271,8 @@ def get_error_samples_data(req: ErrorSamplesRequest):
             cur.execute(f"""
                 SELECT TOP 5
                     ID,
-                    ISNULL(CAST(DATA AS NVARCHAR(MAX)), '') AS data
+                    ISNULL(CAST(DATA AS NVARCHAR(MAX)), '') AS data,
+                    StationID AS station_id, StationOP AS station_op
                 FROM dbo.TA_BUFFER_TABLE WITH (NOLOCK)
                 WHERE StationOP = ? AND PROCESSING_ERROR = ?
                   {extra}

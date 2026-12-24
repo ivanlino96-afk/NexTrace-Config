@@ -56,6 +56,17 @@ export function mergeDrainErrorBreakdown(
 }
 
 export type RangeDrainInput = Pick<DrainSession, 'stationOp' | 'dbName' | 'phase' | 'dateRange'>;
+export type PausedDrainInput = RangeDrainInput & Pick<DrainSession, 'runId' | 'cancelRequested'>;
+
+export function pausedDrainForRepair(
+  drains: readonly PausedDrainInput[], dbName: string, stationOp: number | null, linkedRunId?: string,
+): PausedDrainInput | undefined {
+  const database = dbName.toLowerCase();
+  const matches = drains.filter(drain => drain.phase === 'paused' && !drain.cancelRequested
+    && drain.dbName.toLowerCase() === database && drain.stationOp === stationOp
+    && (linkedRunId === undefined || drain.runId === linkedRunId));
+  return matches.length === 1 ? matches[0] : undefined;
+}
 
 export function drainRangeKey(range: DrainDateRange): string {
   return `${range.from}|${range.to}`;

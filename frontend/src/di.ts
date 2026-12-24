@@ -13,6 +13,7 @@ import {
   CreateOperationUseCase,
   DeleteOperationUseCase,
   GetDbConfigUseCase,
+  PrepareBackendRestartUseCase,
   GetServerHealthUseCase,
   GetProcessMonitorUseCase,
   GetRecordPullPendingByStationUseCase,
@@ -69,6 +70,7 @@ export const createOperationUseCase = new CreateOperationUseCase(hierarchyRepo);
 export const deleteOperationUseCase = new DeleteOperationUseCase(hierarchyRepo);
 
 export const getDbConfigUseCase = new GetDbConfigUseCase(dbConfigRepo);
+export const prepareBackendRestartUseCase = new PrepareBackendRestartUseCase(dbConfigRepo);
 export const getServerHealthUseCase = new GetServerHealthUseCase(dbConfigRepo);
 export const getProcessMonitorUseCase = new GetProcessMonitorUseCase(dbConfigRepo);
 export const getRecordPullPendingByStationUseCase = new GetRecordPullPendingByStationUseCase(dbConfigRepo);

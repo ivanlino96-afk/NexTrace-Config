@@ -1,6 +1,6 @@
 import { IHierarchyRepository, IDbConfigRepository, ITraceAuditRepository, IIndexHealthRepository, IFixAdvisorRepository } from '../repositories';
-import type { WizardAnalysisStatus, ZeroDataCleanupScope } from '../entities';
-import type { PlcHeaderMarker } from '../plcHeaderEdit';
+import type { WizardAnalysisStatus, ZeroDataCleanupScope, EmptyHeaderBufferScope, EmptyHeaderBufferPreview } from '../entities';
+import type { PlcHeaderMarker, PlcHeaderSampleLookup } from '../plcHeaderEdit';
 import { matchPlcHeaderLayouts } from '../plcHeaderMatch';
 import {
   LineCell,
@@ -111,6 +111,15 @@ export class DeleteOperationUseCase {
   constructor(private repo: IHierarchyRepository) {}
   execute(id: number): Promise<void> {
     return this.repo.deleteOperation(id);
+  }
+}
+
+export class PrepareBackendRestartUseCase {
+  constructor(private readonly repo: IDbConfigRepository) {}
+
+  async execute(signal: AbortSignal) {
+    const drains = await this.repo.getActiveDrains(signal);
+    return drains.filter(drain => !drain.interrupted && !drain.paused);
   }
 }
 
@@ -345,8 +354,68 @@ export class DiscoverDatabasesUseCase {
 export class WizardErrorAnalysisUseCase {
   constructor(private repo: ITraceAuditRepository) {}
 
-  previewQueuedEmptyTokenRepair(stationOp: number, dbName: string, signal: AbortSignal) {
-    return this.repo.previewQueuedEmptyTokenRepair(stationOp, dbName, signal);
+  async previewQueuedEmptyTokenRepair(
+    stationOp: number, dbName: string, signal: AbortSignal, onProgress: (scanned: number) => void,
+  ) {
+    let records = 0;
+    let scanned = 0;
+    let sql: string | null = null;
+    let afterId = 0;
+    let throughId: number | null = null;
+    for (;;) {
+      signal.throwIfAborted();
+      const page = await this.repo.previewQueuedEmptyTokenRepairPage(stationOp, dbName, afterId, throughId, signal);
+      signal.throwIfAborted();
+      records += page.records;
+      sql = page.sql ?? sql;
+      if (page.scanned !== undefined) {
+        scanned += page.scanned;
+        onProgress(scanned);
+      }
+      const nextId = page.next_after_id;
+      if (nextId == null) return { records, sql };
+      if (nextId <= afterId || page.through_id === null || nextId >= page.through_id) {
+        throw new Error('The pending records scan returned an invalid cursor. Try the analysis again.');
+      }
+      afterId = nextId;
+      throughId = page.through_id;
+    }
+  }
+
+  async scanEmptyHeaderBuffer(
+    stationOp: number, dbName: string, scope: EmptyHeaderBufferScope,
+    signal: AbortSignal, onProgress: (scanned: number) => void,
+  ): Promise<EmptyHeaderBufferPreview> {
+    let afterId = 0;
+    let throughId: number | null = null;
+    let scanned = 0;
+    let sql: string | null = null;
+    let incompatibleRecords = 0;
+    const counts = new Map<number | null, number>();
+    for (;;) {
+      signal.throwIfAborted();
+      const page = await this.repo.scanEmptyHeaderBufferPage(stationOp, dbName, scope, afterId, throughId, signal);
+      signal.throwIfAborted();
+      scanned += page.scanned;
+      onProgress(scanned);
+      sql = page.sql ?? sql;
+      incompatibleRecords += page.incompatible_records ?? 0;
+      for (const { error_code, records } of page.counts) {
+        counts.set(error_code, (counts.get(error_code) ?? 0) + records);
+      }
+      if (page.next_after_id === null) break;
+      if (page.through_id === null || page.next_after_id <= afterId || page.next_after_id >= page.through_id) {
+        throw new Error('The buffer scan returned an invalid cursor. Run the analysis again.');
+      }
+      afterId = page.next_after_id;
+      throughId = page.through_id;
+    }
+    return {
+      counts: Array.from(counts, ([error_code, records]) => ({ error_code, records }))
+        .sort((a, b) => (a.error_code ?? Infinity) - (b.error_code ?? Infinity)),
+      incompatible_records: incompatibleRecords,
+      sql,
+    };
   }
 
   stationHeaderSamples(stationOp: number, stationId: string, dbName: string, signal: AbortSignal) {
@@ -361,8 +430,12 @@ export class WizardErrorAnalysisUseCase {
     return this.repo.previewZeroDataCleanup(scope, signal);
   }
 
-  scanPlcHeaderMarkers(stationOp: number, dbName: string, signal: AbortSignal) {
-    return this.repo.scanPlcHeaderMarkers(stationOp, dbName, signal);
+  scanPlcHeaderMarkers(stationOp: number, dbName: string, signal: AbortSignal, stationId?: string) {
+    return this.repo.scanPlcHeaderMarkers(stationOp, dbName, signal, stationId);
+  }
+
+  getPlcHeaderSampleScope(selection: PlcHeaderSampleLookup, signal: AbortSignal) {
+    return this.repo.getPlcHeaderSampleScope(selection, signal);
   }
 
   async findPlcHeaderMatches(stationOp: number, dbName: string, marker: PlcHeaderMarker, signal: AbortSignal) {

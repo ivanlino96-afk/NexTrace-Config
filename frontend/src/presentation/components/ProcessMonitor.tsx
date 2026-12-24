@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Activity, ChartNoAxesCombined, List, X } from 'lucide-react';
 
-import type { ProcessDatabase, ProcessDatabaseFilter } from '../../domain/processMonitor';
+import { PARSER_SAMPLE_MAX_GAP_MS, type ProcessDatabase, type ProcessDatabaseFilter } from '../../domain/processMonitor';
 import type { DrainSession } from '../viewmodels/useDrainManager';
 import { isLiveProcessTask, useProcessMonitor } from '../viewmodels/useProcessMonitor';
 import type { TaskSummary } from '../viewmodels/useTaskTray';
@@ -21,11 +21,12 @@ interface ProcessMonitorProps {
   togglingJob: boolean;
   onForceKill: (runId: string) => void;
   onReenableJob: (dbName: string) => void;
-  onFixError: (stationOp: number, errorCode: number) => void;
+  onFixError: (stationOp: number, errorCode: number, runId: string) => void;
   onRefreshLiveStats: (runId: string) => void | Promise<void>;
 }
 
 const viewButtonClass = 'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors aria-pressed:bg-white aria-pressed:text-sky-700 aria-pressed:shadow-sm dark:aria-pressed:bg-slate-800 dark:aria-pressed:text-sky-300';
+const parserRateFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
 export default function ProcessMonitor({
   tasks, drains, onExpand, activeDb, siteKey, siteName, togglingJob, onForceKill, onReenableJob, onFixError, onRefreshLiveStats,
@@ -39,6 +40,8 @@ export default function ProcessMonitor({
   const restoreFocusRef = useRef(true);
   const runningCount = tasks.filter(task => task.status === 'running').length;
   const monitor = useProcessMonitor(siteKey, open, drains);
+  const parserSample = monitor.gmParserSample;
+  const parserRate = parserSample && now - parserSample.at <= PARSER_SAMPLE_MAX_GAP_MS ? parserSample.rate : null;
   const activeTasks = tasks.filter(isLiveProcessTask);
   const drainsById = new Map(drains.map(drain => [drain.runId, drain]));
   const activeDrainIds = useRef<string[]>([]);
@@ -96,10 +99,10 @@ export default function ProcessMonitor({
     onExpand(id);
   }
 
-  function fixError(stationOp: number, errorCode: number) {
+  function fixError(stationOp: number, errorCode: number, runId: string) {
     restoreFocusRef.current = false;
     setOpen(false);
-    onFixError(stationOp, errorCode);
+    onFixError(stationOp, errorCode, runId);
   }
 
   function renderTask(task: TaskSummary, databases: readonly ProcessDatabase[]) {
@@ -173,7 +176,7 @@ export default function ProcessMonitor({
               </header>
 
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-slate-50 shadow-2xl dark:bg-slate-950">
-                <div className="shrink-0 border-b border-slate-200 px-3 py-2 dark:border-slate-800 sm:px-4">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800 sm:px-4">
                   <div role="group" aria-label="Monitor view" className="inline-flex gap-1 rounded-xl bg-slate-100 p-1 text-slate-600 dark:bg-slate-900 dark:text-slate-300">
                     <button type="button" className={viewButtonClass} aria-pressed={view === 'processes'} onClick={() => setView('processes')}>
                       <List className="h-4 w-4" /> Processes
@@ -182,6 +185,15 @@ export default function ProcessMonitor({
                       <ChartNoAxesCombined className="h-4 w-4" /> Chart
                     </button>
                   </div>
+                  {monitor.mode !== 'simulation' && (
+                    <div className="flex items-baseline gap-2 text-xs tabular-nums">
+                      <span className="font-semibold text-slate-500 dark:text-slate-400">GM parser</span>
+                      <span className="font-bold text-sky-700 dark:text-sky-300">
+                        {parserRate !== null ? `${parserRateFormat.format(parserRate)} completed/min`
+                          : monitor.gmParserAvailable ? 'Measuring last minute…' : 'Throughput unavailable'}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <AnimatePresence mode="wait">
                   {view === 'chart' ? (

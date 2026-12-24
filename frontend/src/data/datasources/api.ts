@@ -1,7 +1,8 @@
 import { DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, LineCell, AssemblyDef, LineGroup, LineOperation, AuditComparisonResult, WorkflowProject, WorkflowNode, WorkflowEdge, AreaFlowNode, AreaFlowNodeResponse, AreaFlowEdge, HierarchyPlant, HierarchyClient, HierarchyArea, RecordPullDestination, RecordPullSource, RecordPullGroup, RecordPullGroupUpdate, RecordPullGroupJobHistory, RecordPullGroupJobStatus, RecordPullStation, RecordPullModel, SpDebugResult, SqlAgentJob, AssistantResponse, RunParseResult, StationLiveStats, TraceBufferTotals, TraceabilityCount, TraceBufferByStation, TraceActiveError, ErrorVariantDetail, ErrorVariantProgressEvent, TraceStationInfo, TraceMappingAnalysis, TraceErrorSample, TraceBufferDataSample, TraceBufferFullRecord, TraceMappingRow, TraceAuditGroup, TraceErrorCodeSummary, TraceBufferRecord, PlantUser, AppRole, MyAccess, RoleAssignment, JobHistoryRecord, JobStepHistoryRecord, IndexFragmentationRecord, IndexHealthSnapshot, LookupFilter, LookupTableInfo, LookupQueryResult, SchemaVariant, GroupComponents, PendingCountByStation, ManualPullResult, SerialFlowResponse, MappedHeadersResponse, StructureTimelineResponse, StructureTimelineProgress, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus, DrainProgressEvent, ActiveDrain, DrainDateRange } from '../../domain/entities';
 import { acquireAccessToken } from '../../config/msalInstance';
-import type { IndividualRecordPullJobCreated, IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, IndividualRecordPullSourceUpdateResult, QueuedEmptyTokenRepairPreview, ServerHealthSnapshot, ProcessMonitorSnapshot, ParseJobProgress, WizardAnalysisStatus, WizardErrorSummary } from '../../domain/entities';
+import type { IndividualRecordPullJobCreated, IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, IndividualRecordPullSourceUpdateResult, QueuedEmptyTokenRepairPage, ServerHealthSnapshot, ProcessMonitorSnapshot, ParseJobProgress, WizardAnalysisStatus, WizardErrorSummary } from '../../domain/entities';
 import type { ZeroDataCleanupPreview, ZeroDataCleanupScope } from '../../domain/entities';
+import type { EmptyHeaderBufferScope, EmptyHeaderBufferPage, TraceBufferDataScope } from '../../domain/entities';
 import type { PlcBufferLayouts, PlcHeaderMarker } from '../../domain/plcHeaderEdit';
 
 const API_BASE_URL = '/api/v1';
@@ -978,8 +979,8 @@ export class ApiService {
     });
   }
 
-  static getActiveDrains(): Promise<ActiveDrain[]> {
-    return this.request<{ drains: ActiveDrain[] }>('/parse/active-drains')
+  static getActiveDrains(signal?: AbortSignal): Promise<ActiveDrain[]> {
+    return this.request<{ drains: ActiveDrain[] }>('/parse/active-drains', { signal, cache: 'no-store' })
       .then(r => r.drains);
   }
 
@@ -1256,9 +1257,14 @@ export class ApiService {
     return { ...result, station_op: stationOp };
   }
 
-  static getTraceDataRaw(recordId: number, signal?: AbortSignal, dbName?: string): Promise<{ data: string; found: boolean }> {
-    const query = dbName ? `?db_name=${encodeURIComponent(dbName)}` : '';
-    return this.request<{ data: string; found: boolean }>(`/trace-audit/data-raw/${recordId}${query}`, { signal });
+  static getTraceDataRaw(recordId: number, signal?: AbortSignal, dbName?: string, includeScope = false): Promise<{
+    data: string; found: boolean; scope?: TraceBufferDataScope;
+  }> {
+    const params = new URLSearchParams();
+    if (dbName) params.set('db_name', dbName);
+    if (includeScope) params.set('include_scope', 'true');
+    const query = params.size ? `?${params}` : '';
+    return this.request(`/trace-audit/data-raw/${recordId}${query}`, { signal });
   }
 
   static getBufferRecordFull(recordId: number, signal?: AbortSignal): Promise<TraceBufferFullRecord> {
@@ -1294,9 +1300,26 @@ export class ApiService {
     });
   }
 
-  static previewQueuedEmptyTokenRepair(stationOp: number, dbName: string, signal: AbortSignal): Promise<QueuedEmptyTokenRepairPreview> {
-    const query = new URLSearchParams({ db_name: dbName });
-    return this.request(`/trace-audit/queued-empty-token-repair/${stationOp}?${query}`, { signal, timeoutMs: 110_000 });
+  static previewQueuedEmptyTokenRepairPage(
+    stationOp: number, dbName: string, afterId: number, throughId: number | null, signal: AbortSignal,
+  ): Promise<QueuedEmptyTokenRepairPage> {
+    const query = new URLSearchParams({ db_name: dbName, after_id: String(afterId) });
+    if (throughId !== null) query.set('through_id', String(throughId));
+    return this.retryConnection(
+      () => this.request(`/trace-audit/queued-empty-token-repair/${stationOp}?${query}`, { signal, timeoutMs: 55_000 }),
+      signal,
+    );
+  }
+
+  static scanEmptyHeaderBufferPage(
+    stationOp: number, dbName: string, scope: EmptyHeaderBufferScope,
+    afterId: number, throughId: number | null, signal: AbortSignal,
+  ): Promise<EmptyHeaderBufferPage> {
+    return this.retryConnection(() => this.request(`/trace-audit/empty-header-buffer-scan/${stationOp}`, {
+      method: 'POST',
+      body: JSON.stringify({ db_name: dbName, scope, after_id: afterId, through_id: throughId }),
+      signal, timeoutMs: 55_000,
+    }), signal);
   }
 
   static stationHeaderSamples(stationOp: number, stationId: string, dbName: string, signal: AbortSignal) {

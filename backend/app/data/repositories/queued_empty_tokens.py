@@ -9,6 +9,7 @@ _WHITESPACE = " + ".join([
 ])
 _NON_SPACE = f"(N'%[^' + {_WHITESPACE} + N']%')"
 _NON_SUFFIX = f"(N'%[^,' + {_WHITESPACE} + N']%')"
+QUEUED_EMPTY_TOKEN_PAGE_SIZE = 20_000
 
 # Keep the final empty value when the last nonempty token is a header.
 _TRAILING_TOKEN_PLAN = f"""
@@ -57,6 +58,39 @@ FROM {_buffer_table(db_name)} b WITH (NOLOCK)
 WHERE b.StationOP = :station_op AND b.PROCESSING_ERROR = 0
 {_TRAILING_TOKEN_FILTER}
 OPTION (MAXDOP 2)
+"""
+
+
+def queued_empty_token_page_sql(db_name: str) -> str:
+    table = _buffer_table(db_name)
+    return f"""
+DECLARE @restore_nocount bit = CASE WHEN (@@OPTIONS & 512) = 0 THEN 1 ELSE 0 END;
+SET NOCOUNT ON;
+DECLARE @upper bigint = :through_id, @last bigint, @scanned int;
+
+IF @upper IS NULL
+    SELECT @upper = MAX(b.ID) FROM {table} b WITH (NOLOCK)
+    WHERE b.StationOP = :station_op AND b.PROCESSING_ERROR = 0;
+
+DECLARE @page TABLE (ID bigint NOT NULL PRIMARY KEY);
+INSERT @page (ID)
+SELECT DISTINCT TOP ({QUEUED_EMPTY_TOKEN_PAGE_SIZE}) b.ID
+FROM {table} b WITH (NOLOCK)
+WHERE b.StationOP = :station_op AND b.PROCESSING_ERROR = 0
+    AND b.ID > :after_id AND b.ID <= @upper
+ORDER BY b.ID
+OPTION (MAXDOP 2, RECOMPILE);
+
+SELECT @last = MAX(ID), @scanned = COUNT(*) FROM @page;
+IF @restore_nocount = 1 SET NOCOUNT OFF;
+
+SELECT COUNT_BIG(*), MAX(b.ID), @scanned, @last, @upper
+FROM @page p
+JOIN {table} b WITH (NOLOCK) ON b.ID = p.ID
+{_TRAILING_TOKEN_PLAN}
+WHERE b.StationOP = :station_op AND b.PROCESSING_ERROR = 0
+{_TRAILING_TOKEN_FILTER}
+OPTION (MAXDOP 2, RECOMPILE);
 """
 
 

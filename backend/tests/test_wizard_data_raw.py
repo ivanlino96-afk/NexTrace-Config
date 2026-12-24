@@ -13,3 +13,8 @@ def test_wizard_distinguishes_missing_record_from_empty_data():
         connect.assert_called_with(db_name='NexTrace_CD6')
         conn.cursor.return_value.fetchone.return_value = (None,)
         assert get_data_raw(123, 'NexTrace_CD6') == {'data': '', 'found': True}
+        conn.cursor.return_value.fetchone.return_value = ('TORQUE,2,,YES', 'SD803466X01', 1255)
+        assert get_data_raw(123, 'NexTrace_CD6', include_scope=True) == {
+            'data': 'TORQUE,2,,YES', 'found': True,
+            'scope': {'station_id': 'SD803466X01', 'station_op': 1255},
+        }

@@ -1,8 +1,10 @@
 import { LineCell, AssemblyDef, LineGroup, LineOperation, DbConfig, DashboardMetrics, DashboardKpiMetrics, DashboardKpiSnapshotDiff, StationReadyState, MappingAuditState, TraceBufferByStation, GroupComponents, TraceMappingRow, IndexHealthSnapshot, FixRecommendationRequest, FixRecommendation, FixAdvisorStatus } from '../entities';
 import type { ServerHealthSnapshot, ProcessMonitorSnapshot, ParseJobProgress, MappedHeadersResponse, RecordPullGroup, RecordPullStation, RecordPullDestination, RecordPullGroupJobStatus, PendingCountByStation, RecordPullSource } from '../entities';
-import type { IndividualRecordPullJobCreated, IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, IndividualRecordPullSourceUpdateResult, QueuedEmptyTokenRepairPreview, WizardAnalysisStatus, WizardErrorSummary } from '../entities';
+import type { IndividualRecordPullJobCreated, IndividualRecordPullJobSetup, IndividualRecordPullSourceUpdate, IndividualRecordPullSourceUpdateResult, QueuedEmptyTokenRepairPage, WizardAnalysisStatus, WizardErrorSummary } from '../entities';
+import type { EmptyHeaderBufferScope, EmptyHeaderBufferPage } from '../entities';
 import type { PlcHeaderPreview, StationHeaderSample, ZeroDataCleanupPreview, ZeroDataCleanupScope } from '../entities';
-import type { PlcBufferLayouts, PlcHeaderMarker } from '../plcHeaderEdit';
+import type { PlcBufferLayouts, PlcHeaderMarker, PlcHeaderSampleLookup } from '../plcHeaderEdit';
+import type { ActiveDrain, PlcHeaderSampleScope } from '../entities';
 
 export interface RecordPullRouting {
   groups: RecordPullGroup[];
@@ -38,6 +40,7 @@ export interface IHierarchyRepository {
 
 export interface IDbConfigRepository {
   getConfig(): Promise<DbConfig>;
+  getActiveDrains(signal: AbortSignal): Promise<ActiveDrain[]>;
   getServerHealth(signal: AbortSignal): Promise<ServerHealthSnapshot>;
   getProcessMonitor(includeHistory: boolean, signal: AbortSignal): Promise<ProcessMonitorSnapshot>;
   getRecordPullJobDatabases(signal: AbortSignal): Promise<ReadonlyMap<string, readonly string[]>>;
@@ -56,11 +59,18 @@ export interface IDbConfigRepository {
 }
 
 export interface ITraceAuditRepository {
-  previewQueuedEmptyTokenRepair(stationOp: number, dbName: string, signal: AbortSignal): Promise<QueuedEmptyTokenRepairPreview>;
+  previewQueuedEmptyTokenRepairPage(
+    stationOp: number, dbName: string, afterId: number, throughId: number | null, signal: AbortSignal,
+  ): Promise<QueuedEmptyTokenRepairPage>;
+  scanEmptyHeaderBufferPage(
+    stationOp: number, dbName: string, scope: EmptyHeaderBufferScope,
+    afterId: number, throughId: number | null, signal: AbortSignal,
+  ): Promise<EmptyHeaderBufferPage>;
   stationHeaderSamples(stationOp: number, stationId: string, dbName: string, signal: AbortSignal): Promise<StationHeaderSample[]>;
   previewPlcHeaderRepair(stationOp: number, sampleId: number, dbName: string, signal: AbortSignal, verifyBuffer?: boolean): Promise<PlcHeaderPreview>;
   previewZeroDataCleanup(scope: ZeroDataCleanupScope, signal: AbortSignal): Promise<ZeroDataCleanupPreview>;
-  scanPlcHeaderMarkers(stationOp: number, dbName: string, signal: AbortSignal): Promise<PlcHeaderMarker[]>;
+  scanPlcHeaderMarkers(stationOp: number, dbName: string, signal: AbortSignal, stationId?: string): Promise<PlcHeaderMarker[]>;
+  getPlcHeaderSampleScope(selection: PlcHeaderSampleLookup, signal: AbortSignal): Promise<PlcHeaderSampleScope>;
   scanPlcBufferLayouts(stationOp: number, dbName: string, marker: PlcHeaderMarker, signal: AbortSignal): Promise<PlcBufferLayouts>;
   runQueuedEmptyTokenRepair(sql: string): Promise<{ success: boolean; rows_affected: number }>;
   getWizardErrorSummary(stationOp: number, dbName: string, signal: AbortSignal): Promise<WizardErrorSummary[]>;

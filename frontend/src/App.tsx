@@ -1232,6 +1232,9 @@ function AppShell() {
           initialSegmentHeaders={s.seed?.headers}
           initialRecordCount={s.seed?.recordCount}
           dbName={activeDb}
+          drains={drainManager.drains}
+          linkedDrainId={s.drainRunId}
+          onResumeDrain={s.seed ? undefined : drainManager.resumePaused}
           taskTray={taskTray}
           taskId={`wizard-${s.id}`}
           onConfirmSql={(query, onConfirm) => setConfirmModal({ isOpen: true, query, onConfirm, showSuccess: false })}
@@ -1248,7 +1251,7 @@ function AppShell() {
         togglingJob={drainManager.togglingJob}
         onForceKill={drainManager.forceKill}
         onReenableJob={drainManager.reenableJob}
-        onFixError={(stationOp, errorCode) => wizard.openWizard(String(stationOp), errorCode)}
+        onFixError={(stationOp, errorCode, runId) => wizard.openWizard(String(stationOp), errorCode, undefined, runId)}
         onRefreshLiveStats={drainManager.refreshLiveStats}
       />
 
